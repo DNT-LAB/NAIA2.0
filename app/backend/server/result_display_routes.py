@@ -1833,8 +1833,10 @@ def register_result_display_routes(
             overrides["_remote_queue_source"] = "Result Current Character"
         else:
             # [그대로 다시] = 이 그림 다시 - 캐릭터 칸 `ref:` 와일드카드도 그때 고른 그림으로(사용자 결정 2026-11-30)
+            from core.generation_request import restore_executed_character_params
             from core.ref_prompt_resolver import pin_ref_picks
 
+            restore_executed_character_params(overrides, this_image=True)     # 그 그림의 캐릭터 그대로
             pin_ref_picks(overrides)
             overrides["_remote_queue_source"] = "Result Replay"
 

@@ -259,7 +259,7 @@ def prepare_result_enhance_command(
     with Image.open(io.BytesIO(image_bytes)) as image:
         orig_w, orig_h = image.size
     params = copy.deepcopy(generation_params)
-    restore_executed_character_params(params)
+    restore_executed_character_params(params, this_image=True)
     pin_ref_picks(params)       # 이 그림을 손본다(Enhance · Upscale · Outpaint) - 캐릭터 칸 `ref:` 는 그때 고른 그림으로(2026-11-30)
     _drop_reference_inset_flags(params)
     _prompt_from_result_context(context, params, prompt_context)
@@ -420,7 +420,7 @@ def perform_nai_result_upscale(context: WebSessionContext, payload: dict[str, An
         raise RuntimeError(str((result or {}).get("message") or "NAI upscale failed"))
 
     params = copy.deepcopy(generation_params)
-    restore_executed_character_params(params)
+    restore_executed_character_params(params, this_image=True)
     pin_ref_picks(params)       # 이 그림을 손본다(Enhance · Upscale · Outpaint) - 캐릭터 칸 `ref:` 는 그때 고른 그림으로(2026-11-30)
     _drop_reference_inset_flags(params)
     _prompt_from_result_context(context, params, prompt_context)
@@ -459,7 +459,7 @@ def perform_nai_result_outpaint(context: WebSessionContext, payload: dict[str, A
         context.api_service = service
 
     params = copy.deepcopy(generation_params)
-    restore_executed_character_params(params)
+    restore_executed_character_params(params, this_image=True)
     pin_ref_picks(params)       # 이 그림을 손본다(Enhance · Upscale · Outpaint) - 캐릭터 칸 `ref:` 는 그때 고른 그림으로(2026-11-30)
     _drop_reference_inset_flags(params)
     _prompt_from_result_context(context, params, prompt_context)

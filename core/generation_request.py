@@ -32,14 +32,16 @@ def strip_session_pool_controls(params: dict) -> None:
     params.pop("_queued_character_capture", None)
 
 
-def restore_executed_character_params(params: dict) -> None:
+def restore_executed_character_params(params: dict, *, this_image: bool = False) -> None:
     """Bind a result's literal NAI characters without replaying its selection command.
 
-    Only for images made by a session-pool row action (`_session_pool_executed`). Ordinary
-    results keep late binding - their derived requests follow the current slots as before.
+    Images made by a session-pool row action (`_session_pool_executed`) always bind. Other results
+    bind only when the request reworks **this image** (`this_image`: Enhance · Upscale · Outpaint ·
+    [그대로 다시]) - 사용자 제보 2026-11-30: 미쿠로 만든 그림을 Enhance 했더니 지금 슬롯의 레이무로 나갔다.
+    [다시 열기] · [현재 캐릭터로] 는 예전처럼 지금 슬롯을 따른다(late binding).
     """
     strip_session_pool_controls(params)
-    if not params.get("_session_pool_executed"):
+    if not (params.get("_session_pool_executed") or this_image):
         return
     if str(params.get("api_mode") or "").upper() != "NAI":
         return

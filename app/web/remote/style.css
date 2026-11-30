@@ -24628,7 +24628,7 @@ body:has(#resultViewer.is-cq-posedit) #naiUsagePill { display: none !important; 
 .cq-roll-btn:disabled { opacity: 0.5; cursor: default; }
 /* 랜덤 슬롯 출력 옵션 2줄(사용자 지시 2026-10-19) - 네거티브 칸 아래. */
 .cq-sopt { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 2px; font-family: var(--font-mono); font-size: 10.5px; }
-.cq-sopt-row { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+.cq-sopt-row { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; flex-wrap: wrap; row-gap: 3px; }
 .cq-sopt-chk { display: inline-flex; align-items: center; gap: 3px; margin-right: 2px; color: var(--text-secondary); cursor: pointer; }
 .cq-sopt-btn {
   padding: 0 6px; border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; background: none;

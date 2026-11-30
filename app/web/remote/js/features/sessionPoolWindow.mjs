@@ -26,6 +26,8 @@ function optionLabels(options) {
   if (o.drop_features) labels.push(o.drop_copyright ? '이름만' : '이름+작품만');
   else if (o.drop_copyright) labels.push('작품명 제거');
   if (o.drop_name) labels.push('캐릭터명 제거');
+  if (o.all_weight) labels.push('전체:0.75');
+  else if (o.name_weight) labels.push('이름:0.75');
   return labels;
 }
 

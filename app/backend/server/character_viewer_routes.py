@@ -70,7 +70,13 @@ from core.character_settings import SESSION_POOL_LOCK as _HIDE_LOCK
 #   drop_copyright 작품명 조각(`0.5::작품 ::` · `-1::blue archive ::` · SD `(작품:0.5)` · 그대로 쓴 작품명)을 뺀다
 #   drop_name      캐릭터 이름을 뺀다(그림에서 캐릭터를 되찾을 수 없다 - 사용자 이해)
 #   drop_features  색 · 특징을 뺀다([이름+작품만] = 이것 · [이름만] = 이것 + drop_copyright)
-SESSION_OPTION_KEYS = ("parens", "drop_copyright", "drop_name", "drop_features")
+#   name_weight    캐릭터 이름 조각만 가중치 0.75 로 가둔다([이름:0.75] · 사용자 지시 2026-11-30) - NAI `0.75::이름 ::` ·
+#                  SD `(이름:0.75)`. 다른 옵션과 함께 켤 수 있다 · [캐릭터명 제거] 와는 하나만.
+#   all_weight     [전체:0.75](사용자 지시 2026-11-30) - 이름 조각과 특징 묶음을 **따로** 0.75 로 가둔다 · 작품명 조각은 그대로:
+#                  `girl, 0.75::mutsuki (blue archive) ::, -1::blue archive ::, 0.75::grey hair, purple eyes, … ::`.
+#                  [이름:0.75] 와는 하나만(둘 다 오면 전체).
+SESSION_OPTION_KEYS = ("parens", "drop_copyright", "drop_name", "drop_features", "name_weight", "all_weight")
+NAME_WEIGHT = 0.75
 _NAI_WEIGHTED = re.compile(r"^-?[\d.]+::.+::$")
 _SD_WEIGHTED = re.compile(r"^\(.+:-?[\d.]+\)$")
 _NAME_PAREN = re.compile(r"\s*\\?\([^()]*\\?\)")
@@ -111,12 +117,18 @@ def transform_session_line(line: str, owner: tuple[str, str] | None, options: di
                               else f"({series.replace('(', chr(92) + '(').replace(')', chr(92) + ')')}:0.5)")
         name = bare.strip() or name
     out = list(lead)
+
+    def boxed(text: str) -> str:
+        # NAI 줄은 머리말(girl/boy/other)로 시작한다 - 괄호 제거의 작품명 조각과 같은 판정
+        return f"{NAME_WEIGHT:g}::{text} ::" if lead else f"({text}:{NAME_WEIGHT:g})"
+
+    every = bool(options.get("all_weight"))
     if not options.get("drop_name"):
-        out.append(name)
+        out.append(boxed(name) if every or options.get("name_weight") else name)
     if copyright_part and not options.get("drop_copyright"):
         out.append(copyright_part)
-    if not options.get("drop_features"):
-        out.extend(pieces)
+    if not options.get("drop_features") and pieces:
+        out.extend([boxed(", ".join(pieces))] if every else pieces)
     # 다 뺐으면 빈 줄이다 - 고른 제거를 조용히 되돌리지 않는다(SD 는 앞머리 `girl` 이 없어 빌 수 있다 · Codex 리뷰 17차).
     return ", ".join(out)
 
@@ -1108,6 +1120,8 @@ def register_character_viewer_routes(
         if not isinstance(payload, dict):
             payload = {}
         options = {key: bool(payload.get(key)) for key in SESSION_OPTION_KEYS}
+        if options["all_weight"]:
+            options["name_weight"] = False      # [이름:0.75] · [전체:0.75] 는 하나만
         # 어느 풀에 거는가 - 그사이 새 풀로 바뀌었으면 거절한다(옛 풀의 요청이 새 풀 옵션을 바꾸지 않게 · Codex 리뷰 15차).
         pool_key = str(payload.get("key") or "")
         # 화면이 보고 있는 캐릭터 - 새 옵션으로 그 캐릭터가 나갈 줄을 함께 돌려준다(미리보기 · [📌 고정]).

@@ -14,6 +14,7 @@ from app.backend.server.result_display_routes import (
 )
 from app.backend.server.websocket_broadcast import broadcast_image, broadcast_json
 from core.generation_request import GenerationRequest, restore_executed_character_params
+from core.ref_prompt_resolver import pin_ref_picks
 from core.web_session_context import WebSessionContext
 
 
@@ -259,6 +260,7 @@ def prepare_result_enhance_command(
         orig_w, orig_h = image.size
     params = copy.deepcopy(generation_params)
     restore_executed_character_params(params)
+    pin_ref_picks(params)       # 이 그림을 손본다(Enhance · Upscale · Outpaint) - 캐릭터 칸 `ref:` 는 그때 고른 그림으로(2026-11-30)
     _drop_reference_inset_flags(params)
     _prompt_from_result_context(context, params, prompt_context)
     for key in ("credential", "schema_only", "options_model", "options_sampler", "options_scheduler", "options_resolution"):
@@ -419,6 +421,7 @@ def perform_nai_result_upscale(context: WebSessionContext, payload: dict[str, An
 
     params = copy.deepcopy(generation_params)
     restore_executed_character_params(params)
+    pin_ref_picks(params)       # 이 그림을 손본다(Enhance · Upscale · Outpaint) - 캐릭터 칸 `ref:` 는 그때 고른 그림으로(2026-11-30)
     _drop_reference_inset_flags(params)
     _prompt_from_result_context(context, params, prompt_context)
     for key in ("credential", "schema_only", "options_model", "options_sampler", "options_scheduler", "options_resolution"):
@@ -457,6 +460,7 @@ def perform_nai_result_outpaint(context: WebSessionContext, payload: dict[str, A
 
     params = copy.deepcopy(generation_params)
     restore_executed_character_params(params)
+    pin_ref_picks(params)       # 이 그림을 손본다(Enhance · Upscale · Outpaint) - 캐릭터 칸 `ref:` 는 그때 고른 그림으로(2026-11-30)
     _drop_reference_inset_flags(params)
     _prompt_from_result_context(context, params, prompt_context)
     for key in ("credential", "schema_only", "options_model", "options_sampler", "options_scheduler", "options_resolution"):

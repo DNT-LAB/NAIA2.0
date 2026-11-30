@@ -387,11 +387,14 @@ class RefCallSession:
     - 해석은 `cache`(params 에 둔다)에 자리 + 글로 적어 재시도가 같은 그림을 쓴다(차례 호출이 안 넘어간다).
     """
 
-    def __init__(self, library_getter, cache: dict, *, profile: Any, inpainting: bool, model_name: str = ""):
+    def __init__(self, library_getter, cache: dict, *, profile: Any, inpainting: bool, model_name: str = "",
+                 pins: dict[str, str] | None = None):
         self._library_getter = library_getter
         self._library = None
         self._folders = None
         self.cache = cache
+        # 다시 생성(같은 그림) 고정 - 열쇠(자리 + 호출 글) -> 그때 고른 그림의 호출(`ref_pins`). 없으면 평소대로 굴린다.
+        self.pins = pins if isinstance(pins, dict) else {}
         self.profile = profile
         self.inpainting = inpainting
         self.model_name = model_name
@@ -401,6 +404,11 @@ class RefCallSession:
         for frame in cache.values():
             if isinstance(frame, dict):
                 frame["met"] = False
+
+    @staticmethod
+    def has_call(text: Any) -> bool:
+        """이 글에 `ref:` 호출이 있나(풀지 않고 본다)."""
+        return isinstance(text, str) and REF_PREFIX in text.lower() and any(is_ref_token(p) for p in text.split(","))
 
     @property
     def called(self) -> bool:
@@ -412,6 +420,21 @@ class RefCallSession:
             self._library = self._library_getter()
             self._folders = _folder_index(self._library)
         return locate_ref_call(token, self._folders, scope)
+
+    def _locate_at(self, key: str, piece: str, scope: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """이 자리의 호출을 찾는다 - 다시 생성 고정(`pins`)이 있으면 그때 고른 그림의 호출로(차례가 안 넘어간다).
+        고정한 그림이 없어졌으면(지움 · 이름 바뀜) 원래 호출로 다시 고른다."""
+        pinned = self.pins.get(key)
+        if pinned:
+            try:
+                call, folder = self._locate(pinned, scope)
+                if not self._group_block(folder["group"]):
+                    check_pickable(call, folder)
+                call["pinned_from"] = piece
+                return call, folder
+            except RefPromptError as exc:
+                print(f"  - [REF] 다시 생성 고정 {pinned} 을 못 찾아 {piece} 로 다시 고른다 - {exc}")
+        return self._locate(piece, scope)
 
     def _group_block(self, group: str) -> str:
         """그림을 고르기 전에 정해지는 막힘(모델 · 작업 · 분류만 본다) - 막힌 호출은 그림을 고르지도 읽지도 않는다."""
@@ -453,7 +476,7 @@ class RefCallSession:
                 key = f"{scope}|{slot}|{occurrence}|{piece}"
                 occurrence += 1
                 if key not in self.cache:
-                    call, folder = located[key] = self._locate(piece, scope)
+                    call, folder = located[key] = self._locate_at(key, piece, scope)
                     if not self._group_block(folder["group"]):
                         check_pickable(call, folder)        # 막힌 호출은 고르지 않으니 묻지도 않는다
         lead, kept, negatives = [], [], []
@@ -476,6 +499,9 @@ class RefCallSession:
                              "prompt": "", "uc": "", "unpicked": True, "blocked": reason}
                 else:
                     frame = frame_for(self._library, call, folder)
+                if call.get("pinned_from"):
+                    # 기록은 원래 호출 글 · 원래 방식으로 - 이 그림을 다시 생성해도 같은 열쇠로 다시 고정된다
+                    frame.update(token=piece, mode=parse_ref_token(piece)["mode"], pinned=True)
                 frame.update(scope=scope, slot=slot, occurrence=occurrence - 1)
                 self.cache[key] = frame
             frame["met"] = True
@@ -513,8 +539,8 @@ def finish_main_prompt(prompt: Any, cache: dict) -> Any:
 
 def ref_picks(cache: dict) -> list[dict[str, Any]]:
     """생성 정보에 남길 짧은 기록(그림 base64 는 안 남긴다) - 히스토리 '레퍼런스 정보' 가 읽는다."""
-    keys = ("token", "mode", "call", "scope", "slot", "group", "folder", "name", "file_hash", "reference_type",
-            "strength", "blocked")
+    keys = ("token", "mode", "call", "scope", "slot", "occurrence", "group", "folder", "name", "file_hash",
+            "reference_type", "strength", "blocked")
     picks = []
     for frame in (cache or {}).values():
         if not frame.get("met", True):
@@ -528,6 +554,39 @@ def ref_picks(cache: dict) -> list[dict[str, Any]]:
         pick["uc"] = str(frame.get("uc") or "") if applied else ""
         picks.append(pick)
     return picks
+
+
+def ref_pins(picks: Any) -> dict[str, str]:
+    """다시 생성(같은 그림)용 고정 - 기록(`ref_prompt_picks`)의 **캐릭터 칸** 와일드카드 호출을 그때 고른 그림의 호출로.
+
+    사용자 결정 2026-11-30: [그대로 다시] · Enhance · Outpaint = 고정 / [다시 열기] · 리롤 · [현재 캐릭터로] = 다시 굴림.
+    메인 프롬프트는 끝날 때 이미 고른 그림의 호출로 바뀌어 기록된다(`finish_main_prompt`) - 여기선 캐릭터 칸만.
+    열쇠 = `char|슬롯|몇째 호출|호출 글` - 지금 슬롯의 그 자리에 **같은 호출 글**이 있을 때만 먹는다(슬롯 글을 바꿨으면 새 글을
+    따른다 - 일반 결과의 늦은 바인딩 그대로). 옛 기록(몇째 호출이 없다)은 슬롯 안 차례로 센다."""
+    pins: dict[str, str] = {}
+    counted: dict[Any, int] = {}
+    for pick in picks if isinstance(picks, list) else []:
+        if not isinstance(pick, dict) or pick.get("scope") != "char":
+            continue
+        slot = pick.get("slot")
+        occurrence = pick.get("occurrence")
+        if not isinstance(occurrence, int):
+            occurrence = counted.get(slot, 0)
+        counted[slot] = occurrence + 1
+        token, call = str(pick.get("token") or ""), str(pick.get("call") or "")
+        if pick.get("mode") in ("random", "sequential") and call and call != token and not pick.get("blocked"):
+            pins[f"char|{slot}|{occurrence}|{token}"] = call
+    return pins
+
+
+def pin_ref_picks(params: Any) -> None:
+    """[그대로 다시] · Enhance · Outpaint 의 요청에 캐릭터 칸 고정을 싣는다(기록은 생성 직전에 비워지므로 그 전에)."""
+    if not isinstance(params, dict):
+        return
+    params.pop("_ref_pins", None)
+    pins = ref_pins(params.get("ref_prompt_picks"))
+    if pins:
+        params["_ref_pins"] = pins
 
 
 def executed_reference_slots(params: dict[str, Any], profile: Any, *, inpainting: bool = False,

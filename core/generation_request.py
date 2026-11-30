@@ -51,6 +51,11 @@ def restore_executed_character_params(params: dict) -> None:
     ):
         if isinstance(params.get(source), list):
             params[target] = list(params[source])
+    # `ref:` 를 부른 캐릭터는 풀기 전 글로 - 실행본은 호출을 푼 글이라 레퍼런스 그림이 빠진다(2026-11-30).
+    # 같은 그림은 다시 생성 경로가 실은 고정(`_ref_pins`)이 맞춘다.
+    for source, target in (("_executed_characters_source", "characters"), ("_executed_characters_uc_source", "uc")):
+        if isinstance(params.get(source), list) and len(params[source]) == len(params.get(target) or []):
+            params[target] = list(params[source])
 
 
 # ============ NAI 데이터 클래스 ============

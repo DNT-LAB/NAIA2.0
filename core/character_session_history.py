@@ -10,6 +10,7 @@ inside it to keep save-before-evict atomic. Helpers below require the guard.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -19,7 +20,16 @@ def roll_name_token(prompt: str) -> str:
     tokens = [part.strip() for part in str(prompt or "").split(",") if part.strip()]
     if tokens and tokens[0].lower() in ("girl", "boy", "other"):
         tokens = tokens[1:]
-    return tokens[0].replace("\\", "").lower() if tokens else ""
+    if not tokens:
+        return ""
+    # [이름:0.75] 로 가둔 이름(`0.75::이름 ::` · SD `(이름:0.75)`)은 껍질을 벗긴다(2026-11-30)
+    name = _NAME_WEIGHT_NAI.sub(r"\1", tokens[0])
+    name = _NAME_WEIGHT_SD.sub(r"\1", name)
+    return name.strip().replace("\\", "").lower()
+
+
+_NAME_WEIGHT_NAI = re.compile(r"^-?[\d.]+::(.+?)\s*::$")
+_NAME_WEIGHT_SD = re.compile(r"^\((.+):-?[\d.]+\)$")
 
 
 def _session_roster(context: Any) -> tuple[dict[str, Any] | None, Any]:

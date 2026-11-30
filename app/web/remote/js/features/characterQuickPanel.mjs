@@ -42,7 +42,7 @@ function isNarrowViewport() {
 // `#주석` 을 연노랑으로 물들이는 층(사용자 지정 2026-10-11) - 워크스페이스와 한 벌을 나눠 쓴다.
 import {SESSION_TOKEN, attachSessionKeyGuard} from './sessionKeyGuard.mjs?v=20261019-sk2';
 import {paintCommentLayer} from './promptCommentLayer.mjs?v=20261011-cmt5';
-import {createSessionPoolWindow} from './sessionPoolWindow.mjs?v=20261022-sph3';
+import {createSessionPoolWindow} from './sessionPoolWindow.mjs?v=20261130-nw';
 
 export function createCharacterQuickPanel({
   document, escHtml, setModuleParam, onModTextEdit,
@@ -3008,6 +3008,10 @@ export function createCharacterQuickPanel({
       + `</div><div class="cq-sopt-row">`
       + btn('nc', '이름+작품만', preset === 'nc')
       + btn('no', '이름만', preset === 'no')
+      // 캐릭터 이름 조각만 0.75 로 가둔다(사용자 지시 2026-11-30) - 다른 단추와 함께 켜진다 · [캐릭터명 제거] 와는 하나만.
+      + btn('nw', '이름:0.75', !!o.name_weight && !o.all_weight)
+      // 이름 조각 · 특징 묶음을 따로 0.75 로(작품명 조각은 그대로) - [이름:0.75] 와 하나만(사용자 지시 2026-11-30).
+      + btn('aw', '전체:0.75', !!o.all_weight)
       // 지금 풀(숨김 뺀 인원 · 지금 옵션의 줄)을 와일드카드 파일로(사용자 지시 2026-10-19).
       + `<button type="button" class="cq-sopt-btn cq-sopt-save" data-cq-wcsave="1"${locked ? ' disabled' : ''}`
       + ` title="지금 랜덤 풀(숨긴 캐릭터 빼고)을 와일드카드 파일로 저장합니다">와일드카드로 저장</button>`
@@ -3027,7 +3031,9 @@ export function createCharacterQuickPanel({
     const o = {...soptShown()};
     if (key === 'paren') o.parens = !o.parens;
     if (key === 'cp') { o.drop_copyright = !(o.drop_copyright && !o.drop_features); o.drop_features = false; }
-    if (key === 'nm') { o.drop_name = !o.drop_name; o.drop_features = false; }
+    if (key === 'nm') { o.drop_name = !o.drop_name; o.drop_features = false; if (o.drop_name) o.name_weight = false; }
+    if (key === 'nw') { o.name_weight = !o.name_weight; if (o.name_weight) { o.drop_name = false; o.all_weight = false; } }
+    if (key === 'aw') { o.all_weight = !o.all_weight; if (o.all_weight) o.name_weight = false; }
     if (key === 'nc') { const on = !(o.drop_features && !o.drop_copyright); o.drop_features = on; o.drop_copyright = false; o.drop_name = false; }
     if (key === 'no') { const on = !(o.drop_features && o.drop_copyright); o.drop_features = on; o.drop_copyright = on; o.drop_name = false; }
     soptWanted = {key: rollInfo.key, options: o};
@@ -3035,7 +3041,7 @@ export function createCharacterQuickPanel({
     if (!soptBusy) void flushSessionOptions();
   }
 
-  const sameOptions = (a, b) => ['parens', 'drop_copyright', 'drop_name', 'drop_features']
+  const sameOptions = (a, b) => ['parens', 'drop_copyright', 'drop_name', 'drop_features', 'name_weight', 'all_weight']
     .every(name => !!(a && a[name]) === !!(b && b[name]));
 
   /** 고른 옵션을 서버로 - 보내는 사이 또 누르면 끝난 뒤 마지막 것을 이어서 보낸다. 다 보내면 결과를 서버에서 다시 읽는다. */

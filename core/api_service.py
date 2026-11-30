@@ -756,6 +756,7 @@ class APIService:
 
         cache = parameters.pop('_ref_prompt_cache', None)
         tokens = parameters.pop('_ref_prompt_tokens', None)
+        parameters.pop('_ref_pins', None)       # 이번 요청에만 - 결과 기록에 남기지 않는다(다시 생성 경로가 기록에서 새로 만든다)
         original = parameters.pop('_ref_prompt_original_input', None)
         if tokens and isinstance(original, list) and parameters.get('input') == original[1]:
             # NAI 아닌 모드: 걷은 글을 아무도 안 고쳤으면 걷기 전 글 그대로(호출 자리가 끝으로 옮겨지지 않게 ·
@@ -1531,7 +1532,8 @@ class APIService:
 
             _ref_session = RefCallSession(
                 _ref_library, params.get('_ref_prompt_cache') or {},
-                profile=_ref_cr_profile(model_spec), inpainting=(action_type == "infill"), model_name=model_name)
+                profile=_ref_cr_profile(model_spec), inpainting=(action_type == "infill"), model_name=model_name,
+                pins=params.get('_ref_pins'))        # [그대로 다시] · Enhance · Outpaint = 그때 고른 캐릭터 칸 그림
             _ref_input, _ref_negative = _ref_session.render(params.get('input', ''), "main")
             _nai_negative = params.get('negative_prompt', '')
             if _ref_negative:
@@ -1862,6 +1864,11 @@ class APIService:
                     # 의상 · 스타일 = 부른 자리에 · 캐릭터 그림 = 슬롯 대치 · 네거티브 = 그 캐릭터 네거티브 끝에.
                     # 새 목록으로(params · 굴림 사본의 목록을 그대로 가리킬 수 있다).
                     characters, ucs = list(characters), list(ucs)
+                    if any(_ref_session.has_call(_prompt) for _prompt in characters):
+                        # 풀기 **전** 캐릭터 글 - 세션 풀 그림을 다시 생성하면 실행본 대신 이것을 쓴다(풀린 글엔 `ref:` 가
+                        # 없어 캐릭터 레퍼런스 그림이 빠졌다 · 2026-11-30). 기록 전용 키(리플레이는 restore 가 읽는다).
+                        params['_executed_characters_source'] = [str(c) for c in characters]
+                        params['_executed_characters_uc_source'] = [str(u) for u in ucs]
                     for _slot, _prompt in enumerate(characters):
                         _rendered, _slot_negative = _ref_session.render(_prompt, "char", _slot)
                         characters[_slot] = _rendered

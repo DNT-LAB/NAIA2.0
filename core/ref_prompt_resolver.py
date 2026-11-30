@@ -277,9 +277,16 @@ def _old_form_error(call: dict[str, Any], folders: dict[str, dict[str, Any]]) ->
     if target is not None and not is_group_head(target):
         group = GROUP_LABEL.get(target["group"], target["group"])
         mods = "" if target is exact else "".join("&" + mod for mod in call["mods"])
-        tail = call["name"] if call["mode"] == "name" else (
-            f"__{'*' if call['mode'] == 'sequential' else ''}{target['name']}__")
-        return RefPromptError(f"'{call['token']}' - 폴더는 분류 아래에서 부릅니다 - ref:{group}{mods}:{tail} 처럼 쓰세요")
+        # 안내 글은 그대로 붙여 쓰면 같은 그림이 나와야 한다 - 폴더 · 강도를 잃지 않는다(Codex 리뷰 11-30 #2)
+        strength = call.get("strength", STRENGTH_DEFAULT)
+        tail = "" if strength == STRENGTH_DEFAULT else f":{strength:g}"
+        if call["mode"] != "name":
+            hint = f"ref:{group}{mods}:__{'*' if call['mode'] == 'sequential' else ''}{target['name']}__{tail}"
+        elif path_ok(target["name"]):
+            hint = path_call(group, mods, target["name"], call["name"], strength)
+        else:
+            hint = f"ref:{group}{mods}:{call['name']}{tail}"
+        return RefPromptError(f"'{call['token']}' - 폴더는 분류 아래에서 부릅니다 - {hint} 처럼 쓰세요")
     return RefPromptError(f"'{call['token']}' - '{call['base']}' 은 분류가 아닙니다 - "
                           "ref:캐릭터: · ref:의상: · ref:스타일: 로 시작합니다")
 

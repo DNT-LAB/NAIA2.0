@@ -858,27 +858,43 @@ class RefVibeLibrary:
                 raise LibraryError("복제본을 만들지 못했습니다(같은 사본이 너무 많습니다)", 409)
             primary = self.context._save_path(kind)
             target = primary / "images" / (new_hash + ".png")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(png)
-            meta_source = self._character_meta_path(file_hash, root)
-            metadata = self._json(meta_source) if meta_source.is_file() else {}
-            if metadata:
-                metadata.update(file_hash=new_hash, file_name=target.name)
-                self._atomic_write(primary / "metadata" / (new_hash + ".json"), metadata)
+            meta_target = primary / "metadata" / (new_hash + ".json")
             item = copy.deepcopy(data[kind]["items"].get(file_hash) or {"category": ""})
             for key in ("favorite", "last_used_at"):
                 item.pop(key, None)
             item["created_at"] = finite(source.get("created_at"), time.time()) + 0.001
             base = str(source.get("display_name") or "")
             if base and base != file_hash and base != Path(str(source.get("file_name") or "")).stem:
-                base = re.sub(r"_\d+$", "", base)[:76]
                 names = {str(i.get("display_name") or "").casefold() for i in listing}
+                # `_숫자` 는 그 앞 이름이 보관함에 있을 때만 복제 번호다 - `교복_2026` 의 복제는 `교복_2026_2`(Codex 리뷰 11-30 #8)
+                stem = re.sub(r"_\d+$", "", base)
+                base = (stem if stem != base and stem.casefold() in names else base)[:76]
                 number = 2
                 while f"{base}_{number}".casefold() in names:
                     number += 1
                 item["name"] = f"{base}_{number}"
-            data[kind]["items"][new_hash] = item
-            self._write(data)
+            # 그림 -> 메타 -> 목록 순서로 쓴다 - 중간에 실패하면 이번에 쓴 파일을 지운다(떠도는 PNG 가 남지 않게 · 리뷰 #6)
+            written = []
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(png)
+                written.append(target)
+                meta_source = self._character_meta_path(file_hash, root)
+                metadata = self._json(meta_source) if meta_source.is_file() else {}
+                if metadata:
+                    metadata.update(file_hash=new_hash, file_name=target.name)
+                    self._atomic_write(meta_target, metadata)
+                    written.append(meta_target)
+                data[kind]["items"][new_hash] = item
+                self._write(data)
+            except Exception:
+                data[kind]["items"].pop(new_hash, None)
+                for path in written:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+                raise
             return self._item(data, kind, new_hash)
 
     def delete_character(self, file_hash):

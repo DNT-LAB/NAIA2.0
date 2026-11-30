@@ -219,7 +219,7 @@ export function createRefVibeWindow({
         resizable: true, collapsible: true,
         initial: {x: 520, y: 90},
         escHtml,
-        onOpen: () => paintPill(),
+        onOpen: () => { seedFrameSigs(); paintPill(); },
         onClose: () => { closeMenu(); closePreview(); paintPill(); },
       });
       panel.slot.innerHTML = `<span class="rvw-tabs" data-nodrag-tabs>`
@@ -1152,8 +1152,20 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
       const data = await api('/api/ref-vibe/library/duplicate', {method: 'POST',
         body: {kind: API_KIND.cr, file_hash: item.file_hash}});
       const made = data.item || data;
-      lib.cr.selected = String(made.file_hash || '');
-      await loadLibrary(true);
+      const state = lib.cr;
+      state.selected = String(made.file_hash || '');
+      // 원본이 첫 쪽 밖이면 처음부터 받을 때 사본이 목록에 없어 선택이 풀린다 - 원본 바로 앞에 끼워 둔다(Codex 리뷰 11-30 #7)
+      const at = state.items.findIndex(row => String(row.file_hash) === String(item.file_hash));
+      if (at >= PAGE && made.file_hash && !state.items.some(row => String(row.file_hash) === state.selected)) {
+        state.items.splice(at, 0, made);
+        state.total = Number(state.total || 0) + 1;
+        if (made.name) nameCache.set(String(made.file_hash), String(made.name));
+        renderStore();
+        renderActive();
+        refreshCounts();
+      } else {
+        await loadLibrary(true);
+      }
       showToast(`복제본을 만들었습니다: ${itemName(made)}`, 'info');
     } catch (error) {
       showToast(`복제본을 못 만들었습니다: ${error.message || error}`, 'error');
@@ -1246,7 +1258,10 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
   async function renameCategory(id) {
     const name = await promptDialog('카테고리 이름', {title: '카테고리 이름 바꾸기', defaultValue: categoryName(id)});
     if (!name || !String(name).trim()) return;
-    if (await categoryOp({op: 'rename', category_id: id, name: String(name).trim()})) renderStore();
+    if (!await categoryOp({op: 'rename', category_id: id, name: String(name).trim()})) return;
+    // CR 항목은 폴더 경로가 든 호출 글(ref_call)을 들고 있다 - 다시 받아야 '호출 복사' 가 새 이름을 쓴다(Codex 리뷰 11-30 #3)
+    if (tab === 'cr') loadLibrary(true);
+    else renderStore();
   }
 
   async function deleteCategory(id) {
@@ -2473,14 +2488,16 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
   /** module_state 가 왔다(app.js onModuleState). 창이 닫혀 있어도 알약 배지는 맞춘다. */
   function render(moduleId) {
     if (moduleId !== KINDS.vibe && moduleId !== KINDS.cr) return;
+    // 칸 서명은 창이 닫혔을 때도 · 다른 탭을 볼 때도 적는다 - 아니면 그쪽 첫 업로드를 '처음 본 칸' 으로 넘겨
+    // 목록이 안 바뀌었다(Vibe 로 연 창에서 첫 Char Ref 업로드 · Codex 리뷰 11-30 #5)
+    const before = lastFrameSig[moduleId];
+    const sig = frameSig(getModuleState(moduleId));
+    lastFrameSig[moduleId] = sig;
     paintPill();
     if (!panel || !panel.isOpen()) return;
     renderHead();
     if (moduleId === KINDS[tab]) {
       // 보관함에서 새로 인코딩되면 목록에도 생긴다 - 열려 있는 쪽은 조용히 다시 받는다.
-      const before = lastFrameSig[moduleId];
-      const sig = frameSig(getModuleState(moduleId));
-      lastFrameSig[moduleId] = sig;
       renderActive();
       const applied = appliedSig();
       if (applied !== lastAppliedSig[tab] && !inClusters()) { lastAppliedSig[tab] = applied; renderStore(); }
@@ -2493,6 +2510,10 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
   }
   const lastFrameSig = {};
   const lastAppliedSig = {};
+  function seedFrameSigs() {
+    // 창을 열 때 두 모듈의 지금 칸을 적어 둔다 - 연 뒤 처음 들어온 업로드도 '새 그림' 으로 본다
+    [KINDS.vibe, KINDS.cr].forEach(id => { lastFrameSig[id] = frameSig(getModuleState(id)); });
+  }
   function addedHashes(before, sig) {
     const old = new Set(String(before || '').split('|').map(part => part.split(':')[0]));
     return String(sig || '').split('|').map(part => part.split(':')[0]).filter(hash => hash && !old.has(hash));

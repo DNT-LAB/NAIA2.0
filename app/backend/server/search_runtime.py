@@ -993,6 +993,13 @@ def _build_tags_text(frame, tag_columns: list[str], heartbeat=None):
     return pa.chunked_array(chunks, type=pa.large_string())
 
 
+def _tag_literal_pattern(key: str) -> str:
+    """칩 글자를 RE2 리터럴로 - 칩의 공백은 데이터의 공백 **또는 밑줄**에 맞는다.
+    칩은 `_` 를 공백으로 바꿔 두지만 게시물 데이터는 이모티콘을 밑줄 그대로 둔다(`@_@` · `^_^` · `>_<`) -
+    공백만 찾으면 0건이었다(사용자 제보 2026-11-30 '@ @ 가 검색되지 않는다')."""
+    return re.escape(key).replace("\\ ", "[ _]")
+
+
 def _match_tags_text(tags_text, pattern: str):
     """RE2 정규식으로 청크별 병렬 매칭 → 행별 numpy bool 마스크.
 
@@ -1150,7 +1157,7 @@ def _run_tag_filter(
         if cached is not None:
             return cached
         if not exact:
-            return _store_mask(cache_key, _match_tags_text(tags_text, re.escape(key)))
+            return _store_mask(cache_key, _match_tags_text(tags_text, _tag_literal_pattern(key)))
         # 퍼펙트 매칭: SEARCH(`core/search_engine.py` contains_exact)와 **같은 경계**를 쓴다 -
         # 쉼표뿐. 같은 `*tag` 가 화면마다 다른 뜻이 되는 것이 최악이라 의도적으로 복제한다.
         # ⚠️ 예전엔 경계가 쉼표 **또는 공백**이라 `*sky` 가 `cloudy sky` 에도 걸렸다 -
@@ -1158,7 +1165,7 @@ def _run_tag_filter(
         # ⚠️ 공백 클래스는 `\s` 가 아니라 `_RE2_PY_WS` 다. RE2 의 `\s` 는 ASCII 뿐인데 예전 경로
         #    (파이썬 re)의 `\s` 는 NBSP·전각 공백까지 먹었다 - 그대로 쓰면 `a,\xa0b` 에서 `*b` 가 빠진다.
         # (예전의 '부분 마스크 후보만 훑기'는 뺐다 - 병렬 전체 스캔이 칩당 ~0.1초라 이득이 없다.)
-        pattern = r"(?:^|,)" + _RE2_PY_WS + "*" + re.escape(key) + _RE2_PY_WS + r"*(?:,|$)"
+        pattern = r"(?:^|,)" + _RE2_PY_WS + "*" + _tag_literal_pattern(key) + _RE2_PY_WS + r"*(?:,|$)"
         return _store_mask(cache_key, _match_tags_text(tags_text, pattern))
 
     def _beat():

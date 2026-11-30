@@ -25,6 +25,8 @@ KR_METADATA_FALLBACK_INDEX_SCHEMA_VERSION = 1
 _WEIGHT_PREFIX_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)::\s*")
 _WEIGHT_ONLY_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?::+)?$")
 _TRAILING_WEIGHT_MARK_RE = re.compile(r"\s*::$")
+# 프롬프트 문법 글자 - 이것만 있는 검색어는 치는 중인 괄호 · 구분자다(태그가 아니다)
+_PROMPT_SYNTAX_CHARS = frozenset("()[]{},:|\\")
 _HANGUL_RE = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣ]")
 _METADATA_TOKEN_RE = re.compile(r"[가-힣A-Za-z0-9]+")
 _KR_METADATA_STOPWORDS = {
@@ -419,9 +421,23 @@ def normalize_search_query(value: Any) -> str:
     query = _TRAILING_WEIGHT_MARK_RE.sub("", query).strip()
     if not query or _WEIGHT_ONLY_RE.fullmatch(query):
         return ""
-    if not any(ch.isalnum() for ch in query):
+    if not any(ch.isalnum() for ch in query) and not is_symbol_tag_query(query):
         return ""
     return query
+
+
+def is_symbol_tag_query(query: str) -> bool:
+    """글자 · 숫자 없는 검색어 중 기호 태그로 찾을 만한 것(`@ @` · `+++` · `^ ^` · `> <` · `...` · `!?`).
+    한 글자(`@` · `-` · `(`)와 프롬프트 문법 글자만 있는 것(`((` · `::` · `,`)은 치는 중인 글이라 버린다
+    (사용자 제보 2026-11-30 - 기호 태그가 검색에 아예 안 나왔다)."""
+    marks = [ch for ch in str(query or "") if not ch.isspace()]
+    return len(marks) >= 2 and not all(ch in _PROMPT_SYNTAX_CHARS for ch in marks)
+
+
+def is_artist_at_query(query: str) -> bool:
+    """`@이름` = 작가 검색. `@` 뒤에 글자 · 숫자가 있을 때만 - `@ @`(기호 태그)는 작가 검색이 아니다."""
+    text = str(query or "")
+    return text.startswith("@") and any(ch.isalnum() for ch in text[1:])
 
 
 @dataclass(frozen=True)

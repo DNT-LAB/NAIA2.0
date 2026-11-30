@@ -495,14 +495,14 @@ def related_interactive_tags(
 
 
 def search_kr_tags(context: WebSessionContext, query: str, limit: int = 20) -> list[dict[str, Any]]:
-    from core.tag_search_index import normalize_search_query
+    from core.tag_search_index import is_artist_at_query, normalize_search_query
 
     raw_query = str(query or "")
     q = normalize_search_query(raw_query)
     if not q:
         return []
     cats = None
-    if q.startswith("@"):
+    if is_artist_at_query(q):
         cats = {"artist"}
         q = normalize_search_query(q[1:])
     else:

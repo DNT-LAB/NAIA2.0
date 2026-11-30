@@ -44,7 +44,7 @@ import numpy as np
 
 from core.event_map import categories as C
 from core.event_map.index import (SORT_MODES,
-    MAX_EXCLUDE, MAX_PINS, MAX_SAMPLES, SCAN_CAP, EventMapIndex)
+    MAX_EXCLUDE, MAX_PINS, MAX_SAMPLES, SCAN_CAP, EventMapIndex, flat_name)
 from core.event_map.permanent import PermanentBlock, build_block, parse_terms
 from core.event_map.tree import BoundTree, EventMapTree, TreeError
 
@@ -467,14 +467,23 @@ class EventMapService:
             tid = idx.by_name.get(name)
             if tid is None or name in seen:
                 return
+            # 밑줄형 · 공백형 쌍둥이(`@_@` · `@ @`)는 한 줄 - 게시물이 많은 쪽 이름 · 수는 둘을 더한다(2026-11-30)
+            twins = idx.twins(tid)
+            if len(twins) > 1:
+                tid = idx.twin_head(tid)
+                name = idx.by_id[tid]
+                if name in seen:
+                    return
             # within = 압축한 조합 안 출현 수(pool_counts) - 없는 태그는 거르고 수는 그 안의 것으로(사용자 결정 2026-11-02)
-            if within is not None and not within[tid]:
+            if within is not None and not any(within[t] for t in twins):
                 return
-            seen.add(name)
+            seen.update(idx.by_id[t] for t in twins)
             buckets[name] = bucket
-            picked.append((int(within[tid]) if within is not None else idx.observed[tid], name, tid))
+            picked.append((sum(int(within[t]) for t in twins) if within is not None
+                           else sum(idx.observed[t] for t in twins), name, tid))
 
         # 1) 앞부분 일치. 정렬 목록에 bisect - 어휘 10만을 키 입력마다 훑지 않는다.
+        #    (밑줄형 `@_@` 은 take 가 쌍둥이로 묶는다 - 공백형 `@ @` 로 찾아도 같은 줄)
         names = self._sorted_names
         start = bisect.bisect_left(names, q)
         prefix = []
@@ -487,8 +496,9 @@ class EventMapService:
         # 2) 가운데 일치. 앞부분만으로 모자랄 때만 훑는다.
         bucket = "infix"
         if len(picked) < limit:
+            flat_q = flat_name(q)
             for name in names:
-                if q in name and name not in seen:
+                if name not in seen and flat_q in flat_name(name):
                     take(name)
         # 3) 한글 다리. 태그 사전이 준 이름 중 맵 어휘에 있는 것만.
         bucket = "korean"
@@ -679,9 +689,7 @@ class EventMapService:
             hits = []
             if idx is not None:
                 for term, _exact in parse_terms(raw):
-                    tid = idx.resolve(term)
-                    if tid is not None:
-                        hits.append(idx.by_id[tid])
+                    hits.extend(idx.by_id[tid] for tid in idx.resolve_all(term))   # 쌍둥이(`@_@` · `@ @`)까지
             terms.append({"term": raw, "tags": hits})
         return {"ok": True, "text": text, "tag_count": len(names), "tags": names[:40], "terms": terms}
 

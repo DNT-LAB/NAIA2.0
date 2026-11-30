@@ -75,9 +75,16 @@ class SearchEngine:
 
         tags = pa.array(df['tags_string'], from_pandas=True)  # NaN -> null (na=False 동치)
 
+        def literal(keyword: str) -> str:
+            # 검색어는 `_` 를 공백으로 바꿔 읽는데 데이터는 이모티콘을 밑줄 그대로 둔다(`@_@` · `^_^`) -
+            # 검색어의 공백은 데이터의 공백 **또는 밑줄**에 맞는다(사용자 제보 2026-11-30 '@ @ 가 검색되지 않는다').
+            return re.escape(keyword).replace('\\ ', '[ _]')
+
         def contains(keyword: str) -> np.ndarray:
-            # 부분일치. pandas str.contains(re.escape(kw), regex=True) 와 동치.
-            return pc.fill_null(pc.match_substring(tags, keyword), False).to_numpy(zero_copy_only=False)
+            # 부분일치. 공백이 없으면 리터럴 그대로(빠른 길) · 있으면 공백 = [ _] 정규식.
+            if ' ' not in keyword:
+                return pc.fill_null(pc.match_substring(tags, keyword), False).to_numpy(zero_copy_only=False)
+            return pc.fill_null(pc.match_substring_regex(tags, literal(keyword)), False).to_numpy(zero_copy_only=False)
 
         def contains_exact(keyword: str) -> np.ndarray:
             # 퍼펙트 매칭 = **태그 전체 일치**. 경계는 쉼표뿐이다.
@@ -89,7 +96,7 @@ class SearchEngine:
             #    (1,019)·`dog tail`(889) 류였다(사용자 제보 2026-08-25).
             #
             # 쉼표 주변 공백은 데이터에 섞여 있다(`a, b,c` 둘 다 나온다) - `\s*` 로 흡수한다.
-            pattern = r'(^|,)\s*' + re.escape(keyword) + r'\s*(,|$)'
+            pattern = r'(^|,)\s*' + literal(keyword) + r'\s*(,|$)'
             return pc.fill_null(pc.match_substring_regex(tags, pattern), False).to_numpy(zero_copy_only=False)
 
         def or_term(keyword: str) -> np.ndarray:

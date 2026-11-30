@@ -56,8 +56,8 @@ def build_block(idx, text: str) -> PermanentBlock | None:
         return None
     tag_mask = np.zeros(int(idx.n_tags), dtype=bool)
     for term, _exact in terms:
-        tid = idx.resolve(term)
-        if tid is not None:
+        # 쌍둥이(`@_@` · `@ @`)를 같이 막는다 - 한쪽만 막으면 큰 쪽(`@_@` 40,311)이 그대로 나왔다(2026-11-30)
+        for tid in idx.resolve_all(term):
             tag_mask[int(tid)] = True
     hits = np.flatnonzero(tag_mask)
     if hits.size == 0:

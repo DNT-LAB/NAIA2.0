@@ -77,6 +77,11 @@ RANK_PRIOR = 3.0
 MIN_POSTS_STEP = 100
 
 
+def flat_name(name) -> str:
+    """대조용 이름 - 소문자 · 밑줄 = 공백(이모티콘 `@_@` 와 화면 글 `@ @` 를 같은 것으로 · 2026-11-30)."""
+    return str(name or "").lower().replace("_", " ")
+
+
 def effective_min_posts(matched: int, min_posts: int) -> int:
     return max(1, min(int(min_posts), int(matched) // MIN_POSTS_STEP))
 
@@ -335,6 +340,7 @@ class EventMapIndex:
         self._filter_masks = {}
         # 소문자 이름표는 문자열 찾기를 처음 할 때 만든다 - 색인을 열 때마다 태그 전체를 돌지 않는다(사용자 지시 2026-10-31)
         self._filter_names = None
+        self._twins = None
         self.obs_arr = np.array([self.observed[t] for t in range(size)], dtype=np.int64)
         self.usable_arr = np.array([self.eligible[t] for t in range(size)], dtype=bool)
         self.color_arr = np.array([self.color[t] for t in range(size)], dtype=bool)
@@ -396,6 +402,46 @@ class EventMapIndex:
             if tid is not None:
                 return tid
         return None
+
+    def twins(self, tid: int) -> tuple[int, ...]:
+        """같은 태그의 밑줄형 · 공백형 id(자기 포함). 색인에는 이모티콘이 두 벌로 들어 있다 -
+        `@_@` 40,311 · `@ @` 7,321 · `^_^` · `^ ^` 등 17쌍(실측 2026-11-30). 화면 글은 공백형이라 한쪽만 찾으면
+        큰 쪽을 놓쳤다(사용자 제보 2026-11-30 '@ @ 가 검색되지 않는다'). 처음 물을 때 한 번 만든다."""
+        if self._twins is None:
+            groups: dict[str, list[int]] = {}
+            for t in range(self.n_tags):
+                groups.setdefault(flat_name(self.by_id[t]), []).append(t)
+            self._twins = {t: tuple(g) for g in groups.values() if len(g) > 1 for t in g}
+        return self._twins.get(int(tid), (int(tid),))
+
+    def resolve_all(self, tag: str) -> tuple[int, ...]:
+        """`resolve` + 쌍둥이(밑줄형 · 공백형). 없으면 ()."""
+        tid = self.resolve(tag)
+        return () if tid is None else self.twins(tid)
+
+    def twin_head(self, tid: int) -> int:
+        """쌍둥이 중 게시물이 많은 쪽 - 후보 줄에 한 번만 낼 때 보일 이름."""
+        group = self.twins(tid)
+        return group[0] if len(group) == 1 else max(group, key=lambda t: (self.observed[t], -t))
+
+    def fold_twins(self, counts: np.ndarray, keep: np.ndarray) -> np.ndarray:
+        """후보 줄에 쌍둥이가 둘 다 있으면 큰 쪽 하나로 합친다(수는 더한다 · keep 은 고친다). counts 는 사본을 돌려준다."""
+        if self.n_tags:
+            self.twins(0)                       # 쌍둥이 표를 만든다
+        folded = None
+        for group in {g for g in (self._twins or {}).values()}:
+            live = [t for t in group if keep[t]]
+            if len(live) < 2:
+                continue
+            if folded is None:
+                folded = counts.copy()
+            head = self.twin_head(live[0])
+            head = head if head in live else live[0]
+            for t in live:
+                if t != head:
+                    folded[head] += folded[t]
+                    keep[t] = False
+        return counts if folded is None else folded
 
     def describe(self, tag: str) -> dict | None:
         tid = self.resolve(tag)
@@ -483,13 +529,14 @@ class EventMapIndex:
         if tidmask is None:
             tidmask = np.zeros(self.n_tags, dtype=bool)
             if exact:
-                tid = self.resolve(clean)
-                if tid is not None:
+                for tid in self.resolve_all(clean):       # 쌍둥이(`@_@` · `@ @`)를 같이
                     tidmask[tid] = True
             else:
+                # 밑줄 = 공백으로 본다 - 칩 글은 공백형인데 색인 이모티콘은 밑줄형도 있다(2026-11-30)
                 if self._filter_names is None:
-                    self._filter_names = [self.by_id[t].lower() for t in range(self.n_tags)]
-                tidmask = np.fromiter((clean in name for name in self._filter_names),
+                    self._filter_names = [flat_name(self.by_id[t]) for t in range(self.n_tags)]
+                needle = flat_name(clean)
+                tidmask = np.fromiter((needle in name for name in self._filter_names),
                                       dtype=bool, count=self.n_tags)
             if len(self._filter_masks) >= 256:
                 self._filter_masks.clear()
@@ -530,7 +577,7 @@ class EventMapIndex:
         if unknown:
             return np.empty(0, dtype=np.int64)
         excluded, _ = self._resolve_many(exclude)
-        excluded = [t for t in excluded if t not in wanted]
+        excluded = [t for e in excluded for t in self.twins(e) if t not in wanted]   # 제외는 쌍둥이까지
         parts = self._partition_filter(ratings, persons)
         if wanted:
             rids = self._matching_posts(wanted, parts)
@@ -541,8 +588,9 @@ class EventMapIndex:
             if term is None:
                 return np.empty(0, dtype=np.int64)
             if term.startswith("*"):
-                tid = self.resolve(term[1:])
-                rids = self.posting(tid) if tid is not None else np.empty(0, dtype=np.int64)
+                tids = self.resolve_all(term[1:])
+                rids = (np.unique(np.concatenate([self.posting(t) for t in tids])) if tids
+                        else np.empty(0, dtype=np.int64))
             else:
                 from .draft import TEXT_CACHE
                 rids = TEXT_CACHE.posts(self, term)

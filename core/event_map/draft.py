@@ -22,6 +22,7 @@ import weakref
 import numpy as np
 
 from .extra_prompt import MAX_TEXT
+from .index import flat_name
 from .library import selection
 from .service import MapQueryError, PERSON_LABELS
 from core.tag_combo.person import PERSON_GROUPS
@@ -121,8 +122,7 @@ class TextPostCache:
                         raise DraftError("unavailable")
                 mask = np.zeros(idx.offsets.size - 1, dtype=bool)
                 if key[1].startswith("*"):
-                    tid = idx.resolve(key[1][1:])
-                    tids = () if tid is None else (tid,)
+                    tids = idx.resolve_all(key[1][1:])      # 쌍둥이(`@_@` · `@ @`)까지
                 else:
                     tids = np.flatnonzero(idx.matching_tags(key[1]))
                 for tid in tids:
@@ -247,7 +247,8 @@ class _Cond:
         늦었다) 칩이 쓰는 이름표 캐시(256칸)도 후보가 밀어냈다. 조건 밖 태그는 어차피 수에 보태지 않는다.
         """
         counts = self.tag_counts(idx)
-        matching = [tid for name, tid in (self.present(idx) if scope is None else scope) if text in name]
+        needle = flat_name(text)        # 밑줄 = 공백(이모티콘 쌍둥이 · 2026-11-30)
+        matching = [tid for name, tid in (self.present(idx) if scope is None else scope) if needle in flat_name(name)]
         if len(matching) < 2:
             return int(counts[matching[0]]) if matching else 0
         tidmask = np.zeros(idx.n_tags, dtype=bool)
@@ -465,8 +466,10 @@ class EventMapDraft:
     @staticmethod
     def _chip_count(idx, chip):
         if chip["exact"]:
-            tid = idx.resolve(chip["text"])
-            return int(idx.posting(tid).size) if tid is not None else 0
+            tids = idx.resolve_all(chip["text"])
+            if len(tids) > 1:
+                return int(np.unique(np.concatenate([idx.posting(t) for t in tids])).size)
+            return int(idx.posting(tids[0]).size) if tids else 0
         return TEXT_CACHE.count(idx, chip["text"])
 
     def posts(self, state, *, idx=None):
@@ -914,13 +917,13 @@ class EventMapDraft:
         keep = (counts >= (2 if out["sampled"] else 1)) & idx.usable_arr & (idx.obs_arr > 0)
         if block is not None:
             keep &= ~block.tags
-        own = [idx.resolve(c["text"]) for z in ("include", "exclude") for c in state[z] if c["exact"]]
-        keep[[t for t in own if t is not None]] = False       # 이미 퍼펙트 칩으로 넣은 태그는 내지 않는다
-        needle = q.strip().lower()
+        own = [t for z in ("include", "exclude") for c in state[z] if c["exact"] for t in idx.resolve_all(c["text"])]
+        keep[own] = False       # 이미 퍼펙트 칩으로 넣은 태그는 내지 않는다(쌍둥이까지)
+        needle = flat_name(q.strip())
         if needle:
             named = np.zeros(idx.n_tags, dtype=bool)
             for tid in np.flatnonzero(keep):
-                if needle in idx.by_id[int(tid)].lower():
+                if needle in flat_name(idx.by_id[int(tid)]):
                     named[tid] = True
             if self.kr_lookup is not None and not needle.isascii():
                 for tag in self.kr_lookup(needle, 60) or []:
@@ -928,6 +931,7 @@ class EventMapDraft:
                     if tid is not None:
                         named[tid] = True
             keep &= named
+        counts = idx.fold_twins(counts, keep)           # `@_@` · `@ @` 가 둘 다 남으면 큰 쪽 한 줄로(수는 더한다)
         out["_pool"] = keep.copy()                      # 갈래 필터 전의 풀 - 탭의 개수용. _attach_groups 가 지운다
         out["pool"] = int(keep.sum())
         if group:
@@ -983,13 +987,19 @@ class EventMapDraft:
         if pool:
             # 조건 안에 있는 태그 중 이름에 입력이 든 것. 줄의 후보이자, 후보의 합집합 수를 셀 때 찾아볼 범위다 -
             # 후보 이름에 입력이 들어 있으면 그 이름이 든 태그는 전부 이 안에 있다(이미 칩인 태그도 수에는 보탠다).
-            scope = [(lower, tid) for lower, tid in current.present(idx) if raw in lower]
+            flat_raw = flat_name(raw)
+            scope = [(lower, tid) for lower, tid in current.present(idx) if flat_raw in flat_name(lower)]
             present = [(int(vector[tid]), int(idx.observed[tid]), idx.by_id[tid], tid) for _, tid in scope
                        if idx.by_id[tid] not in existing and idx.by_id[tid] not in RATING_ALIASES]
             present.sort(key=lambda r: (-r[0], -r[1]))
-            rows.extend((name, tid, "prefix" if name.lower().startswith(raw) else "infix")
-                        for _, _, name, tid in present)
+            twin_seen: set[int] = set()
+            for _, _, name, tid in present:              # 쌍둥이는 한 줄(수가 큰 쪽이 먼저 온다)
+                if tid in twin_seen:
+                    continue
+                twin_seen.update(idx.twins(tid))
+                rows.append((name, tid, "prefix" if flat_name(name).startswith(flat_raw) else "infix"))
         seen = {name for name, _, _ in rows}
+        seen.update(idx.by_id[t] for name, tid, _ in list(rows) for t in idx.twins(tid))
         for group, candidates in by_group.items():
             if not pool or group != "korean":
                 candidates.sort(key=lambda r: -r[0])
@@ -1007,7 +1017,7 @@ class EventMapDraft:
             items.append({"tag": name, "kind": "tag", "kr": None, "group": group,
                           "count_after": None, "bound": bound, "slow": False,
                           "blocked": block is not None and bool(block.tags[tid]),
-                          "hits": None, "observed": int(idx.observed[tid]),
+                          "hits": None, "observed": sum(int(idx.observed[t]) for t in idx.twins(tid)),
                           "major": facets.get("major"), "minor": facets.get("minor"),
                           "path": facets.get("path"), "desc": None})
         try:
@@ -1034,13 +1044,18 @@ class EventMapDraft:
                     item["blocked"] = item["count_after"] == 0
                     continue
                 tid = tids[item["tag"]]
+                twins = idx.twins(tid)
                 if pool and not exact:
                     lower = item["tag"].lower()
-                    hits = current.text_hits(idx, lower, scope if raw in lower else None)
-                elif vector is not None:
+                    hits = current.text_hits(idx, lower, scope if flat_name(raw) in flat_name(lower) else None)
+                elif vector is not None and len(twins) == 1:
                     hits = int(vector[tid])
                 else:
-                    posting = idx.posting(tid)
+                    # 쌍둥이(`@_@` · `@ @`)는 게시물 합집합으로 센다
+                    posting = (idx.posting(tid) if len(twins) == 1
+                               else np.unique(np.concatenate([idx.posting(t) for t in twins])))
+                    if mask is None:
+                        mask = current.mask()
                     if posting.size and posting[-1] >= mask.size:
                         posting = posting[posting < mask.size]
                     hits = int(np.count_nonzero(mask[posting])) if posting.size else 0

@@ -1621,7 +1621,7 @@ class HeadlessPromptEngineeringService:
                 "artist:e-note ::, 0.5::artist:sushispin ::, -1::artist collaboration ::"
             ),
             "post_prompt": (
-                "detailed skin texture, 0.45::film grain, emotional ::, 0.35::pale color, "
+                "detailed skin texture, 0.45::film grain, chiaroscuro, emotional ::, 0.35::pale color, "
                 "crosshatching, front lighting, ::, 0.8::perspective, low-angle view ::, "
                 "0.21::graphite (medium) ::, 0.15::light particles ::, 0.33::oekaki, cel shading, "
                 "hatching (texture), thin jaggy lines ::, 0.34::hong (white spider), kanzarin ::, "
@@ -1729,9 +1729,9 @@ class HeadlessPromptEngineeringService:
             "model": "NAID5F",
             "sampler": "k_euler_ancestral",
             "scheduler": "karras",
+            # ⚠️ 프리셋의 resolution · width · height 는 따르지 않는다 - Rnd Res 가 고른 해상도가 현재 프리셋에
+            #    자동 저장된다(11-30 재동기화 때 832 x 1216). V5 표준 960 x 1088 고정.
             "resolution": "960 x 1088",
-            # ⚠️ rec_파생 파일의 width/height(832 x 1216)는 resolution(960 x 1088)과 어긋난 묵은 값 -
-            #    resolution 을 따른다(셋이 어긋나면 안 된다 · V5 표준 960x1088).
             "width": 960,
             "height": 1088,
             "steps": 23,

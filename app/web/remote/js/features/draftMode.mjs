@@ -245,6 +245,21 @@ export function initDraftMode({
     });
   }
   const extraEl = board.querySelector('[data-dr-extra]');
+  // Extra 는 글만큼 자란다(사용자 제보 11-30 - 두 줄에 묶여 긴 글이 안 보였다). 높이 손잡이가 없는 칸이라 글이 정한다 -
+  // 두 줄부터 EXTRA_MAX_LINES 까지 · 그보다 길면 칸 안에서 스크롤.
+  const EXTRA_MAX_LINES = 10;
+  function fitExtra() {
+    if (board.hidden || !extraEl.isConnected) return;
+    const cs = getComputedStyle(extraEl);
+    const lh = parseFloat(cs.lineHeight) || 18;
+    const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    extraEl.style.height = 'auto';
+    const want = Math.min(extraEl.scrollHeight, Math.ceil(lh * EXTRA_MAX_LINES + pad));
+    extraEl.style.height = `${Math.max(want, Math.ceil(lh * 2 + pad))}px`;
+  }
+  extraEl.addEventListener('input', fitExtra);
+  // 폭이 바뀌면 줄 수도 바뀐다
+  if (typeof ResizeObserver !== 'undefined' && host) new ResizeObserver(() => fitExtra()).observe(host);
   let extraShown = null;   // 칸에 마지막으로 반영한 서버 Extra - 칸의 글이 이것과 다르면 아직 저장 못 한 사용자 글
   const sumEl = board.querySelector('[data-dr-sum]');
   // 자동완성 목록은 화면 위 고정(body)이다 - 판 안에 두면 판의 가로 넘침에 잘려 넓힐 수 없다(사용자 지시 11-11: 펼치기 모드).
@@ -708,6 +723,7 @@ export function initDraftMode({
     const extraUnsaved = extraShown !== null && extraEl.value !== extraShown;
     if (extraEl !== document.activeElement && !extraUnsaved && extraEl.value !== extraText) extraEl.value = extraText;
     if (extraEl.value === extraText) extraShown = extraText;   // 칸이 실제로 서버 글을 보일 때만(포커스 중엔 안 썼다 - Codex 3차)
+    fitExtra();
   }
 
   // ---- 칩 입력 ----

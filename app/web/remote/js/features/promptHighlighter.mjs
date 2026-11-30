@@ -209,6 +209,11 @@ export function createPromptHighlighter({
   let scratch = null;            // off-screen element; reuses format() to tokenize
   let dynamicStyle = null;       // holds the generated ::highlight() rules
   const registeredHighlightNames = [];
+  // 치는 동안의 가벼운 길(update 위 설명) - 다 칠했을 때의 글자 마디 · 그 글 · 미룬 다 칠하기
+  let paintedNode = null;
+  let paintedText = '';
+  let fullTimer = null;
+  let firstDeferredAt = 0;
 
   function supports(nextMode = mode) {
     return SUPPORTED_MODES.has(nextMode);
@@ -592,10 +597,14 @@ export function createPromptHighlighter({
     // desync the caret.
     if (plain !== value) {
       highlight.innerHTML = format(value);
+      paintedNode = null;
+      paintedText = '';
       return;
     }
     highlight.textContent = plain;
     const textNode = highlight.firstChild;
+    paintedNode = textNode;
+    paintedText = textNode ? plain : '';
     if (!textNode) return;
     const makeRange = (s, e) => {
       const r = document.createRange();
@@ -642,11 +651,64 @@ export function createPromptHighlighter({
     if (dynamicStyle) dynamicStyle.textContent = css;
   }
 
-  function update() {
+  // ── 치는 동안의 가벼운 길(사용자 제보 2026-11-30 - 긴 Prefix/Postfix 에서 입력 렉) ──────────────────────
+  // 다 칠하기는 글 전체를 HTML 로 만들어 숨은 칸에 넣고 스타일을 계산한다 - 6000자에서 한 글자에 28ms(실측).
+  // 색 범위(Range)를 붙이는 일은 0.4ms 뿐이다. 그래서 긴 글에서 몇 글자만 바뀌면 오버레이의 글자 마디만
+  // `replaceData` 로 고친다 - 살아 있는 Range 는 DOM 이 알아서 밀어 주므로 색이 그대로 따라간다(새로 친 글자만
+  // 잠깐 기본색). 다 칠하기는 손을 멈추면(FULL_IDLE_MS) · 계속 쳐도 FULL_MAX_WAIT_MS 마다 한 번.
+  const QUICK_MIN_LENGTH = 1200;    // 짧은 글은 바로 다 칠해도 가볍다
+  const QUICK_MAX_EDIT = 64;        // 붙여넣기 · 통째 바꾸기는 바로 다 칠한다
+  const FULL_IDLE_MS = 120;
+  const FULL_MAX_WAIT_MS = 400;
+
+  function quickPatch(value) {
+    const node = paintedNode;
+    if (!node || node.parentNode !== highlight || node.nodeValue !== paintedText) return false;
+    if (value.length < QUICK_MIN_LENGTH) return false;
+    const old = paintedText;
+    const max = Math.min(old.length, value.length);
+    let start = 0;
+    while (start < max && old.charCodeAt(start) === value.charCodeAt(start)) start += 1;
+    let endOld = old.length;
+    let endNew = value.length;
+    while (endOld > start && endNew > start && old.charCodeAt(endOld - 1) === value.charCodeAt(endNew - 1)) {
+      endOld -= 1;
+      endNew -= 1;
+    }
+    if (endOld - start > QUICK_MAX_EDIT || endNew - start > QUICK_MAX_EDIT) return false;
+    node.replaceData(start, endOld - start, value.slice(start, endNew));
+    paintedText = value;
+    return true;
+  }
+
+  function cancelDeferredFull() {
+    if (fullTimer) clearTimeout(fullTimer);
+    fullTimer = null;
+  }
+
+  function fullUpdate() {
+    cancelDeferredFull();
     if (!highlight || !supports()) return;
     if (HIGHLIGHT_API) paintWithHighlights(promptEdit.value);
     else highlight.innerHTML = format(promptEdit.value);
     if (state !== 'disabled') syncScroll();
+  }
+
+  function update() {
+    if (!highlight || !supports()) return;
+    const value = promptEdit.value;
+    // 같은 글로 또 불렸고 다 칠하기가 미뤄져 있다(한 입력에 손이 둘) - 미룬 것이 곧 칠한다.
+    if (fullTimer && value === paintedText) return;
+    if (HIGHLIGHT_API && value !== paintedText && quickPatch(value)) {
+      if (state !== 'disabled') syncScroll();
+      const now = Date.now();
+      if (!fullTimer) firstDeferredAt = now;
+      cancelDeferredFull();
+      const wait = Math.max(0, Math.min(FULL_IDLE_MS, firstDeferredAt + FULL_MAX_WAIT_MS - now));
+      fullTimer = setTimeout(fullUpdate, wait);
+      return;
+    }
+    fullUpdate();
   }
 
   function desiredState() {
@@ -675,6 +737,8 @@ export function createPromptHighlighter({
   /** 이 인스턴스가 문서에 남긴 것을 거둔다 - 전역 `CSS.highlights` 와 <style>,
    *  그리고 몸통 밖에 붙여 둔 계산용 요소. 한 판에 하나씩 띄우는 칸이라 필요하다. */
   function destroy() {
+    cancelDeferredFull();
+    paintedNode = null;
     clearCustomHighlights();
     if (dynamicStyle?.parentNode) dynamicStyle.parentNode.removeChild(dynamicStyle);
     dynamicStyle = null;

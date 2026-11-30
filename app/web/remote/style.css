@@ -24213,6 +24213,9 @@ body.ia-preset-open .ia-scene-float .ia-reactive { display: none !important; }
 /* POS 편집 중에는 USAGE 배지를 감춘다(사용자 지정) - 무대 오른쪽 위에 겹친다. */
 #resultViewer.is-cq-posedit ~ #naiUsagePill,
 body:has(#resultViewer.is-cq-posedit) #naiUsagePill { display: none !important; }
+/* POS 편집 중에는 REFERENCE 알약도 감춘다(사용자 제보 2026-11-30) - 퀵 패널이 닫히면 알약이 기본 자리(위 40px)로
+   올라가 무대 머리의 Show Grid · Finish Editing POS 를 덮었다. */
+.viewer-wrapper:has(#resultViewer.is-cq-posedit) > .rvp { display: none !important; }
 .cq-float.open { display: block; }
 .cq-box {
   width: 58%; opacity: 0.5;
@@ -33922,7 +33925,7 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
 .dr-zone[data-dr-zone="include"] { flex: 2 0 auto; min-height: 84px; }
 .dr-zone[data-dr-zone="exclude"] { flex: 1 0 auto; min-height: 84px; }
 .dr-zone--extra { flex: none; }
-.dr-extra-text { min-height: 34px; max-height: 52px; }
+.dr-extra-text { min-height: 34px; max-height: none; }   /* 높이는 draftMode.mjs 의 fitExtra(글만큼 · 10줄까지) */
 /* 칸 색(사용자 11-07 - 눈으로 바로 가르게): 칸 위 곧은 색 줄 + 제목 같은 색. 포함 초록 · 제외 빨강 · Extra 파랑. */
 .dr-zone[data-dr-zone="include"] { border-top: 2px solid rgba(63,182,139,0.75); }
 .dr-zone[data-dr-zone="exclude"] { border-top: 2px solid rgba(224,85,97,0.75); }

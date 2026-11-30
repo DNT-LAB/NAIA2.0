@@ -33631,7 +33631,9 @@ body[data-pe-quick-state="empty"] .pe-quick-btn { color: var(--text-dim); border
 .draft-pill[aria-pressed="true"] .draft-pill-mark { color: #b6a9ff; opacity: 1; }
 
 /* 판 - 메인 칸 안쪽, 토큰 줄 위까지. 숨긴 입력칸(z 1) 위 · 토큰 줄(z 3) 아래. */
-body.draft-mode .prompt-highlight-wrap .prompt-edit,
+/* ⚠️ 메인 칸만 - 네거티브 탭도 같은 겉틀(.prompt-highlight-wrap.prompt-plain-wrap)이라 `.prompt-highlight-wrap .prompt-edit` 로
+   잡으면 Draft 중 네거티브 글이 통째로 안 보였다(사용자 제보 2026-11-30 · 토큰 수만 보임). */
+body.draft-mode #promptEdit,
 body.draft-mode #promptHighlight { visibility: hidden; }
 body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
 .dr-board {

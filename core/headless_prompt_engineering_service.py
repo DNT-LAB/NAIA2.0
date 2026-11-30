@@ -1601,60 +1601,65 @@ class HeadlessPromptEngineeringService:
 
     @staticmethod
     def _nai_v5_recommended_module_settings() -> dict[str, Any]:
-        """NAI Diffusion V5 용 추천 프롬프트 묶음(`recommend_6` 기준).
+        """NAI Diffusion V5 용 추천 프롬프트 묶음(사용자 프리셋 `rec_파생` 기준).
 
-        사용자 지시 2026-08-31: NAI5 사양이 바뀌어 `recommend_6` 로 동기화했다.
-        V4.5 추천과 **작가 구성부터 다르다** - V5 는 같은 프롬프트에 다르게
-        반응해서, 4.5 것을 그대로 쓰면 추천이라 부를 수 없다.
+        사용자 지시 2026-11-30: "NAID5F의 추천 프롬프트 설정을 사용자 세션의 rec_파생 으로 업데이트".
+        (그 전 = 2026-08-31 `recommend_6`.) V4.5 추천과 **작가 구성부터 다르다** - V5 는 같은
+        프롬프트에 다르게 반응해서, 4.5 것을 그대로 쓰면 추천이라 부를 수 없다.
 
         ⚠️ 이 블록은 프리셋 파일에서 **생성**했다. 다시 동기화할 때도 손으로
         옮기지 말 것 - 프롬프트가 길어 반드시 틀린다.
 
-        ⚠️ 단, `preprocessing_options.category_annotation` 만 **일부러 recommend_6
-        과 다르다**(프리셋은 False, 여기는 True - 사용자 지시). 재생성하면 이 한
+        ⚠️ 단, `preprocessing_options.category_annotation` 만 **일부러 rec_파생
+        과 다르다**(프리셋은 False, 여기는 True - 사용자 지시 2026-08-31). 재생성하면 이 한
         줄은 다시 손으로 켜야 한다.
         """
         return {
             "pre_prompt": (
-                "0.6::artist:utatanecocoa ::, 0.7::artist:nasuuni ::, 0.65::epi zero, artist:e-note ::, "
-                "0.5::artist:sushispin ::, -1::artist collaboration ::"
+                "0.78::artist:utatanecocoa, moromoro 0p0 ::,0.74::artist:longcloud, "
+                "tianliang duohe fangdongye ::, 0.888::artist:nasuuni, futapi ::, 0.65::epi zero, "
+                "artist:e-note ::, 0.5::artist:sushispin ::, -1::artist collaboration ::"
             ),
             "post_prompt": (
-                "0.35::crosshatching, countershading, ::, 0.8::perspective, low-angle view ::, "
-                "0.15::light particles ::, 0.33::oekaki, cel shading, hatching (texture), graphite (medium), "
-                "thin jaggy lines ::, 0.4::hong (white spider) ::, 0.55::dino (dinoartforame) ::, "
-                "0.5::depth of field, foreshortening ::, best quality, very aesthetic, amazing quality, "
-                "incredibly absurdres, year 2024, highly aesthetic Pixiv style illustration, "
-                "clean composition, very thin lineart, high contrast, beautiful background, "
-                "high-quality digital art, high complexity, -0.25::low complexity ::"
+                "detailed skin texture, 0.45::film grain ::, 0.35::pale color, crosshatching, "
+                "front lighting, ::, 0.8::perspective, low-angle view ::, 0.21::graphite (medium) ::, "
+                "0.15::light particles ::, 0.33::oekaki, cel shading, hatching (texture), "
+                "thin jaggy lines ::, 0.34::hong (white spider), kanzarin ::, "
+                "0.45::dino (dinoartforame) ::, 0.51::depth of field, foreshortening ::, best quality, "
+                "very aesthetic, amazing quality, incredibly absurdres, year 2024, "
+                "highly aesthetic Pixiv style illustration, clean composition, very thin lineart, "
+                "high contrast, beautiful background, high-quality digital art, "
+                "-0.25::low complexity ::"
             ),
             "auto_hide_prompt": (
-                "monochrome, doujin cover, bad source, __censor__, uncensored, female pubic hair, bad id, "
-                "_logo, bad twitter id, comic, __background__, ~blurry background, ~sky background, "
-                "character doll, stuffed animal, stuffed toy, speech bubble, cyclops, pov, 3d, glasses, mole, "
-                "text focus, thought bubble, watermark, web address, body writing, fake screenshot, "
-                "facing away, |_|, __piercing__, tattoo, _tattoo, _text, sound effects, greyscale, "
-                "multiple views, __pubic hair__, peeing, rabbit, __censor__, pregnant, __chess__, "
-                "trading card, __(medium)__, __theme__, child on child, covered clitoris, _gag, sketch, "
-                "poke_, __pokemon__, recording, viewfinder, multiple boys, __measuring__, multiple views, "
-                "big belly, curvy, doll joints, dark-skinned male, looking at viewer, timestamp, "
-                "battery indicator, tan, fake phone screenshot, stomach bulge, __beach__, __shower__, "
-                "on table, huge penis, __bug__, giant insect, belly, eye mask, circle cut, dark nipples, "
-                "signature, alternate race, alternate species, dark nipples, livestream, slap mark, x-ray, "
+                "monochrome, doujin cover, bad source, __censor__, uncensored, female pubic hair, "
+                "bad id, _logo, bad twitter id, comic, __background__, ~blurry background, "
+                "~sky background, character doll, stuffed animal, stuffed toy, speech bubble, cyclops, "
+                "pov, 3d, glasses, mole, text focus, thought bubble, watermark, web address, "
+                "body writing, fake screenshot, facing away, |_|, __piercing__, tattoo, _tattoo, "
+                "_text, sound effects, greyscale, multiple views, __pubic hair__, peeing, rabbit, "
+                "__censor__, pregnant, __chess__, trading card, __(medium)__, __theme__, "
+                "child on child, covered clitoris, _gag, sketch, poke_, __pokemon__, recording, "
+                "viewfinder, multiple boys, __measuring__, multiple views, big belly, curvy, "
+                "doll joints, dark-skinned male, looking at viewer, timestamp, battery indicator, tan, "
+                "fake phone screenshot, stomach bulge, __beach__, __shower__, on table, huge penis, "
+                "__bug__, giant insect, belly, eye mask, circle cut, dark nipples, signature, "
+                "alternate race, alternate species, dark nipples, livestream, slap mark, x-ray, "
                 "armpit hair, health bar, snapchat, facial mark, emoji, command spell, dark areolae, "
                 "__piercing__, __bed__, __pillow__, __sheet__, body markings, obese, __long tongue__, "
-                "toddlercon, __name__, handprint, __pasties__, mini person, __butt plug__, __eyepatch__, "
-                "oppai loli, sex toy, loli, chibi, chibi inset, makeup, mascara, large breasts, runny makeup, "
-                "third eye, anal hair, __halo__, __(style)__, __(cosplay)__"
+                "toddlercon, __name__, handprint, __pasties__, mini person, __butt plug__, "
+                "__eyepatch__, oppai loli, sex toy, loli, chibi, chibi inset, makeup, mascara, "
+                "large breasts, runny makeup, third eye, anal hair, __halo__, __(style)__, "
+                "__(cosplay)__"
             ),
             "preprocessing_options": {
                 "remove_author": True,
                 "remove_work_title": True,
                 "remove_character_name": True,
-                "remove_character_features": False,
+                "remove_character_features": True,
                 "remove_clothes": False,
                 "remove_clothing_event": False,
-                "remove_color": False,
+                "remove_color": True,
                 "remove_location_and_background_color": False,
                 "remove_expression": False,
                 "remove_pose_action": False,
@@ -1665,20 +1670,19 @@ class HeadlessPromptEngineeringService:
                 "e621_auto_boost": False,
                 "danbooru_auto_weight": False,
                 "tag_implication_compression": False,
-                # ⚠️ **recommend_6 과 일부러 다르다**(그쪽은 False). 사용자 지시
+                # ⚠️ **rec_파생 과 일부러 다르다**(그쪽은 False). 사용자 지시
                 # 2026-08-31: "category_annotation(True) 좋아보이네요. 그거 켜주세요".
-                # 다음에 recommend_6 으로 재동기화할 때 **이 줄이 조용히 False 로
-                # 되돌아가지 않게** 할 것 - 생성 스크립트는 프리셋 값을 그대로 쓴다.
+                # 재동기화할 때 **이 줄이 조용히 False 로 되돌아가지 않게** 할 것 -
+                # 생성 스크립트는 프리셋 값을 그대로 쓴다.
                 "category_annotation": True,
             },
-            # recommend_6 이 함께 담고 있는 보조 설정. **프리셋 파일을 그것과
+            # rec_파생 이 함께 담고 있는 보조 설정. **프리셋 파일을 그것과
             # 같게 만들기 위해** 넣는다.
             #
-            # ⚠️ 처음에 "이것들도 같이 가야 추천이 재현된다" 고 적었는데 **틀렸다**
-            #    (Codex CONCERN). e621/Danbooru/Ollama 부스트는 프리셋이 아니라
-            #    **전역 파일**(`e621_boost_user.json` 등)에서 읽는다 - 프리셋 적용은
-            #    그 파일을 쓰지 않으므로 여기 값은 저장만 되고 안 먹는다.
-            #    사용자의 recommend_6 도 똑같이 저장만 된다 - 그래서 '동기화' 라는
+            # ⚠️ 이것들은 **저장만 되고 안 먹는다**(Codex CONCERN · 2026-08-31).
+            #    e621/Danbooru/Ollama 부스트는 프리셋이 아니라 **전역 파일**
+            #    (`e621_boost_user.json` 등)에서 읽는다 - 프리셋 적용은 그 파일을 쓰지
+            #    않는다. 사용자의 rec_파생 도 똑같이 저장만 된다 - 그래서 '동기화' 라는
             #    목적에는 맞다. 실제로 먹게 하려면 전역 파일까지 써야 하는데,
             #    그것은 사용자가 손수 맞춰 둔 값을 추천이 덮는다는 뜻이라 별건이다.
             "e621_settings": {
@@ -1711,46 +1715,54 @@ class HeadlessPromptEngineeringService:
         }
     @staticmethod
     def _nai_v5_recommended_main_settings() -> dict[str, Any]:
-        """V5 추천 생성 파라미터(`recommend_6` 기준).
+        """V5 추천 생성 파라미터(사용자 프리셋 `rec_파생` 기준 · 2026-11-30 · 그 전 = `recommend_6`).
 
-        사용자 지시 2026-08-31: NAI5 사양이 바뀌어 `recommend_6` 로 동기화.
-        이 블록은 그 프리셋 파일에서 **생성**했다 - 긴 프롬프트를 손으로 옮기면
-        반드시 틀린다.
+        이 블록은 그 프리셋 파일에서 **생성**했다 - 긴 프롬프트를 손으로 옮기면 반드시 틀린다.
 
+        ⚠️ `prompt` · `web_session_bind_host` 는 **싣지 않는다** - 프리셋에 그때 세션의 프롬프트(랜덤 프롬프트 결과)와
+           서버 주소가 같이 저장돼 있을 뿐 추천이 아니다(V5 추천 · 영점 모두 prompt 를 안 담는다).
         ⚠️ `random_resolution` / `auto_fit_resolution` 은 **프리셋에 저장되지 않는
-        세션 전역 키**라(`PRESET_RUNTIME_STATE_KEYS`) recommend_6 에도 없다.
+        세션 전역 키**라(`PRESET_RUNTIME_STATE_KEYS`) rec_파생 에도 없다.
         그래서 동기화 대상이 아니고 예전 값을 그대로 둔다.
         """
         return {
             "model": "NAID5F",
             "sampler": "k_euler_ancestral",
             "scheduler": "karras",
-            "resolution": "896 x 1152",
-            "width": 896,
-            "height": 1152,
+            "resolution": "960 x 1088",
+            # ⚠️ rec_파생 파일의 width/height(832 x 1216)는 resolution(960 x 1088)과 어긋난 묵은 값 -
+            #    resolution 을 따른다(셋이 어긋나면 안 된다 · V5 표준 960x1088).
+            "width": 960,
+            "height": 1088,
             "steps": 23,
             "cfg_scale": 7.0,
             "cfg_rescale": 0.0,
             "negative": (
-                "lowres, bad quality, normal quality, very displeasing, abstract, mutated, monochrome, "
-                "bleed through, gif artifacts, jpeg artifacts, scan artifacts, bad hands, artistic error, "
-                "bad anatomy, extra digits, glitch, chromatic aberration abuse, distortion, haze, anaglyph, "
-                "faded, 1.5::moire ::, high contrast, flipnote studio (medium), ink (medium), cubism, "
-                "saturated, outline, retro artstyle, partially colored, flat color, blending, ukiyo-e, "
-                "sumi-e, minimalism, ai-generated, 1980s (style), bkub (style), yasuhiko yoshikazu (style), "
-                "blender (medium), 1.15::multiple views ::"
+                "lowres, bad quality, normal quality, very displeasing, abstract, blurry, mutated, "
+                "monochrome, bleed through, gif artifacts, jpeg artifacts, scan artifacts, bad hands, "
+                "artistic error, bad anatomy, extra digits, glitch, chromatic aberration abuse, "
+                "distortion, haze, anaglyph, faded, 1.5::moire ::, muted color, "
+                "flipnote studio (medium), ink (medium), cubism, saturated, outline, retro artstyle, "
+                "partially colored, flat color, blending, ukiyo-e, sumi-e, minimalism, ai-generated, "
+                "1980s (style), bkub (style), yasuhiko yoshikazu (style), blender (medium), "
+                "1.15::multiple views ::, ring light reflection, 0.65::sepia, chiaroscuro, "
+                "wide shot ::, 0.75::skinny ::"
             ),
-            "seed": 7911702124,
+            "seed": "566524301",
             "seed_fixed": False,
             "prompt_fixed": False,
             "wildcard_standalone": False,
-            # 프리셋이 담지 못하는 세션 전역 키 - 예전 값 유지.
-            "random_resolution": True,
-            "auto_fit_resolution": False,
             "SMEA": False,
             "DYN": False,
             "VAR+": False,
             "DECRISP": True,
+            "enable_hr": True,
+            "nai_resolution_preset_enabled": True,
+            "nai_resolution_preset": "normal",
+            "transparent_background": False,
+            # 프리셋이 담지 못하는 세션 전역 키 - 예전 값 유지.
+            "random_resolution": True,
+            "auto_fit_resolution": False,
         }
     @staticmethod
     def _artist_bench_recommended_module_settings() -> dict[str, Any]:

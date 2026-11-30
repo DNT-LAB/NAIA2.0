@@ -1621,12 +1621,12 @@ class HeadlessPromptEngineeringService:
                 "artist:e-note ::, 0.5::artist:sushispin ::, -1::artist collaboration ::"
             ),
             "post_prompt": (
-                "detailed skin texture, 0.45::film grain ::, 0.35::pale color, crosshatching, "
-                "front lighting, ::, 0.8::perspective, low-angle view ::, 0.21::graphite (medium) ::, "
-                "0.15::light particles ::, 0.33::oekaki, cel shading, hatching (texture), "
-                "thin jaggy lines ::, 0.34::hong (white spider), kanzarin ::, "
-                "0.45::dino (dinoartforame) ::, 0.51::depth of field, foreshortening ::, best quality, "
-                "very aesthetic, amazing quality, incredibly absurdres, year 2024, "
+                "detailed skin texture, 0.45::film grain, emotional ::, 0.35::pale color, "
+                "crosshatching, front lighting, ::, 0.8::perspective, low-angle view ::, "
+                "0.21::graphite (medium) ::, 0.15::light particles ::, 0.33::oekaki, cel shading, "
+                "hatching (texture), thin jaggy lines ::, 0.34::hong (white spider), kanzarin ::, "
+                "0.45::dino (dinoartforame) ::, 0.51::depth of field, location, foreshortening ::, "
+                "best quality, very aesthetic, amazing quality, incredibly absurdres, year 2024, "
                 "highly aesthetic Pixiv style illustration, clean composition, very thin lineart, "
                 "high contrast, beautiful background, high-quality digital art, "
                 "-0.25::low complexity ::"
@@ -1741,14 +1741,14 @@ class HeadlessPromptEngineeringService:
                 "lowres, bad quality, normal quality, very displeasing, abstract, blurry, mutated, "
                 "monochrome, bleed through, gif artifacts, jpeg artifacts, scan artifacts, bad hands, "
                 "artistic error, bad anatomy, extra digits, glitch, chromatic aberration abuse, "
-                "distortion, haze, anaglyph, faded, 1.5::moire ::, muted color, "
-                "flipnote studio (medium), ink (medium), cubism, saturated, outline, retro artstyle, "
-                "partially colored, flat color, blending, ukiyo-e, sumi-e, minimalism, ai-generated, "
-                "1980s (style), bkub (style), yasuhiko yoshikazu (style), blender (medium), "
-                "1.15::multiple views ::, ring light reflection, 0.65::sepia, chiaroscuro, "
-                "wide shot ::, 0.75::skinny ::"
+                "distortion, haze, anaglyph, faded, 1.5::moire ::, 0.55::anime coloring ::, "
+                "muted color, flipnote studio (medium), ink (medium), cubism, saturated, outline, "
+                "retro artstyle, partially colored, flat color, blending, ukiyo-e, sumi-e, minimalism, "
+                "ai-generated, 1980s (style), bkub (style), yasuhiko yoshikazu (style), "
+                "blender (medium), 1.15::multiple views ::, ring light reflection, 0.65::sepia, "
+                "chiaroscuro, wide shot ::, 0.75::skinny ::"
             ),
-            "seed": "566524301",
+            "seed": "3533931499",
             "seed_fixed": False,
             "prompt_fixed": False,
             "wildcard_standalone": False,

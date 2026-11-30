@@ -1155,8 +1155,11 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
       const state = lib.cr;
       state.selected = String(made.file_hash || '');
       // 원본이 첫 쪽 밖이면 처음부터 받을 때 사본이 목록에 없어 선택이 풀린다 - 원본 바로 앞에 끼워 둔다(Codex 리뷰 11-30 #7)
+      // ⚠️ 사본이 **이 목록에 들어가고 원본 바로 앞에 오는** 보기에서만 - 전체 · 최근순 · 검색 없음. 즐겨찾기 보기에 끼우면
+      //    즐겨찾기를 안 물려받은 사본이 보이고 다음 쪽 offset 이 하나 밀려 진짜 항목을 건너뛴다(Codex 리뷰 #2)
+      const fits = state.filter === 'all' && state.sort === 'recent' && !state.q.trim();
       const at = state.items.findIndex(row => String(row.file_hash) === String(item.file_hash));
-      if (at >= PAGE && made.file_hash && !state.items.some(row => String(row.file_hash) === state.selected)) {
+      if (fits && at >= PAGE && made.file_hash && !state.items.some(row => String(row.file_hash) === state.selected)) {
         state.items.splice(at, 0, made);
         state.total = Number(state.total || 0) + 1;
         if (made.name) nameCache.set(String(made.file_hash), String(made.name));
@@ -2496,6 +2499,13 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
     paintPill();
     if (!panel || !panel.isOpen()) return;
     renderHead();
+    const other = moduleId === KINDS.vibe ? 'vibe' : 'cr';
+    if (moduleId !== KINDS[tab] && before !== undefined && before !== sig
+        && (other === 'vibe' || addedHashes(before, sig).length)) {
+      // 안 보는 탭에 새 그림이 들어왔다 - 그 탭에 돌아올 때 처음부터 받게 표시한다(끝까지 읽은 목록이 '다 받았다' 로
+      // 멈춰 새 그림이 안 보였다 · Codex 리뷰 #2)
+      lib[other].loaded = false;
+    }
     if (moduleId === KINDS[tab]) {
       // 보관함에서 새로 인코딩되면 목록에도 생긴다 - 열려 있는 쪽은 조용히 다시 받는다.
       renderActive();

@@ -44,7 +44,7 @@ import numpy as np
 
 from core.event_map import categories as C
 from core.event_map.index import (SORT_MODES,
-    MAX_EXCLUDE, MAX_PINS, MAX_SAMPLES, SCAN_CAP, EventMapIndex, flat_name)
+    MAX_EXCLUDE, MAX_PINS, MAX_SAMPLES, SCAN_CAP, EventMapIndex, flat_name, flat_needle)
 from core.event_map.permanent import PermanentBlock, build_block, parse_terms
 from core.event_map.tree import BoundTree, EventMapTree, TreeError
 
@@ -467,7 +467,8 @@ class EventMapService:
             tid = idx.by_name.get(name)
             if tid is None or name in seen:
                 return
-            # 밑줄형 · 공백형 쌍둥이(`@_@` · `@ @`)는 한 줄 - 게시물이 많은 쪽 이름 · 수는 둘을 더한다(2026-11-30)
+            # 밑줄형 · 공백형 쌍둥이(`@_@` · `@ @`)는 한 줄 - 대표 이름. 색인이 둘을 한 태그로 보므로(posting 합집합 ·
+            # observed 합 · _count_tags 합) 대표를 핀으로 꽂아도 공백형 게시물까지 잡힌다(2026-11-30)
             twins = idx.twins(tid)
             if len(twins) > 1:
                 tid = idx.twin_head(tid)
@@ -475,12 +476,11 @@ class EventMapService:
                 if name in seen:
                     return
             # within = 압축한 조합 안 출현 수(pool_counts) - 없는 태그는 거르고 수는 그 안의 것으로(사용자 결정 2026-11-02)
-            if within is not None and not any(within[t] for t in twins):
+            if within is not None and not within[tid]:
                 return
             seen.update(idx.by_id[t] for t in twins)
             buckets[name] = bucket
-            picked.append((sum(int(within[t]) for t in twins) if within is not None
-                           else sum(idx.observed[t] for t in twins), name, tid))
+            picked.append((int(within[tid]) if within is not None else idx.observed[tid], name, tid))
 
         # 1) 앞부분 일치. 정렬 목록에 bisect - 어휘 10만을 키 입력마다 훑지 않는다.
         #    (밑줄형 `@_@` 은 take 가 쌍둥이로 묶는다 - 공백형 `@ @` 로 찾아도 같은 줄)
@@ -496,7 +496,7 @@ class EventMapService:
         # 2) 가운데 일치. 앞부분만으로 모자랄 때만 훑는다.
         bucket = "infix"
         if len(picked) < limit:
-            flat_q = flat_name(q)
+            flat_q = flat_needle(q)
             for name in names:
                 if name not in seen and flat_q in flat_name(name):
                     take(name)

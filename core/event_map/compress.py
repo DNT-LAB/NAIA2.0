@@ -369,6 +369,7 @@ def pool_freq(service, idx, *, pins, exclude, ratings, persons, block, filters, 
     freq = np.zeros(idx.n_tags, dtype=np.int64)
     for _at, picks, _before in _spans(idx, np.sort(rids)):
         freq += np.bincount(idx.body[picks], minlength=idx.n_tags)
+    idx.spread_twins(freq)          # 쌍둥이(`@_@` · `@ @`)는 합 - _count_tags 와 같은 표
     if len(table.pool) >= 4:
         table.pool.clear()
     table.pool[key] = freq

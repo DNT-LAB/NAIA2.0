@@ -22,7 +22,7 @@ import weakref
 import numpy as np
 
 from .extra_prompt import MAX_TEXT
-from .index import flat_name
+from .index import flat_name, flat_needle
 from .library import selection
 from .service import MapQueryError, PERSON_LABELS
 from core.tag_combo.person import PERSON_GROUPS
@@ -122,7 +122,8 @@ class TextPostCache:
                         raise DraftError("unavailable")
                 mask = np.zeros(idx.offsets.size - 1, dtype=bool)
                 if key[1].startswith("*"):
-                    tids = idx.resolve_all(key[1][1:])      # 쌍둥이(`@_@` · `@ @`)까지
+                    tid = idx.resolve(key[1][1:])           # 쌍둥이(`@_@` · `@ @`)는 posting() 이 합집합
+                    tids = [] if tid is None else [tid]
                 else:
                     tids = np.flatnonzero(idx.matching_tags(key[1]))
                 for tid in tids:
@@ -227,7 +228,8 @@ class _Cond:
                 picks = np.repeat(starts - before, lengths) + np.arange(int(lengths.sum()), dtype=np.int64)
                 self._gathered = idx.body[picks]
                 self._reduce_at = before[lengths > 0]
-                self._tag_counts = np.bincount(self._gathered, minlength=idx.n_tags)[:idx.n_tags]
+                # 쌍둥이(`@_@` · `@ @`)는 둘 다 합 - 색인의 posting() 합집합과 같은 수(카드 예상치 · 후보 수)
+                self._tag_counts = idx.spread_twins(np.bincount(self._gathered, minlength=idx.n_tags)[:idx.n_tags])
                 self._tag_counts.flags.writeable = False
             return self._tag_counts
 
@@ -247,7 +249,7 @@ class _Cond:
         늦었다) 칩이 쓰는 이름표 캐시(256칸)도 후보가 밀어냈다. 조건 밖 태그는 어차피 수에 보태지 않는다.
         """
         counts = self.tag_counts(idx)
-        needle = flat_name(text)        # 밑줄 = 공백(이모티콘 쌍둥이 · 2026-11-30)
+        needle = flat_needle(text)      # 밑줄 = 공백(이모티콘 쌍둥이 · 2026-11-30)
         matching = [tid for name, tid in (self.present(idx) if scope is None else scope) if needle in flat_name(name)]
         if len(matching) < 2:
             return int(counts[matching[0]]) if matching else 0
@@ -293,6 +295,11 @@ def _next_id(state, prefix="c"):
 
 def _chip(state, zone, text, exact):
     state[zone].append({"id": _next_id(state), "text": text, "exact": exact})
+
+
+def _chip_key(text, exact):
+    """칩이 같은지 가르는 열쇠. 정확 칩은 밑줄 = 공백(`*@_@` 와 `*@ @` 는 같은 태그 - 쌍둥이 · 2026-11-30)."""
+    return (flat_name(text) if exact else text, bool(exact))
 
 
 class DraftStore:
@@ -409,11 +416,17 @@ def _outputs(state):
     """User output and gray remainder in the canonical post_tags order."""
     drawn = state["drawn"]
     tags = drawn["post_tags"] if drawn else []
-    hits = {c["id"]: [t for t in tags if c["text"].lower() in t.lower()] if not c["exact"] else []
+    flat_tags = [flat_name(t) for t in tags]
+    # 칩 글과 게시물 태그는 색인과 같은 규칙(밑줄 = 공백)으로 맞춘다 - 칩 `@ @` 로 뽑힌 게시물엔 `@_@` 가 달려 있다(2026-11-30)
+    hits = {c["id"]: [t for t, f in zip(tags, flat_tags) if flat_needle(c["text"]) in f] if not c["exact"] else []
             for c in state["include"]}
     own = []
     for c in state["include"]:
-        own.extend([c["text"]] if c["exact"] or not drawn else hits[c["id"]])
+        if c["exact"] and drawn:
+            key = flat_name(c["text"])
+            own.append(next((t for t, f in zip(tags, flat_tags) if f == key), c["text"]))   # 게시물에 달린 실제 표기 하나
+        else:
+            own.extend([c["text"]] if c["exact"] or not drawn else hits[c["id"]])
     own = list(dict.fromkeys(own))
     if drawn:
         own = [t for t in tags if t in own] + [t for t in own if t not in tags]
@@ -466,10 +479,8 @@ class EventMapDraft:
     @staticmethod
     def _chip_count(idx, chip):
         if chip["exact"]:
-            tids = idx.resolve_all(chip["text"])
-            if len(tids) > 1:
-                return int(np.unique(np.concatenate([idx.posting(t) for t in tids])).size)
-            return int(idx.posting(tids[0]).size) if tids else 0
+            tid = idx.resolve(chip["text"])             # 쌍둥이는 posting() 이 합집합
+            return int(idx.posting(tid).size) if tid is not None else 0
         return TEXT_CACHE.count(idx, chip["text"])
 
     def posts(self, state, *, idx=None):
@@ -624,7 +635,7 @@ class EventMapDraft:
                 if len(state["extra"]) + len(clean) + (2 if state["extra"] else 0) > MAX_TEXT:
                     return blocked("too_many")
                 return out
-            if any(c["text"] == clean and c["exact"] == exact
+            if any(_chip_key(c["text"], c["exact"]) == _chip_key(clean, exact)
                    for z in ("include", "exclude") for c in state[z]):
                 return blocked("duplicate")
             if len(state[zone]) >= (16 if zone == "include" else 32):
@@ -685,7 +696,7 @@ class EventMapDraft:
             at = candidate[source].index(chip)
             new_id = _next_id(candidate)       # 지우기 전에 - 옛 칩의 id 를 다시 쓰지 않는다
             candidate[source].remove(chip)
-            if any(c["text"] == clean and c["exact"] == new_exact
+            if any(_chip_key(c["text"], c["exact"]) == _chip_key(clean, new_exact)
                    for z in ("include", "exclude") for c in candidate[z]):
                 raise DraftError("duplicate")
             candidate[source].insert(at, {"id": new_id, "text": clean, "exact": new_exact})   # 제자리에
@@ -739,7 +750,7 @@ class EventMapDraft:
             else:
                 raise DraftError("too_many", "칩 작업을 확인해주세요.")
             _limits(candidate)
-            keys = [(c["text"], c["exact"]) for z in ("include", "exclude") for c in candidate[z]]
+            keys = [_chip_key(c["text"], c["exact"]) for z in ("include", "exclude") for c in candidate[z]]
             if len(set(keys)) != len(keys):
                 raise DraftError("duplicate")
             if op != "remove" and candidate != state and not self.count(candidate):
@@ -919,7 +930,7 @@ class EventMapDraft:
             keep &= ~block.tags
         own = [t for z in ("include", "exclude") for c in state[z] if c["exact"] for t in idx.resolve_all(c["text"])]
         keep[own] = False       # 이미 퍼펙트 칩으로 넣은 태그는 내지 않는다(쌍둥이까지)
-        needle = flat_name(q.strip())
+        needle = flat_needle(q.strip())
         if needle:
             named = np.zeros(idx.n_tags, dtype=bool)
             for tid in np.flatnonzero(keep):
@@ -931,7 +942,7 @@ class EventMapDraft:
                     if tid is not None:
                         named[tid] = True
             keep &= named
-        counts = idx.fold_twins(counts, keep)           # `@_@` · `@ @` 가 둘 다 남으면 큰 쪽 한 줄로(수는 더한다)
+        idx.fold_twins(keep)                            # `@_@` · `@ @` 가 둘 다 남으면 한 줄로(수는 이미 합이다)
         out["_pool"] = keep.copy()                      # 갈래 필터 전의 풀 - 탭의 개수용. _attach_groups 가 지운다
         out["pool"] = int(keep.sum())
         if group:
@@ -987,17 +998,20 @@ class EventMapDraft:
         if pool:
             # 조건 안에 있는 태그 중 이름에 입력이 든 것. 줄의 후보이자, 후보의 합집합 수를 셀 때 찾아볼 범위다 -
             # 후보 이름에 입력이 들어 있으면 그 이름이 든 태그는 전부 이 안에 있다(이미 칩인 태그도 수에는 보탠다).
-            flat_raw = flat_name(raw)
+            flat_raw = flat_needle(raw)
             scope = [(lower, tid) for lower, tid in current.present(idx) if flat_raw in flat_name(lower)]
             present = [(int(vector[tid]), int(idx.observed[tid]), idx.by_id[tid], tid) for _, tid in scope
                        if idx.by_id[tid] not in existing and idx.by_id[tid] not in RATING_ALIASES]
             present.sort(key=lambda r: (-r[0], -r[1]))
             twin_seen: set[int] = set()
-            for _, _, name, tid in present:              # 쌍둥이는 한 줄(수가 큰 쪽이 먼저 온다)
+            for _, _, name, tid in present:              # 쌍둥이는 한 줄 - 대표 이름(수는 둘 다 같은 합이다)
                 if tid in twin_seen:
                     continue
                 twin_seen.update(idx.twins(tid))
-                rows.append((name, tid, "prefix" if flat_name(name).startswith(flat_raw) else "infix"))
+                head = idx.twin_head(tid)
+                if idx.by_id[head] in existing:
+                    continue
+                rows.append((idx.by_id[head], head, "prefix" if flat_name(name).startswith(flat_raw) else "infix"))
         seen = {name for name, _, _ in rows}
         seen.update(idx.by_id[t] for name, tid, _ in list(rows) for t in idx.twins(tid))
         for group, candidates in by_group.items():
@@ -1017,7 +1031,7 @@ class EventMapDraft:
             items.append({"tag": name, "kind": "tag", "kr": None, "group": group,
                           "count_after": None, "bound": bound, "slow": False,
                           "blocked": block is not None and bool(block.tags[tid]),
-                          "hits": None, "observed": sum(int(idx.observed[t]) for t in idx.twins(tid)),
+                          "hits": None, "observed": int(idx.observed[tid]),
                           "major": facets.get("major"), "minor": facets.get("minor"),
                           "path": facets.get("path"), "desc": None})
         try:
@@ -1044,16 +1058,13 @@ class EventMapDraft:
                     item["blocked"] = item["count_after"] == 0
                     continue
                 tid = tids[item["tag"]]
-                twins = idx.twins(tid)
                 if pool and not exact:
                     lower = item["tag"].lower()
-                    hits = current.text_hits(idx, lower, scope if flat_name(raw) in flat_name(lower) else None)
-                elif vector is not None and len(twins) == 1:
+                    hits = current.text_hits(idx, lower, scope if flat_needle(raw) in flat_name(lower) else None)
+                elif vector is not None:
                     hits = int(vector[tid])
                 else:
-                    # 쌍둥이(`@_@` · `@ @`)는 게시물 합집합으로 센다
-                    posting = (idx.posting(tid) if len(twins) == 1
-                               else np.unique(np.concatenate([idx.posting(t) for t in twins])))
+                    posting = idx.posting(tid)          # 쌍둥이(`@_@` · `@ @`)는 합집합
                     if mask is None:
                         mask = current.mask()
                     if posting.size and posting[-1] >= mask.size:

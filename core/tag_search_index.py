@@ -1193,7 +1193,8 @@ class TagSearchIndex:
         q = normalize_search_query(query)
         if not q:
             return []
-        q_tokens = [tok for tok in q.split() if tok]
+        # 기호 검색어(`@ @` · `+ +`)는 표기 전체로만 찾는다 - 낱말로 쪼개면 `@` 토큰 하나만 같은 작가(`@ol-chan`)가 끌려왔다
+        q_tokens = [tok for tok in q.split() if tok] if any(ch.isalnum() for ch in q) else []
 
         results: list[TagSearchResult] = []
         candidate_tags = self._candidate_tags(

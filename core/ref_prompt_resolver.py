@@ -272,11 +272,19 @@ def is_group_head(folder: dict[str, Any]) -> bool:
 
 def _old_form_error(call: dict[str, Any], folders: dict[str, dict[str, Any]]) -> RefPromptError:
     """맨 앞이 분류가 아니다 - 옛 글(`ref:폴더:이름` · `ref:__폴더__`)이면 새 글을 알려 준다."""
-    exact = folders.get(call["folder"].casefold())
-    target = exact or folders.get(call["base"].casefold())
+    # 폴더 찾기는 해석기와 같다(find_call_folder) - 글 그대로 · 없으면 `&` 로 끊은 앞부분 중 **가장 긴 이름**이 폴더,
+    # 나머지가 종류 말. `ref:a&b&의상:무무` 가 `a` 로 읽혀 '분류가 아닙니다' 만 나오던 것(Codex 리뷰 #2 · 11-30)
+    target, rest = folders.get(call["folder"].casefold()), []
+    if target is None and call["base"]:
+        parts = [call["base"], *call["mods"]]
+        for cut in range(len(parts), 0, -1):
+            found = folders.get("&".join(parts[:cut]).casefold())
+            if found is not None and not is_group_head(found):
+                target, rest = found, parts[cut:]
+                break
     if target is not None and not is_group_head(target):
         group = GROUP_LABEL.get(target["group"], target["group"])
-        mods = "" if target is exact else "".join("&" + mod for mod in call["mods"])
+        mods = "".join("&" + mod for mod in rest)
         # 안내 글은 그대로 붙여 쓰면 같은 그림이 나와야 한다 - 폴더 · 강도를 잃지 않는다(Codex 리뷰 11-30 #2)
         strength = call.get("strength", STRENGTH_DEFAULT)
         tail = "" if strength == STRENGTH_DEFAULT else f":{strength:g}"

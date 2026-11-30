@@ -877,8 +877,8 @@ class RefVibeLibrary:
             written = []
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
+                written.append(target)          # 쓰기 **전에** - 디스크가 차서 반쯤 쓴 PNG 도 지운다(Codex 리뷰 #2)
                 target.write_bytes(png)
-                written.append(target)
                 meta_source = self._character_meta_path(file_hash, root)
                 metadata = self._json(meta_source) if meta_source.is_file() else {}
                 if metadata:

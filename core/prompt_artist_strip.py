@@ -142,7 +142,8 @@ def _classify(event, known):
         name, reason = body, "anchor"
     elif body.casefold().startswith("artist:") and body[7:].strip():
         name, reason = _unescape(body[7:]).strip(), "prefix"
-    elif body.startswith("@") and body[1:].strip():
+    elif body.startswith("@") and any(ch.isalnum() for ch in body[1:]):
+        # `@이름` 만 작가다 - `@ @` · `@_@`(눈 표정 기호 태그)는 작가가 아니다(자동완성 is_artist_at_query 와 같은 판정 · 2026-11-30)
         name, reason = _unescape(body[1:]).strip(), "prefix"
     elif (_dict_key(body) in known and _dict_key(body) not in AMBIGUOUS_BARE_ARTISTS
           and _dict_key(body) != "artist collaboration" and not re.fullmatch(_NUMBER, body)):

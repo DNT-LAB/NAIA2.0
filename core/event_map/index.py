@@ -82,6 +82,15 @@ def flat_name(name) -> str:
     return str(name or "").lower().replace("_", " ")
 
 
+def flat_needle(text) -> str:
+    """이름 찾기(가운데 일치)에 쓸 글. `flat_name` 과 같되 **밑줄 · 공백만** 친 글은 아무것도 찾지 않는다 -
+    `_` 하나가 공백 하나로 바뀌어 여러 낱말 태그 수만 개를 줍던 것을 막는다(Codex 리뷰 #2 · 49,305개 · 75ms)."""
+    flat = flat_name(text)
+    if flat.strip() or not str(text or "").strip():
+        return flat                     # 빈 글은 빈 글 그대로(찾기 없음 = 전부 - 부르는 쪽 뜻 그대로)
+    return "\x00"
+
+
 def effective_min_posts(matched: int, min_posts: int) -> int:
     return max(1, min(int(min_posts), int(matched) // MIN_POSTS_STEP))
 
@@ -326,7 +335,10 @@ class EventMapIndex:
         # `yellow shirt` 가 후보로 올라오던 것이 그 값을 읽던 흔적이다.
         self.policy_mode = self.meta.get("policy_mode", "full")
         color_on = True
+        underscored = []
         for tid, (name, observed, role, lane) in enumerate(rows):
+            if "_" in name:
+                underscored.append(tid)
             self.by_id[tid] = name
             self.by_name[name] = tid
             self.observed[tid] = int(observed)
@@ -340,16 +352,60 @@ class EventMapIndex:
         self._filter_masks = {}
         # 소문자 이름표는 문자열 찾기를 처음 할 때 만든다 - 색인을 열 때마다 태그 전체를 돌지 않는다(사용자 지시 2026-10-31)
         self._filter_names = None
-        self._twins = None
+        self._set_twins(underscored)
         self.obs_arr = np.array([self.observed[t] for t in range(size)], dtype=np.int64)
         self.usable_arr = np.array([self.eligible[t] for t in range(size)], dtype=bool)
+        # 쌍둥이는 후보 줄에 대표(밑줄형 · 게시물이 많은 쪽) 하나만 낸다 - 둘 다 같은 합집합 수를 갖는다.
+        for tid, head in self._twin_head.items():
+            if tid != head:
+                self.usable_arr[tid] = False
         self.color_arr = np.array([self.color[t] for t in range(size)], dtype=bool)
         # 인원 태그(1girl·solo ...)는 핀이 아니라 분면 필터다 - explore 후보에서 뺀다(post/mix 정렬에서 맨 위를 차지했다).
         self.population_arr = np.array([self.role.get(t) == "population" for t in range(size)], dtype=bool)
 
+    def _set_twins(self, underscored) -> None:
+        """밑줄형 · 공백형 쌍둥이를 **색인을 열 때** 묶는다(밑줄 든 이름만 본다 - 어휘 전체를 돌지 않는다).
+
+        색인에는 이모티콘이 두 벌로 들어 있다 - `@_@` 40,311 · `@ @` 7,321 · `^_^` · `^ ^` 등 17쌍(실측 2026-11-30),
+        두 벌이 한 게시물에 같이 달린 적은 없다. 화면 글은 공백형이라 한쪽만 찾으면 큰 쪽을 놓쳤다(사용자 제보
+        2026-11-30 '@ @ 가 검색되지 않는다'). 그래서 **게시물 목록 단계에서 한 태그로 본다**: `posting()` 은
+        합집합을, `observed` · `obs_arr` 는 합을, `_count_tags` 는 둘에 같은 합을 준다. 그러면 칩 · 핀 · 제외 ·
+        스테이징 · 뽑기 · 카드 예상치 · lift 가 모두 같은 집합을 본다(Codex 리뷰 #2 - 길마다 따로 합치니 어긋났다).
+        ⚠️ 본문(`body`)은 그대로 날 id 다 - 본문을 직접 긁는 곳은 `resolve_all` 로 둘 다 찾거나 `spread_twins` 를 거친다.
+        """
+        groups: dict[str, list[int]] = {}
+        for tid in underscored:
+            groups.setdefault(flat_name(self.by_id[tid]), []).append(tid)
+        self._twins = {}
+        self._twin_head = {}
+        self._twin_groups = []
+        self._raw_observed = {}
+        for key, members in groups.items():
+            space = self.by_name.get(key)
+            group = sorted(set(members + ([space] if space is not None else [])))
+            if len(group) < 2:
+                continue
+            group = tuple(group)
+            head = max(group, key=lambda t: (self.observed[t], -t))
+            total = sum(self.observed[t] for t in group)
+            for t in group:
+                self._twins[t] = group
+                self._twin_head[t] = head
+                self._raw_observed[t] = self.observed[t]
+                self.observed[t] = total
+            self._twin_groups.append(np.array(group, dtype=np.int64))
+
+    def spread_twins(self, counts: np.ndarray) -> np.ndarray:
+        """본문을 날 id 로 센 수(태그마다 몇 게시물)를 쌍둥이 합으로 맞춘다(제자리 · 돌려주기도 한다).
+        두 벌이 한 게시물에 같이 달린 적이 없어 합이 곧 합집합 수다."""
+        for group in self._twin_groups:
+            counts[group] = counts[group].sum()
+        return counts
+
     def tag_rows(self) -> list:
-        """태그표를 `.naiamap` 의 tags 구역 모양으로 돌려준다(변환 도구가 쓴다)."""
-        return [[self.by_id[t], self.observed[t], self.role[t], self.lane[t]]
+        """태그표를 `.naiamap` 의 tags 구역 모양으로 돌려준다(변환 도구가 쓴다).
+        ⚠️ 관측 수는 **날 값** - 쌍둥이 합을 파일에 쓰면 다시 열 때 두 번 더해진다."""
+        return [[self.by_id[t], self._raw_observed.get(t, self.observed[t]), self.role[t], self.lane[t]]
                 for t in range(self.n_tags)]
 
     def posting_blob(self, tid: int) -> bytes:
@@ -404,14 +460,7 @@ class EventMapIndex:
         return None
 
     def twins(self, tid: int) -> tuple[int, ...]:
-        """같은 태그의 밑줄형 · 공백형 id(자기 포함). 색인에는 이모티콘이 두 벌로 들어 있다 -
-        `@_@` 40,311 · `@ @` 7,321 · `^_^` · `^ ^` 등 17쌍(실측 2026-11-30). 화면 글은 공백형이라 한쪽만 찾으면
-        큰 쪽을 놓쳤다(사용자 제보 2026-11-30 '@ @ 가 검색되지 않는다'). 처음 물을 때 한 번 만든다."""
-        if self._twins is None:
-            groups: dict[str, list[int]] = {}
-            for t in range(self.n_tags):
-                groups.setdefault(flat_name(self.by_id[t]), []).append(t)
-            self._twins = {t: tuple(g) for g in groups.values() if len(g) > 1 for t in g}
+        """같은 태그의 밑줄형 · 공백형 id(자기 포함) - `_set_twins` 가 색인을 열 때 묶어 둔다."""
         return self._twins.get(int(tid), (int(tid),))
 
     def resolve_all(self, tag: str) -> tuple[int, ...]:
@@ -420,28 +469,21 @@ class EventMapIndex:
         return () if tid is None else self.twins(tid)
 
     def twin_head(self, tid: int) -> int:
-        """쌍둥이 중 게시물이 많은 쪽 - 후보 줄에 한 번만 낼 때 보일 이름."""
-        group = self.twins(tid)
-        return group[0] if len(group) == 1 else max(group, key=lambda t: (self.observed[t], -t))
+        """쌍둥이 중 게시물이 많은 쪽(날 관측 수 기준) - 후보 줄에 한 번만 낼 때 보일 이름."""
+        return self._twin_head.get(int(tid), int(tid))
 
-    def fold_twins(self, counts: np.ndarray, keep: np.ndarray) -> np.ndarray:
-        """후보 줄에 쌍둥이가 둘 다 있으면 큰 쪽 하나로 합친다(수는 더한다 · keep 은 고친다). counts 는 사본을 돌려준다."""
-        if self.n_tags:
-            self.twins(0)                       # 쌍둥이 표를 만든다
-        folded = None
-        for group in {g for g in (self._twins or {}).values()}:
-            live = [t for t in group if keep[t]]
+    def fold_twins(self, keep: np.ndarray) -> np.ndarray:
+        """후보 줄(keep)에 쌍둥이가 둘 이상 남으면 하나만 남긴다(대표가 있으면 대표). 수는 이미 합이라 더하지 않는다."""
+        for group in self._twin_groups:
+            live = [int(t) for t in group if keep[t]]
             if len(live) < 2:
                 continue
-            if folded is None:
-                folded = counts.copy()
-            head = self.twin_head(live[0])
+            head = self._twin_head[live[0]]
             head = head if head in live else live[0]
             for t in live:
                 if t != head:
-                    folded[head] += folded[t]
                     keep[t] = False
-        return counts if folded is None else folded
+        return keep
 
     def describe(self, tag: str) -> dict | None:
         tid = self.resolve(tag)
@@ -479,8 +521,11 @@ class EventMapIndex:
             if hit is not None:
                 self._posting_cache.move_to_end(tid)
                 return hit
-        blob = self.posting_blob(tid)
-        rids = decode_postings(zlib.decompress(blob)) if blob else np.empty(0, dtype=np.int64)
+        rids = self._decode_posting(tid)
+        group = self._twins.get(tid)
+        if group is not None:
+            # 쌍둥이는 게시물 합집합 하나 - 어느 쪽 이름으로 물어도 같은 목록이다(`_set_twins`)
+            rids = np.unique(np.concatenate([rids] + [self._decode_posting(t) for t in group if t != tid]))
         with self._posting_lock:
             hit = self._posting_cache.get(tid)
             if hit is not None:
@@ -494,6 +539,10 @@ class EventMapIndex:
                 _, old = self._posting_cache.popitem(last=False)
                 self._posting_bytes -= old.nbytes
         return rids
+
+    def _decode_posting(self, tid: int) -> np.ndarray:
+        blob = self.posting_blob(tid)
+        return decode_postings(zlib.decompress(blob)) if blob else np.empty(0, dtype=np.int64)
 
     def _partition_of(self, rids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """게시물 -> 분면. 파이썬 반복문으로 돌면 610만 번이라 배열로 민다."""
@@ -535,7 +584,7 @@ class EventMapIndex:
                 # 밑줄 = 공백으로 본다 - 칩 글은 공백형인데 색인 이모티콘은 밑줄형도 있다(2026-11-30)
                 if self._filter_names is None:
                     self._filter_names = [flat_name(self.by_id[t]) for t in range(self.n_tags)]
-                needle = flat_name(clean)
+                needle = flat_needle(clean)
                 tidmask = np.fromiter((needle in name for name in self._filter_names),
                                       dtype=bool, count=self.n_tags)
             if len(self._filter_masks) >= 256:
@@ -577,7 +626,7 @@ class EventMapIndex:
         if unknown:
             return np.empty(0, dtype=np.int64)
         excluded, _ = self._resolve_many(exclude)
-        excluded = [t for e in excluded for t in self.twins(e) if t not in wanted]   # 제외는 쌍둥이까지
+        excluded = [t for t in excluded if t not in wanted]     # 쌍둥이는 posting() 이 합집합으로 뺀다
         parts = self._partition_filter(ratings, persons)
         if wanted:
             rids = self._matching_posts(wanted, parts)
@@ -588,9 +637,8 @@ class EventMapIndex:
             if term is None:
                 return np.empty(0, dtype=np.int64)
             if term.startswith("*"):
-                tids = self.resolve_all(term[1:])
-                rids = (np.unique(np.concatenate([self.posting(t) for t in tids])) if tids
-                        else np.empty(0, dtype=np.int64))
+                tid = self.resolve(term[1:])
+                rids = self.posting(tid) if tid is not None else np.empty(0, dtype=np.int64)
             else:
                 from .draft import TEXT_CACHE
                 rids = TEXT_CACHE.posts(self, term)
@@ -638,7 +686,7 @@ class EventMapIndex:
             np.cumsum(lengths[:-1], out=before[1:])
             picks = np.repeat(starts - before, lengths) + np.arange(total, dtype=np.int64)
             counts += np.bincount(self.body[picks], minlength=self.n_tags)[:self.n_tags]
-        return counts
+        return self.spread_twins(counts)
 
     def _resolve_many(self, tags) -> tuple[list[int], list[str]]:
         """이름 목록 -> (색인 id 목록, 색인에 없는 이름). 순서를 지키고 중복은 한 번만."""
@@ -925,7 +973,7 @@ class EventMapIndex:
         if not include_color:
             keep &= ~self.color_arr
         keep &= ~self.population_arr      # 인원은 분면 필터 - 후보로 내지 않는다
-        keep[[t for t in wanted + excluded]] = False
+        keep[[tw for t in wanted + excluded for tw in self.twins(t)]] = False
         if roles:
             roles = set(roles)
             by_role = np.zeros(self.n_tags, dtype=bool)
@@ -1002,7 +1050,7 @@ class EventMapIndex:
 
     def post_tags(self, rid: int, *, pinned, include_color: bool) -> dict:
         """One observed post, with the same population/pin/rest order as sample."""
-        wanted = list(pinned)
+        wanted = [tw for t in pinned for tw in self.twins(t)]      # 핀 `@ @` 로 뽑힌 게시물엔 `@_@` 가 달려 있을 수 있다
         pinned = set(wanted)
         tids = self.body[self.offsets[rid]:self.offsets[rid + 1]].tolist()
         kept = [t for t in tids if include_color or t in pinned or not self.color_arr[t]]

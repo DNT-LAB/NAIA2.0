@@ -3394,7 +3394,8 @@ export function createTagAssistController({
       newTag = newTag.replace(/\(/g, '\\(').replace(/\)/g, '\\)');
     }
     const sLower = info.stripped.toLowerCase();
-    if (sLower.startsWith('@') && !newTag.startsWith('@')) {
+    // `@이름` (작가 검색)일 때만 `@` 를 되붙인다 - `@ @` 로 찾은 기호 태그에 붙이면 엉뚱한 작가가 된다(2026-11-30)
+    if (sLower.startsWith('@') && /[\p{L}\p{N}]/u.test(sLower.slice(1)) && !newTag.startsWith('@')) {
       newTag = '@' + newTag;
     } else {
       for (const pfx of ['artist:', 'character:', 'copyright:']) {

@@ -668,6 +668,8 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
             params = getattr(request, "params", {}) or {}
             if params.get("prompt_preset_thumbnail_request"):
                 await _broadcast_prompt_preset_thumbnail_update(context, clients, stored, params)
+            if params.get("preset_batch_thumb_request"):
+                await _save_preset_batch_thumb(context, clients, stored, params)
             if params.get("character_viewer_request"):
                 await _save_character_viewer_thumbnail(context, stored, params)
             if params.get("character_instant_request"):
@@ -2279,6 +2281,31 @@ async def _save_character_viewer_thumbnail(
             int(thumbnail.get("thumbnail_count") or 0) if isinstance(thumbnail, dict) else 0
         ),
     })
+
+
+async def _save_preset_batch_thumb(
+    context: WebSessionContext,
+    clients: set[WebSocket],
+    stored,
+    params: dict,
+) -> None:
+    """Manage Preset 썸네일 일괄 생성의 한 장 - 프리셋 썸네일과 따로 둔다(core/preset_batch_thumbs.py)."""
+    from core.preset_batch_thumbs import save_result
+
+    try:
+        png_bytes, _ = result_images.history_item_png_payload(stored.item, label=stored.item.filename)
+        payload = await asyncio.to_thread(save_result, context, params, png_bytes)
+        if payload is None:
+            return              # 이 백엔드가 보낸 일괄 요청이 아니다(번진 표식) - 보관함을 건드리지 않는다
+        await broadcast_json(clients, {"type": "prompt_engineering_preset_batch_thumb_updated", **payload})
+    except Exception as exc:
+        await broadcast_json(clients, {
+            "type": "prompt_engineering_preset_batch_thumb_updated",
+            "ok": False,
+            "request_id": str(params.get("preset_batch_thumb_request_id") or ""),
+            "name": str(params.get("preset_batch_thumb_name") or ""),
+            "error": f"Preset batch thumbnail save failed: {exc}",
+        })
 
 
 async def _broadcast_prompt_preset_thumbnail_update(

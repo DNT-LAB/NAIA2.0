@@ -32,6 +32,7 @@
     "app/backend/server/params_workflow_routes.py",
     "app/backend/server/prompt_engineering_filter_routes.py",
     "app/backend/server/prompt_tools_routes.py",
+    "app/backend/server/preset_batch_thumb_routes.py",
     "app/backend/server/output_index_routes.py",
     "app/backend/server/result_display_routes.py",
     "app/backend/server/state_routes.py",
@@ -296,10 +297,13 @@
       "source_files": [
         "core/web_session_app.py",
         "app/backend/server/prompt_tools_routes.py",
+        "app/backend/server/preset_batch_thumb_routes.py",
+        "core/preset_batch_thumbs.py",
         "core/tag_rating_dist.py",
         "core/web_session_context.py",
         "app/web/remote/js/features/promptEngineeringPanel.mjs",
-        "app/web/remote/js/features/promptHighlighter.mjs"
+        "app/web/remote/js/features/promptHighlighter.mjs",
+        "app/web/remote/js/features/presetManageGallery.mjs"
       ],
       "legacy_dependency": "legacy_compat",
       "routes": [
@@ -309,7 +313,12 @@
         {"method": "GET", "path": "/api/prompt-engineering/preset-thumbnail", "smoke": "asset_runtime"},
         {"method": "GET", "path": "/api/prompt-engineering/preset-detail", "smoke": "non_destructive"},
         {"method": "POST", "path": "/api/prompt-engineering/preset-thumbnail/upload", "smoke": "asset_runtime"},
-        {"method": "POST", "path": "/api/prompt-engineering/preset-thumbnail/generate", "smoke": "external_live"}
+        {"method": "POST", "path": "/api/prompt-engineering/preset-thumbnail/generate", "smoke": "external_live"},
+        {"method": "GET", "path": "/api/prompt-engineering/preset-batch-thumbs", "smoke": "non_destructive"},
+        {"method": "GET", "path": "/api/prompt-engineering/preset-batch-thumbs/image", "smoke": "asset_runtime"},
+        {"method": "POST", "path": "/api/prompt-engineering/preset-batch-thumbs/generate", "smoke": "external_live"},
+        {"method": "POST", "path": "/api/prompt-engineering/preset-batch-thumbs/promote", "smoke": "asset_runtime"},
+        {"method": "POST", "path": "/api/prompt-engineering/preset-batch-thumbs/report", "smoke": "non_destructive"}
       ]
     },
     {

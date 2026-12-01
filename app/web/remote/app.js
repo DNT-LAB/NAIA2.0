@@ -5916,6 +5916,7 @@ const wsMessageHandlers = {
     queuePending = Array.isArray(m?.items) ? m.items.length : 0;
     if (queuePanel) queuePanel.handleState(m);
     presetBenchControl?.handleQueueState?.(m);   // 큐 패널에서 지운 벤치 요청을 접는다
+    promptEngineeringPopupRenderers?.handleQueueState?.(m);   // Manage Preset 일괄 생성 - 지운 장은 접고 다음 장
     // 대기 수는 Generate 단추에 보인다. 생성 중에는 타이머가 100ms 마다 다시 그린다.
     if (!generating) updateGenerateButtonMode();
   },
@@ -5923,7 +5924,12 @@ const wsMessageHandlers = {
     if (characterAssetControl) characterAssetControl.handleGenerationError(m);
     characterBuilderV5Control?.handleGenerationError?.(m);
   },
-  preset_bench_generation_error: m => { presetBenchControl?.handleGenerationError?.(m); },
+  preset_bench_generation_error: m => {
+    // Manage Preset 썸네일 일괄 생성도 벤치 조립을 써서 같은 오류로 돌아온다 - 제 요청 id 만 받는다.
+    if (promptEngineeringPopupRenderers?.handlePresetBenchError?.(m)) return;
+    presetBenchControl?.handleGenerationError?.(m);
+  },
+  prompt_engineering_preset_batch_thumb_updated: m => { promptEngineeringPopupRenderers?.handlePresetBatchThumbUpdated?.(m); },
   comfyui_workflow_state: onComfyUiWorkflowState,
   mode_result: onModeResult,
   api_status: updateApiStatus,
@@ -14082,7 +14088,7 @@ const boostV2PanelReady = import('./js/features/boostV2Panel.mjs?v=20261017-auxf
   .catch(error => {
     console.error('Failed to initialize Boost v2 panel module', error);
   });
-const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261023-peqrev1')
+const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261201-pm2')
   .then(({createPromptEngineeringPopupRenderers}) => {
     promptEngineeringPopupRenderers = createPromptEngineeringPopupRenderers({
       renderBoostV2: (host, m) => { if (boostV2Panel) boostV2Panel.render(host, m); },
@@ -14094,6 +14100,7 @@ const promptEngineeringPopupRenderersReady = import('./js/features/promptEnginee
       // Manage Preset [썸네일 편집](사용자 지시 2026-10-23) - 지금 프리셋의 썸네일.
       presetThumbnailAction,
       presetThumbnailTarget,
+      showToast,
       applyPromptPreset: onPromptPresetChange,
       addRandomizedPreset: addRandomizedPromptPreset,
       removeRandomizedPreset: removeRandomizedPromptPreset,
@@ -16246,7 +16253,7 @@ const refineView = $('refineView');
 function getFloatingPanelWidth(panel) {
   if (panel === chunkPanel) return 420;
   if (panel === peDebugPanel) return 520;
-  if (panel === pePresetManagePanel) return 520;
+  if (panel === pePresetManagePanel) return 900;
   if (panel?.classList?.contains('vibe-cluster-popover')) return 560;
   if (panel?.classList?.contains('vibe-cluster-save-popover')) return 560;
   if (panel?.classList?.contains('wc-editor-popup')) return 560;
@@ -16335,10 +16342,10 @@ function peAuxInWindow(panel) {
 
 // 보조 창의 처음 높이 - 내용 높이(실측 2026-10-15: Add 251 · e621 344 · AI 부스트 439 · Danbooru 515)에 맞춘다.
 // Setting & Preview · Manage 는 내용이 길어(879 · 972) 창 안에서 구른다. 크기는 사용자가 잡을 수 있다.
-const PE_AUX_HEIGHTS = {presetAdd: 300, e621: 400, ollamaBoost: 480, danbooru: 560, presetManage: 620, debug: 620};
+const PE_AUX_HEIGHTS = {presetAdd: 300, e621: 400, ollamaBoost: 480, danbooru: 560, presetManage: 760, debug: 620};
 // 처음 너비 - 다른 창은 420. Setting & Preview 도 420(사용자 지시 2026-10-15 "너무 넓다" - 붙는 팝업 시절 520 은 행 오른쪽이
 // 비었다. 420 아래로는 Auto Hide 칩 줄이 한 줄 더 접힌다 - 실측). Manage 는 프리셋 표라 520 그대로.
-const PE_AUX_WIDTHS = {presetManage: 520};
+const PE_AUX_WIDTHS = {presetManage: 900};
 
 // 보조 창의 × = 그 창의 닫기 함수(상태 정리 - 프리셋 추가는 보류해 둔 모델 변경도 버린다).
 const PE_AUX_CLOSERS = {

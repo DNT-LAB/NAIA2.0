@@ -1,3 +1,5 @@
+import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261201-pm2';
+
 export function createPromptEngineeringPopupRenderers({
   document,
   requestAnimationFrame,
@@ -18,6 +20,7 @@ export function createPromptEngineeringPopupRenderers({
   bindTagHoverInfo,
   panels,
   renderBoostV2 = null,
+  showToast = () => {},
 }) {
   const CATEGORY_EDITOR_INPUT_CLASS = 'mod-debug-cat-input';
   const CATEGORY_SEARCH_CLASS = 'mod-debug-cat-search';
@@ -35,6 +38,11 @@ export function createPromptEngineeringPopupRenderers({
   let searchDebounceTimer = null;
   let savedFlashUntil = 0;   // "저장됨" 피드백이 재렌더에도 잠깐 유지되도록 하는 만료 타임스탬프
   let presetBrowser = null;
+  // Manage Preset 2단(사용자 지시 2026-12-01) - 오른쪽 썸네일 그리드 · 왼쪽 일괄 생성. 진행 상태는 창 밖에 남는다.
+  const presetGallery = createPresetManageGallery({
+    document, window: globalThis.window, escHtml,
+    applyPromptPreset: name => applyPromptPreset(name), showToast: (...args) => showToast(...args),
+  });
   // Manage Preset [썸네일 편집] 을 펼쳐 두었나(사용자 지시 2026-10-23 - 평소에는 접혀 있다). 서버 push 재렌더에도 유지.
   let thumbEditOpen = false;
   const thumbEditable = name => !!name && !String(name).startsWith('*');
@@ -413,6 +421,7 @@ export function createPromptEngineeringPopupRenderers({
     if (isRandomizedPreset(m.preset)) {
       presetDetailRequest += 1;
       presetBrowser = null;
+      body.classList.remove('pm-split');
       renderRandomizedManage(body, m);
       return;
     }
@@ -434,12 +443,14 @@ export function createPromptEngineeringPopupRenderers({
       const renameBtn = body.querySelector('[data-rename-current]');
       if (renameBtn) renameBtn.disabled = !canDeleteCurrent;
       syncThumbEdit(body, m);
-      presetBrowser.updateApply();
+      presetGallery.update(m);
       return;
     }
     const previous = presetBrowser?.mode === mode ? presetBrowser : null;
     presetDetailRequest += 1;
+    body.classList.add('pm-split');
     body.innerHTML = `
+    <div class="pm-layout"><div class="pm-left">
     <div class="mod-section-label">Current Preset</div>
     <div class="mod-info-chip" data-current-preset>${escHtml(m.preset || '(none)')}</div>
     <div class="mod-inline-row">
@@ -466,18 +477,8 @@ export function createPromptEngineeringPopupRenderers({
       <button type="button" class="mod-btn-secondary" data-rename-cancel>취소</button>
     </div>
     <div class="pe-preset-hint" data-rename-error role="alert" style="color:var(--danger, #f0997b)"></div>
-    <div class="pe-preset-browser">
-      <div class="mod-section-label">저장된 프롬프트 미리보기 · ${escHtml(mode)}</div>
-      <p class="pe-preset-hint">선택해서 내용을 확인하고 복사하세요. 현재 편집 내용은 ‘적용’을 눌러야 바뀝니다.</p>
-      <input class="mod-input" type="search" aria-label="프리셋 검색" placeholder="프리셋 검색">
-      <select class="mod-select" size="4" aria-label="미리볼 프리셋"></select>
-      <div class="mod-inline-row">
-        <button type="button" class="mod-btn-secondary" data-detail-refresh>새로고침</button>
-        <button type="button" class="mod-btn-secondary" data-detail-apply disabled>선택 프리셋 적용</button>
-      </div>
-      <div class="pe-preset-hint" role="status" aria-live="polite"></div>
-      <div data-preset-fields></div>
-    </div>
+    <div data-pm-left></div>
+    </div><div class="pm-right" data-pm-right></div></div>
   `;
     // [이름 바꾸기](사용자 요청 2026-10-17) - 지금 프리셋만. 같은 모드 안에 같은 이름을 두지 않는다(사용자 지정):
     // 윈도 파일 이름이라 대소문자만 다른 이름도 같은 이름으로 막는다(제 이름의 대소문자만 바꾸는 것은 된다).
@@ -525,86 +526,9 @@ export function createPromptEngineeringPopupRenderers({
     bindThumbEdit(body);
     syncThumbEdit(body, m);
 
-    const root = body.querySelector('.pe-preset-browser');
-    const search = root.querySelector('input');
-    const select = root.querySelector('select');
-    const status = root.querySelector('[role="status"]');
-    const fields = root.querySelector('[data-preset-fields]');
-    const apply = root.querySelector('[data-detail-apply]');
-    const browser = {
-      root, mode, listKey, currentPreset: m.preset, ready: false,
-      selected: names.includes(previous?.selected) ? previous.selected : (names.includes(m.preset) ? m.preset : names[0] || ''),
-      query: previous?.query || '',
-      updateApply: () => { apply.disabled = !browser.ready || browser.selected === browser.currentPreset; },
-    };
-    presetBrowser = browser;
-    search.value = browser.query;
-
-    async function loadDetail() {
-      const request = ++presetDetailRequest;
-      const name = browser.selected;
-      browser.ready = false;
-      browser.updateApply();
-      fields.replaceChildren();
-      status.textContent = name ? `${name} 불러오는 중…` : '검색 결과가 없습니다.';
-      if (!name) return;
-      try {
-        const response = await fetch(`/api/prompt-engineering/preset-detail?${new URLSearchParams({mode, name})}`, {cache: 'no-store'});
-        const detail = await response.json();
-        if (request !== presetDetailRequest || presetBrowser !== browser || !body.contains(root)) return;
-        if (!response.ok) throw new Error(detail.error || '프리셋을 불러오지 못했습니다.');
-        if (detail.mode !== mode || detail.name !== name) throw new Error('프리셋 응답이 일치하지 않습니다. 다시 선택하세요.');
-        const labels = {prefix: 'Prefix', postfix: 'Postfix', main: 'Main', negative: 'Negative', auto_hide: 'Auto-Hide'};
-        for (const [key, label] of Object.entries(labels)) {
-          const value = detail.fields?.[key];
-          const text = typeof value === 'string' ? value : '';
-          const section = document.createElement('div');
-          section.className = 'pe-preset-detail-field';
-          section.innerHTML = `<div class="pe-preset-detail-label"><span>${label} <small>${value == null ? '저장된 값 없음' : text ? '' : '비어 있음'}</small></span><button type="button" class="mod-btn-secondary mod-btn-compact" ${text ? '' : 'disabled'}>${label} 복사</button></div><textarea class="mod-textarea" aria-label="${label} 미리보기" readonly rows="3"></textarea>`;
-          const textarea = section.querySelector('textarea');
-          textarea.value = text;
-          section.querySelector('button').addEventListener('click', async () => {
-            try {
-              let copied = false;
-              if (globalThis.navigator?.clipboard?.writeText) {
-                try { await navigator.clipboard.writeText(text); copied = true; } catch (_error) {}
-              }
-              if (!copied) {
-                textarea.focus();
-                textarea.select();
-                if (!document.execCommand('copy')) throw new Error('clipboard unavailable');
-              }
-              status.textContent = `${name} · ${label} 복사됨`;
-            } catch (_error) {
-              textarea.focus();
-              textarea.select();
-              status.textContent = '복사할 내용을 선택했습니다. Ctrl+C 또는 복사 메뉴를 사용하세요.';
-            }
-          });
-          fields.appendChild(section);
-        }
-        status.textContent = `${name} · 저장된 내용 (편집 중인 값은 저장 후 새로고침)`;
-        browser.ready = true;
-        browser.updateApply();
-      } catch (error) {
-        if (request === presetDetailRequest && presetBrowser === browser && body.contains(root)) status.textContent = error.message;
-      }
-    }
-    function filterNames() {
-      browser.query = search.value;
-      const filtered = names.filter(name => name.toLocaleLowerCase().includes(browser.query.toLocaleLowerCase()));
-      if (!filtered.includes(browser.selected)) browser.selected = filtered[0] || '';
-      select.innerHTML = filtered.map(name => `<option value="${escHtml(name)}">${escHtml(name)}</option>`).join('');
-      select.value = browser.selected;
-      loadDetail();
-    }
-    search.addEventListener('input', filterNames);
-    select.addEventListener('change', () => { browser.selected = select.value; loadDetail(); });
-    root.querySelector('[data-detail-refresh]').addEventListener('click', loadDetail);
-    apply.addEventListener('click', () => {
-      if (browser.ready && browser.selected !== browser.currentPreset) applyPromptPreset(browser.selected);
-    });
-    filterNames();
+    const root = body.querySelector('.pm-layout');
+    presetBrowser = {root, mode, listKey, currentPreset: m.preset, query: presetGallery.query};
+    presetGallery.mount(body.querySelector('[data-pm-left]'), body.querySelector('[data-pm-right]'), m, names, previous);
   }
 
   function renderRandomizedManage(body, m) {
@@ -1503,6 +1427,9 @@ export function createPromptEngineeringPopupRenderers({
 
   return {
     renderPresetAdd,
+    handlePresetBatchThumbUpdated: message => presetGallery.handleBatchThumbUpdated(message),
+    handlePresetBenchError: message => presetGallery.handleBenchError(message),
+    handleQueueState: message => presetGallery.handleQueueState(message),
     renderPresetManage,
     renderDebugSnapshot,
     renderE621,

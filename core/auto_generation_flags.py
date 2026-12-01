@@ -20,6 +20,7 @@ AUTO_GENERATE_SUPPRESSED_FLAGS = {
     "event_preset_request",
     "interactive_mode_request",
     "prompt_preset_thumbnail_request",
+    "preset_batch_thumb_request",
     "remote_preset_request",
     "result_enhance_request",
     "sequence_preset_request",

@@ -835,3 +835,12 @@ def register_prompt_tools_routes(
             "vibe_count": 0,
             "message": f"{name} 임시 썸네일 생성을 요청했습니다.",
         }
+
+    # Manage Preset 썸네일 일괄 생성 · 리포트(사용자 지시 2026-12-01).
+    from app.backend.server.preset_batch_thumb_routes import register_preset_batch_thumb_routes
+
+    register_preset_batch_thumb_routes(
+        app, session_context, run_in_thread=run_in_thread, clients=clients, broadcast_json=broadcast_json,
+        start_generation_runner=start_generation_runner,
+        save_thumbnail_bytes=save_prompt_engineering_thumbnail_bytes,
+    )

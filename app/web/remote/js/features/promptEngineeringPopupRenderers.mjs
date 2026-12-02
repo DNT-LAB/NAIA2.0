@@ -1,4 +1,4 @@
-import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm5';
+import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm6';
 
 export function createPromptEngineeringPopupRenderers({
   document,
@@ -430,7 +430,7 @@ export function createPromptEngineeringPopupRenderers({
       presetDetailRequest += 1;
       presetBrowser = null;
       body.classList.remove('pm-split');
-      presetGallery.closeBatch();
+      presetGallery.unmount();
       renderRandomizedManage(body, m);
       return;
     }

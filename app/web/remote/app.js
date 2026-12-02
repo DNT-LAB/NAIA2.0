@@ -14178,7 +14178,7 @@ const boostV2PanelReady = import('./js/features/boostV2Panel.mjs?v=20261017-auxf
   .catch(error => {
     console.error('Failed to initialize Boost v2 panel module', error);
   });
-const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261202-pm5')
+const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261202-pm6')
   .then(({createPromptEngineeringPopupRenderers}) => {
     promptEngineeringPopupRenderers = createPromptEngineeringPopupRenderers({
       renderBoostV2: (host, m) => { if (boostV2Panel) boostV2Panel.render(host, m); },
@@ -14196,10 +14196,15 @@ const promptEngineeringPopupRenderersReady = import('./js/features/promptEnginee
       loadDraggablePanel: () => import('./js/features/draggablePanel.mjs?v=20260926-childalign')
         .then(module => module.createDraggablePanel),
       // 카드 우클릭 [삭제] - Delete Current 와 같은 서버 동작(preset_delete)을 이름으로. 되돌릴 수 없어 먼저 묻는다.
-      deletePreset: async name => {
+      deletePreset: async (name, {isStale = null} = {}) => {
         const target = String(name || '');
         if (!target || target === 'default' || target.startsWith('*')) return false;
         if (!await showConfirmDialog(`프리셋 "${target}" 을(를) 삭제할까요? 되돌릴 수 없습니다.`)) return false;
+        // 확인 창이 떠 있는 동안 모드가 바뀌었다 - 서버는 지금 모드로 지우므로 다른 모드의 같은 이름이 지워진다.
+        if (typeof isStale === 'function' && isStale()) {
+          showToast('모드가 바뀌어 삭제하지 않았습니다. 다시 고르세요.', 'error');
+          return false;
+        }
         return setModuleParam('prompt_engineering', 'preset_delete', target) !== false;
       },
       applyPromptPreset: onPromptPresetChange,

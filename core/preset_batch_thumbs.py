@@ -149,7 +149,10 @@ def remove_thumbnail(context, mode: str, name: str, target: str = "auto", trash=
         if image.is_file():
             if not trash(image):
                 raise OSError("휴지통으로 옮기지 못했습니다")
-            meta.unlink(missing_ok=True)   # 보낸 글 기록 - 그림 없이는 쓸 데가 없다
+            # 보낸 글 기록도 휴지통으로 - 그림을 휴지통에서 되살리면 리포트의 글도 같이 되살린다(Codex 리뷰 12-02).
+            # 기록만 못 옮기면 남겨 둔다 - 그림 없는 기록은 목록 · 리포트에 안 쓰이고 다음 저장이 덮는다.
+            if meta.is_file():
+                trash(meta)
             return "batch"
     if target in ("auto", "preset"):
         preview = preset_preview_file(context, safe, mode)
@@ -158,6 +161,52 @@ def remove_thumbnail(context, mode: str, name: str, target: str = "auto", trash=
                 raise OSError("휴지통으로 옮기지 못했습니다")
             return "preset"
     return ""
+
+
+def forget_result(context, mode: str, name: str) -> bool:
+    """프리셋을 지웠다 - 그 일괄 결과를 휴지통으로(같은 이름으로 새로 만들면 옛 그림이 되살아난다 · Codex 리뷰 12-02).
+
+    휴지통은 라우트가 등록할 때 context.preset_batch_thumb_trash 로 건넨다(core 는 app 을 부르지 않는다).
+    없거나 실패하면 그대로 둔다 - 영구 삭제는 하지 않는다. 지운 것이 있으면 True.
+    """
+    trash = getattr(context, "preset_batch_thumb_trash", None)
+    if trash is None or str(mode or "").strip().upper() != BATCH_MODE:
+        return False
+    try:
+        return remove_thumbnail(context, BATCH_MODE, name, "batch", trash) == "batch"
+    except (OSError, ValueError):
+        return False
+
+
+def rename_result(context, mode: str, old: str, new: str) -> bool:
+    """프리셋 이름을 바꿨다 - 일괄 결과(그림 + 기록)도 새 이름으로 옮긴다. 새 이름 자리에 남은 옛 결과는 휴지통으로."""
+    if str(mode or "").strip().upper() != BATCH_MODE:
+        return False
+    try:
+        src_image, src_meta = _paths(context, BATCH_MODE, old)
+        dst_image, dst_meta = _paths(context, BATCH_MODE, new)
+    except ValueError:
+        return False
+    if not src_image.is_file() or src_image == dst_image:
+        return False
+    if dst_image.exists() or dst_meta.exists():
+        trash = getattr(context, "preset_batch_thumb_trash", None)
+        for stale in (dst_image, dst_meta):
+            if stale.exists() and (trash is None or not trash(stale)):
+                return False        # 남의 자리를 영구 삭제하지 않는다 - 옮기지 않고 둔다
+    try:
+        src_image.replace(dst_image)
+        if src_meta.is_file():
+            record = _read_meta(src_meta)
+            if record:
+                record["name"] = Path(dst_image).stem
+                dst_meta.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+                src_meta.unlink(missing_ok=True)
+            else:
+                src_meta.replace(dst_meta)
+    except OSError:
+        return False
+    return True
 
 
 def _clip(value: Any) -> str:
@@ -229,18 +278,27 @@ def save_result(context, params: dict, image_bytes: bytes) -> dict | None:
     name = _safe_name(params.get("preset_batch_thumb_name"))
     if not image_bytes:
         raise ValueError("Image payload is empty")
+    if name not in mode_preset_names(context, mode):
+        # 그리는 사이 프리셋이 지워졌다 - 저장하면 같은 이름의 새 프리셋에 옛 그림이 붙는다. 화면은 이 장을 실패로 접는다.
+        raise ValueError("그리는 사이 프리셋이 지워졌습니다")
     image, meta = _paths(context, mode, name)
     image.parent.mkdir(parents=True, exist_ok=True)
     data = _encode(image_bytes, STORE_LONG_SIDE, "WEBP", 90)
     sent = params.get("preset_batch_thumb_sent") if isinstance(params.get("preset_batch_thumb_sent"), dict) else {}
     record = {"name": name, "mode": mode, "created_at": datetime.now().isoformat(timespec="seconds"),
               "request_id": str(params.get("preset_batch_thumb_request_id") or ""), "sent": sent}
+    # 두 임시 파일을 **다 쓴 뒤에** 바꿔 넣는다 - 기록 쓰기가 실패하면 새 그림에 옛 기록이 붙는다(Codex 리뷰 12-02).
     tmp_image = image.with_suffix(".webp.tmp")
-    tmp_image.write_bytes(data)
-    tmp_image.replace(image)
     tmp_meta = meta.with_suffix(".json.tmp")
-    tmp_meta.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        tmp_image.write_bytes(data)
+        tmp_meta.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        tmp_image.unlink(missing_ok=True)
+        tmp_meta.unlink(missing_ok=True)
+        raise
     tmp_meta.replace(meta)
+    tmp_image.replace(image)
     version = int(image.stat().st_mtime)
     return {"name": name, "mode": mode, "url": image_url(mode, name, version), "meta": record,
             "request_id": record["request_id"]}
@@ -287,7 +345,9 @@ def report_html(context, mode: str, names: list[str] | None = None) -> str:
     names = 화면이 보여 준 차례(검색으로 거른 것) - 없으면 모드 전체. 모든 모드(일괄 결과는 NAI 만 있다)."""
     mode = _read_mode(mode)
     all_names = mode_preset_names(context, mode)
-    wanted = [n for n in (names or all_names) if n in set(all_names)] if names else all_names
+    known = set(all_names)
+    # names 가 빈 목록이면 빈 리포트 - 검색 결과 0개가 모드 전체로 바뀌지 않게(Codex 리뷰 12-02). None 이면 모드 전체.
+    wanted = [n for n in names if n in known] if names is not None else all_names
     results = list_results(context, mode)
     esc = html.escape
     rows = []

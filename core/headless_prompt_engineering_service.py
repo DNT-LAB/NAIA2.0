@@ -612,9 +612,13 @@ class HeadlessPromptEngineeringService:
                 },
             ]
         elif key == "preset_delete":
+            delete_mode = self._preset_mode()
             ok, message = store.delete_preset(text_value or store.state()["current_preset"])
             if not ok:
                 return context._toast(message, level="error")
+            # 지운 프리셋의 Manage Preset 일괄 결과도 휴지통으로 - 같은 이름으로 새로 만들면 옛 그림이 되살아난다.
+            from core.preset_batch_thumbs import forget_result
+            forget_result(context, delete_mode, message)
         elif key in {"preset_quick_toggle", "preset_quick_remove"}:
             if key == "preset_quick_toggle" and self._preset_mode() != "NAI":
                 return [context._toast("Quick 은 NAI 모드에서만 씁니다", level="error"), self.state()]
@@ -637,9 +641,14 @@ class HeadlessPromptEngineeringService:
             if not isinstance(payload, dict):
                 payload = {}
             old_name = str(payload.get("from") or store.state()["current_preset"])
+            rename_mode = self._preset_mode()
             ok, message = store.rename_preset(old_name, str(payload.get("to") or ""))
             if not ok:
                 return [context._toast(message, level="error"), self.state()]
+            # Manage Preset 일괄 결과도 새 이름으로 따라간다(옛 이름에 남으면 같은 이름의 새 프리셋에 붙는다).
+            from core.preset_batch_thumbs import rename_result
+            from core.prompt_engineering_settings import sanitize_preset_name
+            rename_result(context, rename_mode, sanitize_preset_name(old_name), message)
             return [context._toast(f"이름을 바꿨습니다: {old_name} → {message}", level="success"), self.state()]
         elif key == "randomized_add":
             ok, message = store.add_randomized_preset(text_value)

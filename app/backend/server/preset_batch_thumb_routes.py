@@ -30,6 +30,11 @@ def register_preset_batch_thumb_routes(
     save_thumbnail_bytes,
 ) -> None:
 
+    # 프리셋 삭제 · 이름 바꾸기(core.headless_prompt_engineering_service)가 일괄 결과를 휴지통으로 보낼 때 쓴다 -
+    # core 는 app 을 부르지 않으므로 여기서 건넨다(core.preset_batch_thumbs.forget_result).
+    from app.backend.server.result_display_routes import _move_to_trash as _trash
+    session_context.preset_batch_thumb_trash = _trash
+
     async def guarded(method, *args):
         try:
             return await run_in_thread(method, *args), None

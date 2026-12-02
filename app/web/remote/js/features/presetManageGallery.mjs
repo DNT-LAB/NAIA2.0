@@ -5,8 +5,8 @@
  * - 일괄 생성(NAI 전용 - 사용자 결정): 메인 프롬프트 + 캐릭터 프롬프트로 프리셋마다 한 장. [미생성만] / [전체] 는 **그리드가
  *   지금 보여 주는 프리셋**(검색 · 필터)에 건다. 한 장씩 차례로 보낸다 - 결과(…_batch_thumb_updated)나 오류
  *   (preset_bench_generation_error)를 받으면 다음 장. 큐 패널에서 지운 장은 QUEUE_GONE_MS 뒤 '취소' 로 접고 넘어간다.
- * - 결과는 프리셋 썸네일과 따로 보관한다(사용자 결정) - 카드는 일괄 결과가 있으면 그것, 없으면 프리셋 썸네일을 흐리게
- *   + '미생성'. [이 결과를 프리셋 썸네일로] 를 눌렀을 때만 옮긴다.
+ * - 결과는 프리셋 썸네일과 따로 보관한다(사용자 결정) - 카드는 일괄 결과가 있으면 그것, 없으면 프리셋 썸네일. 둘 다 없을 때만
+ *   '미생성'(필터 · [미생성만] 도 같은 잣대 - 12-02 사용자 지적). [이 결과를 프리셋 썸네일로] 를 눌렀을 때만 옮긴다.
  * - 진행 상태는 이 모듈(창 바깥)에 있다 - 창을 닫았다 열어도 이어서 보인다. 서버 push 재렌더는 카드 하나만 고친다.
  * - CSS 는 이 모듈이 싣는다(style.css 는 바이트로만 고치는 파일이라 건드리지 않는다). ⚠️ CSS 템플릿 안에 백틱 금지.
  */
@@ -34,7 +34,6 @@ const CSS = `
 .pm-card:hover { border-color: var(--text-dim); }
 .pm-card.is-sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .pm-th { display: block; width: 100%; aspect-ratio: 960 / 1088; object-fit: cover; object-position: top; background: #000; }
-.pm-th.is-old { opacity: 0.38; }
 .pm-none { display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 11px; background: #12111a; }
 .pm-name { display: flex; align-items: center; gap: 5px; padding: 4px 6px; font-size: 11px; min-width: 0; }
 .pm-name > span:first-child { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -125,10 +124,12 @@ export function createPresetManageGallery({
   // ---------------------------------------------------------------- 그리드
   // 일괄 생성 대상 - 파일이 있는 프리셋만(목록을 아직 못 받았으면 다 넣고 서버가 거른다).
   const canBatch = name => !st.batchable || st.batchable.has(name);
+  // 그림이 있으면 '생성됨' - 일괄 결과든 원래 프리셋 썸네일이든(사용자 지적 12-02: 썸네일 있는 프리셋이 미생성으로 떴다).
+  const hasImage = name => Boolean(st.results[name] || st.thumbs.get(name));
   function shown() {
     const needle = st.query.toLocaleLowerCase();
     return st.names.filter(name => (!needle || name.toLocaleLowerCase().includes(needle))
-      && (st.filter !== 'missing' || (!st.results[name] && canBatch(name))));
+      && (st.filter !== 'missing' || (!hasImage(name) && canBatch(name))));
   }
   function cardStatus(name) {
     if (run && run.mode === st.mode && run.status[name]) return run.status[name];
@@ -141,7 +142,7 @@ export function createPresetManageGallery({
     let pic;
     if (status === 'running') pic = '<div class="pm-th pm-none">생성 중…</div>';
     else if (result) pic = `<img class="pm-th" src="${esc(result.url)}" alt="" loading="lazy">`;
-    else if (thumb) pic = `<img class="pm-th is-old" src="${esc(thumb)}" alt="" loading="lazy" title="프리셋 썸네일 - 일괄 생성 결과는 아직 없습니다">`;
+    else if (thumb) pic = `<img class="pm-th" src="${esc(thumb)}" alt="" loading="lazy">`;
     else pic = '<div class="pm-th pm-none">미생성</div>';
     const badges = [];
     if (name === st.current) badges.push('<span class="pm-badge cur">현재</span>');
@@ -149,14 +150,14 @@ export function createPresetManageGallery({
     else if (status === 'waiting') badges.push('<span class="pm-badge">대기</span>');
     else if (status === 'error') badges.push(`<span class="pm-badge err" title="${esc(run?.msg?.[name] || '')}">실패</span>`);
     else if (status === 'cancelled') badges.push('<span class="pm-badge">취소</span>');
-    else if (isNai() && !result && canBatch(name)) badges.push('<span class="pm-badge miss">미생성</span>');
+    else if (isNai() && !hasImage(name) && canBatch(name)) badges.push('<span class="pm-badge miss">미생성</span>');
     return `<button type="button" class="pm-card${name === st.selected ? ' is-sel' : ''}" data-pm-card="${esc(name)}" title="${esc(name)}">${pic}<div class="pm-name"><span>${esc(name)}</span>${badges.join('')}</div></button>`;
   }
   function renderGrid() {
     const grid = q('[data-pm-grid]');
     if (!grid) return;
     const list = shown();
-    const missing = st.names.filter(name => !st.results[name] && canBatch(name)).length;
+    const missing = st.names.filter(name => !hasImage(name) && canBatch(name)).length;
     const allBtn = q('[data-pm-filter="all"]');
     const missBtn = q('[data-pm-filter="missing"]');
     if (allBtn) { allBtn.textContent = `전체 ${st.names.length}`; allBtn.classList.toggle('is-on', st.filter === 'all'); }
@@ -281,7 +282,7 @@ export function createPresetManageGallery({
     q('[data-pm-batch-off]').hidden = nai;
     const list = shown();
     const targets = list.filter(canBatch);
-    const missing = targets.filter(name => !st.results[name]).length;
+    const missing = targets.filter(name => !hasImage(name)).length;
     const busy = running() && run.mode === st.mode;
     const otherBusy = running() && run.mode !== st.mode;
     const missingBtn = q('[data-pm-run="missing"]');
@@ -299,7 +300,7 @@ export function createPresetManageGallery({
   async function startRun(kind) {
     if (running() || !isNai()) return;
     const list = shown().filter(canBatch);
-    const order = kind === 'missing' ? list.filter(name => !st.results[name]) : list;
+    const order = kind === 'missing' ? list.filter(name => !hasImage(name)) : list;
     if (!order.length) return;
     run = {mode: st.mode, order, status: {}, msg: {}, cur: '', reqId: '', queueId: '', goneAt: 0, stopping: false, finished: false, note: '',
       main: q('[data-pm-main]').value, character: q('[data-pm-char]').value, size: q('[data-pm-size]').value};

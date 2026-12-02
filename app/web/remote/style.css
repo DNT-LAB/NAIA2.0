@@ -19861,6 +19861,29 @@ select.setup-input { cursor: pointer; }
   color: #dfe4ff;
 }
 
+/* 갈래 버튼 줄 아래 모델 콤보(`전체 모드 | V5-Full-High | …` · 사용자 지정 2026-12-02 · customSelects renderSubfilter).
+   버튼 줄 아래 한 줄을 통째로 쓴다(flex-wrap). 높이는 버튼보다 낮게 - 목록을 덜 가리는 '작은 판'(사용자 지정). */
+.custom-select-filterbar { flex-wrap: wrap; }
+.custom-select-subfilter { flex-basis: 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.custom-select-subfilter-select {
+  height: 20px;
+  min-height: 0;
+  padding: 0 4px;
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 5px;
+  background: rgba(255,255,255,0.04);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  color-scheme: dark;
+  cursor: pointer;
+  max-width: 65%;
+}
+.custom-select-subfilter-select:hover { border-color: rgba(255,255,255,0.24); }
+.custom-select-subfilter-select option { background: #1c1d24; color: #dddddd; }
+.custom-select-subfilter-count { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); }
+
 /* PE 디버그 오버레이(PE 개편 3단계 2026-10-15 · js/features/peDebugOverlay.mjs). 결과 뷰어 우상단 - 사용량 배지 아래
    (top 은 스크립트가 배지 · 모바일 통계 섬 아래로 잡는다). 동영상 플레이어의 통계 창처럼: 반투명 검정 바탕, 라벨은 회색,
    값은 흰색, 와일드카드 값은 노랑(결정 D7), 지워진 태그는 산호색, 더해진 태그는 초록. 마우스는 통과한다 - 닫기만 눌린다.

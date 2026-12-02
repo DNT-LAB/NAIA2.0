@@ -234,6 +234,8 @@ export function createCustomSelectController({
       b.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();          // 항목 선택으로 번지면 드롭다운이 닫힌다
+        // 갈래를 바꾸면 아래 모델 콤보는 '전체 모드' 로(사용자 지정 2026-12-02).
+        select.dataset.optionSubfilterActive = 'all';
         select.dataset.optionFilterActive = String(g.key);
         select.dispatchEvent(new CustomEvent('naia:option-filter', {
           bubbles: true, detail: { key: String(g.key) },
@@ -241,7 +243,54 @@ export function createCustomSelectController({
       });
       bar.appendChild(b);
     });
+    renderSubfilter(select, bar, active);
     menu.appendChild(bar);
+  }
+
+  /** 갈래 버튼 줄 **아래** 작은 모델 콤보(`전체 모드 | V5-Full-High | …` · 사용자 지정 2026-12-02).
+   *
+   *  `data-option-subfilters` = `{갈래: [{key, label}, …]}`. 지금 갈래에 칸이 둘 이상일 때만 그린다 -
+   *  ALL 처럼 소유자가 칸을 안 준 갈래에서는 줄이 없다. 바꾸면 `naia:option-subfilter` 를 쏘고, 거르는 것은
+   *  소유자가 한다(갈래 버튼과 같은 계약). 오른쪽 숫자는 소유자가 `data-option-filter-count` 로 준다.
+   *
+   *  ⚠️ **기본 `<select>` 다**(`data-native-select` - 이 파일이 다시 감싸지 않는다). 감싸면 목록 안에서
+   *     또 하나의 목록을 열게 되어, 그것을 여는 순간 지금 목록이 닫힌다(한 번에 하나만 연다). */
+  function renderSubfilter(select, bar, group) {
+    let map;
+    try { map = JSON.parse(select.dataset.optionSubfilters || '{}'); } catch (_) { map = {}; }
+    const items = map && Array.isArray(map[group]) ? map[group].filter(it => it && it.key) : [];
+    if (items.length < 2) return;
+    const active = String(select.dataset.optionSubfilterActive || 'all');
+    const row = document.createElement('div');
+    row.className = 'custom-select-subfilter';
+    const combo = document.createElement('select');
+    combo.className = 'custom-select-subfilter-select';
+    combo.dataset.nativeSelect = '1';
+    combo.setAttribute('aria-label', '모델');
+    items.forEach(it => {
+      const option = document.createElement('option');
+      option.value = String(it.key);
+      option.textContent = String(it.label || it.key);
+      combo.appendChild(option);
+    });
+    combo.value = items.some(it => String(it.key) === active) ? active : String(items[0].key);
+    combo.addEventListener('click', event => event.stopPropagation());
+    combo.addEventListener('change', event => {
+      event.stopPropagation();
+      select.dataset.optionSubfilterActive = combo.value;
+      select.dispatchEvent(new CustomEvent('naia:option-subfilter', {
+        bubbles: true, detail: { key: combo.value },
+      }));
+    });
+    row.appendChild(combo);
+    const count = String(select.dataset.optionFilterCount || '');
+    if (count) {
+      const span = document.createElement('span');
+      span.className = 'custom-select-subfilter-count';
+      span.textContent = count;
+      row.appendChild(span);
+    }
+    bar.appendChild(row);
   }
 
   function renderMenu(state) {

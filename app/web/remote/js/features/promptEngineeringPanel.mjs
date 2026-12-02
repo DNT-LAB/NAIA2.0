@@ -79,6 +79,41 @@ function isGrouplessRandomized(option) {
   return !!option && option.dataset.randomized === '1' && !option.dataset.modelLabel;
 }
 
+// 갈래 아래 모델 콤보(사용자 지정 2026-12-02). NAI5 · NAI4.5 는 늘 같은 칸, ETC 는 목록에 있는 모델만.
+// ALL 에는 콤보가 없다(칸을 안 준다). 키 = NAI5 · NAI4.5 는 변형(full · medium · curated), ETC 는 배지 라벨.
+const PRESET_SUBFILTER_FIXED = {
+  v5: [['full', 'V5-Full-High'], ['medium', 'V5-Full-Medium'], ['curated', 'V5-Curated']],
+  'v4.5': [['full', 'V4.5-Full'], ['curated', 'V4.5-Curated']],
+};
+const PRESET_ETC_MODEL_NAMES = { 'NAI4.0F': 'V4.0-Full', 'NAI4.0C': 'V4.0-Curated', 'NAI4.0': 'V4.0', 'NAI3.0': 'V3' };
+const PRESET_NO_MODEL_KEY = '__none__';
+
+function presetSubKey(option) {
+  if (!option) return '';
+  if (String(option.dataset.modelGroup || 'etc') === 'etc') {
+    return String(option.dataset.modelLabel || '') || PRESET_NO_MODEL_KEY;
+  }
+  return String(option.dataset.modelVariant || '');
+}
+
+function buildPresetSubfilters(options) {
+  const all = ['all', '전체 모드'];
+  const toItems = rows => rows.map(([key, label]) => ({ key, label }));
+  const map = {};
+  Object.entries(PRESET_SUBFILTER_FIXED).forEach(([group, rows]) => { map[group] = toItems([all, ...rows]); });
+  const seen = new Set();
+  options.forEach(opt => {
+    if (isGrouplessRandomized(opt) || String(opt.dataset.modelGroup || 'etc') !== 'etc') return;
+    seen.add(presetSubKey(opt));
+  });
+  const known = Object.keys(PRESET_ETC_MODEL_NAMES);
+  const rank = key => (key === PRESET_NO_MODEL_KEY ? 1000 : (known.indexOf(key) < 0 ? 500 : known.indexOf(key)));
+  const etc = [...seen].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  map.etc = toItems([all, ...etc.map(key => [key,
+    key === PRESET_NO_MODEL_KEY ? '모델 없음' : (PRESET_ETC_MODEL_NAMES[key] || key)])]);
+  return map;
+}
+
 /** 미리보기의 설명 줄. 랜덤 칸은 풀에 든 프리셋을 적는다 - 열어 보지 않고도 무슨 칸인지 알게. */
 function presetDescription(summary) {
   // 스냅샷을 불러온 뒤의 임시 프리셋 - 어느 스냅샷에서 왔는지 적는다.
@@ -308,18 +343,26 @@ export function createPromptEngineeringPanel({
     // 모델을 기억하지 않는 랜덤 칸에는 갈래가 없다 - 어느 갈래에서 골랐든 필터를 옮기지 않는다.
     if (isGrouplessRandomized(option)) return;
     const own = String((option && option.dataset.modelGroup) || 'etc');
+    const ownSub = presetSubKey(option);
     // ⚠️ **프리셋 이름만 기억하면 안 된다.** 파라미터 자동 반영이 프리셋의 모델을
     // 바꾸면 같은 프리셋의 **갈래가 달라진다** - 이름만 보면 그 변화를 놓친다.
     // 실측(사용자 제보 2026-08-21): 4.5 프리셋을 고른 상태에서 모델을 5.0 으로
     // 바꿨다가 되돌리면, 중간에 v5 로 옮겨 간 필터가 그대로 남아 4.5 프리셋인데
     // 목록은 NAI5 를 보여 줬다.
-    const key = `${current}\0${own}`;
+    const key = `${current}\0${own}\0${ownSub}`;
     if (key === lastAlignedPreset) return;
     lastAlignedPreset = key;
     const group = String(select.dataset.optionFilterActive || 'all');
-    if (group === 'all' || own === group) return;
-    select.dataset.optionFilterActive = own;
-    writePresetGroup(own);
+    if (group === 'all') return;
+    if (own !== group) {
+      select.dataset.optionFilterActive = own;
+      writePresetGroup(own);
+      setPresetSubgroup(select, own, 'all');
+      return;
+    }
+    // 같은 갈래라도 모델 콤보에 안 맞으면 '전체 모드' 로 - 고른 프리셋이 콤보 밖에 남지 않게.
+    const sub = String(select.dataset.optionSubfilterActive || 'all');
+    if (sub !== 'all' && sub !== ownSub) setPresetSubgroup(select, group, 'all');
   }
 
   function applyPresetFilter(opts) {
@@ -333,11 +376,24 @@ export function createPromptEngineeringPanel({
     // 갈래 필터(ALL/NAI5/NAI4.5/ETC)는 검색과 **AND** 로 걸린다 — 좁혀 가는 도구
     // 둘이니 서로를 무르면 안 된다.
     const group = String(select.dataset.optionFilterActive || 'all');
+    // 모델 콤보(갈래 아래). 칸 목록은 여기서 매번 만든다 - ETC 는 지금 목록에 있는 모델만 싣는다.
+    // 값이 같으면 쓰지 않는다: 셀렉트 속성이 바뀌면 customSelects 가 열린 목록을 다시 그린다.
+    const filterBarOn = !!select.dataset.optionFilters;
+    const subfilters = buildPresetSubfilters(presetAllOptions);
+    const subJson = filterBarOn ? JSON.stringify(subfilters) : '';
+    if ((select.dataset.optionSubfilters || '') !== subJson) {
+      if (subJson) select.dataset.optionSubfilters = subJson; else delete select.dataset.optionSubfilters;
+    }
+    let sub = group === 'all' || !filterBarOn ? 'all' : String(select.dataset.optionSubfilterActive || 'all');
+    if (sub !== 'all' && !(subfilters[group] || []).some(it => it.key === sub)) {
+      sub = 'all';
+      setPresetSubgroup(select, group, 'all');
+    }
     // 갈래 없는 랜덤 칸(기본 `*randomized`)은 어느 갈래에서든 보인다 - 예전에는 ETC 로 떨어져, 필터가
     // NAI5 · NAI4.5 일 때 목록에서 사라졌다. 더한 칸은 기억하는 모델의 갈래에만 보인다.
     const inGroup = opt => group === 'all'
       || isGrouplessRandomized(opt)
-      || String(opt.dataset.modelGroup || 'etc') === group;
+      || (String(opt.dataset.modelGroup || 'etc') === group && (sub === 'all' || presetSubKey(opt) === sub));
     const hits = opt => {
       if (!terms.length) return false;
       const hay = presetHaystack.get(opt.value);
@@ -370,11 +426,14 @@ export function createPromptEngineeringPanel({
         }).length
       : pool.length;
     const badge = document.getElementById('modPresetCount');
+    const narrowed = terms.length > 0 || group !== 'all';
     if (badge) {
-      const narrowed = terms.length > 0 || group !== 'all';
       badge.textContent = narrowed ? `${matched} / ${presetAllOptions.length}` : '';
       badge.classList.toggle('is-none', narrowed && matched === 0);
     }
+    // 모델 콤보 오른쪽에도 같은 숫자(목록을 연 채로 보인다).
+    const countText = narrowed ? `${matched} / ${presetAllOptions.length}` : '';
+    if ((select.dataset.optionFilterCount || '') !== countText) select.dataset.optionFilterCount = countText;
 
     // 미리보기에서 형광펜으로 칠할 말들. 줄바꿈으로 넘긴다(검색어에 쉼표가
     // 들어갈 수 있어 쉼표로는 못 가른다).
@@ -408,6 +467,23 @@ export function createPromptEngineeringPanel({
     try { localStorage.setItem(PRESET_GROUP_KEY, String(key || 'all')); } catch (_) {}
   }
 
+  // 모델 콤보의 마지막 선택. 갈래와 짝으로 둔다 - 다른 갈래로 가면 '전체 모드' 다.
+  const PRESET_SUBGROUP_KEY = 'naia.pe.presetSubgroup';
+
+  function readPresetSubgroup(group) {
+    try {
+      const [savedGroup, key] = String(localStorage.getItem(PRESET_SUBGROUP_KEY) || '').split('|');
+      return savedGroup === group && key ? key : 'all';
+    } catch (_) { return 'all'; }
+  }
+
+  function setPresetSubgroup(select, group, key) {
+    if (select && String(select.dataset.optionSubfilterActive || 'all') !== key) {
+      select.dataset.optionSubfilterActive = key;
+    }
+    try { localStorage.setItem(PRESET_SUBGROUP_KEY, `${group || 'all'}|${key || 'all'}`); } catch (_) {}
+  }
+
   function bindPresetGroupFilter() {
     const select = document.getElementById('modPreset');
     if (!select || select.dataset.groupBound === '1') return;
@@ -415,6 +491,11 @@ export function createPromptEngineeringPanel({
     // customSelects 가 목록 맨 위 바에서 쏜다. 무엇을 거를지는 여기서 정한다.
     select.addEventListener('naia:option-filter', event => {
       writePresetGroup(event.detail?.key);
+      setPresetSubgroup(select, event.detail?.key, 'all');     // 갈래를 바꾸면 '전체 모드'
+      applyPresetFilter();
+    });
+    select.addEventListener('naia:option-subfilter', event => {
+      setPresetSubgroup(select, String(select.dataset.optionFilterActive || 'all'), String(event.detail?.key || 'all'));
       applyPresetFilter();
     });
   }
@@ -605,6 +686,7 @@ export function createPromptEngineeringPanel({
     const presetFilterAttrs = filterGroups.length >= 2
       ? ` data-option-filters="${escHtml(JSON.stringify(filterGroups))}"`
         + ` data-option-filter-active="${escHtml(activeGroup)}"`
+        + ` data-option-subfilter-active="${escHtml(readPresetSubgroup(activeGroup))}"`
       : '';
 
     const presetControlHtml = `

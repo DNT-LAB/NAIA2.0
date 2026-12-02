@@ -6969,15 +6969,10 @@ function normalizeComfyUiWorkflowState(m = {}) {
   const slots = state.slots && typeof state.slots === 'object'
     ? state.slots
     : (comfyuiWorkflowState?.slots || null);
-  // 기본 워크플로의 두 얼굴(기본 · Turbo)과 값 요약 - slots 와 같이 params 방송에는 없다.
-  const basicProfiles = state.basic_profiles && typeof state.basic_profiles === 'object'
-    ? state.basic_profiles
-    : (comfyuiWorkflowState?.basic_profiles || null);
   return {
     has_custom: hasCustom,
     workflow_mode: hasCustom ? (isBypass ? 'bypass' : 'custom') : 'basic',
     slots,
-    basic_profiles: basicProfiles,
     workflow_label: isBypass
       ? 'Bypass Workflow'
       : (state.workflow_label || m.comfyui_workflow_label || (hasCustom ? 'Custom Workflow' : 'Basic Workflow')),
@@ -7116,14 +7111,7 @@ function refreshComfyUiWorkflowSlots() {
       if (!data || !data.slots || typeof data.slots !== 'object') return;
       // 조회 중에 칸이 실린 상태(전환 응답 · 방송)를 받았으면 그것이 더 새것이다 - 이 응답은 버린다.
       if (startedSeq !== comfyUiWorkflowSlotsSeq) return;
-      comfyuiWorkflowState = {
-        ...comfyuiWorkflowState,
-        slots: data.slots,
-        // 기본 · Turbo 값 요약도 같이 - 메뉴를 열 때 지금 고친 값으로 다시 맞춘다.
-        basic_profiles: data.basic_profiles && typeof data.basic_profiles === 'object'
-          ? data.basic_profiles
-          : (comfyuiWorkflowState?.basic_profiles || null),
-      };
+      comfyuiWorkflowState = {...comfyuiWorkflowState, slots: data.slots};
       if (moduleLauncherControl) moduleLauncherControl.updateState();
     })
     .catch(() => {})
@@ -8216,27 +8204,6 @@ async function selectComfyUiWorkflowMode(kind) {
     showToast(`${mode === 'bypass' ? 'Bypass' : 'Custom'} Workflow restored${name ? `: ${name}` : ''}`, 'success');
   } catch (error) {
     showToast(error?.message || 'Workflow switch failed', 'error');
-  }
-}
-
-// [Turbo] - 기본(내장 ANIMA) 워크플로 + Turbo 값(처음 9 step · CFG 1 · euler · simple). 모델은 앱이 고르지 않는다 -
-// 어떤 Turbo 모델이 서버에 있는지 모른다(사용자 지시 12-02). Params 탭의 모델 목록을 펼쳐 사용자가 고르게 한다.
-// 누르기 직전의 기본 값은 서버가 따로 기억했다가 '기본 워크플로우 전환' 때 되살린다(core/comfyui_basic_profiles.py).
-async function switchComfyUiTurbo() {
-  if ((currentMode || modeSelect.value) !== 'COMFYUI') {
-    showToast('ComfyUI mode is required', 'error');
-    return;
-  }
-  try {
-    const response = await fetch('/api/comfyui/workflow/turbo', {method: 'POST'});
-    const data = await readJsonResponse(response);
-    if (!response.ok || data.ok === false) throw new Error(data.error || 'Turbo switch failed');
-    applyComfyUiWorkflowResponse(data);
-    const p = data.params || {};
-    showToast(`Turbo: ${p.steps} step · CFG ${p.cfg_scale} - 사용할 Turbo 모델을 고르세요`, 'success');
-    guideModelReselect();   // Params 탭을 열고 모델 목록을 펼친다
-  } catch (error) {
-    showToast(error?.message || 'Turbo switch failed', 'error');
   }
 }
 
@@ -13475,7 +13442,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261202-turbo5')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261202-noturbo')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,
@@ -13499,7 +13466,6 @@ const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261202-
       setWireFlowMode: on => { wireFlowReady.then(() => wireFlowControl?.setMode(on)); },
       getComfyUiWorkflowState: () => comfyuiWorkflowState,
       switchComfyUiWorkflowDefault,
-      switchComfyUiTurbo,
       uploadComfyUiWorkflow,
       uploadComfyUiFreeWorkflow,
       selectComfyUiWorkflowMode,

@@ -1328,14 +1328,6 @@ class HeadlessPromptEngineeringService:
                         key: value for key, value in dict(main_settings).items()
                         if key not in comfyui_workflow_slots.ACTIVE_KEYS
                     }
-            # Turbo 인 채 프리셋이 모델 · 스텝 등을 갈아 끼우면 다음 '기본' 전환이 프리셋 값을 Turbo 칸에 넣고 옛 기본
-            # 값을 되살린다 - 먼저 Turbo 값을 칸에 넣고 기본으로 돌린 뒤 프리셋을 그 위에 얹는다(Codex 리뷰 #2).
-            from core import comfyui_basic_profiles
-            if any(key in main_settings for key in comfyui_basic_profiles.VALUE_KEYS):
-                try:
-                    comfyui_basic_profiles.leave_turbo(context)
-                except comfyui_basic_profiles.ProfileSaveError as exc:
-                    print(f"[warn] preset applied while the turbo memory could not be saved: {exc}", flush=True)
             # Strip per-preset runtime-state keys (random_resolution/auto_fit_resolution)
             # so preset application never clobbers those session flags (future01 parity).
             for key, value in normalize_preset_main_settings(dict(main_settings or {})).items():

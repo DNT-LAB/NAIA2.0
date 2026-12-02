@@ -15,7 +15,7 @@ from app.backend.server.search_runtime import (
     normalize_custom_parquet_frame,
     pool_provenance,
 )
-from core import comfyui_basic_profiles, comfyui_workflow_slots
+from core import comfyui_workflow_slots
 from core.custom_parquet_library import merge_recipe
 from core.web_session_context import WebSessionContext
 
@@ -155,8 +155,6 @@ def _comfyui_workflow_state_payload(context: WebSessionContext) -> dict[str, Any
         # 모드(Custom · Bypass)마다 마지막으로 쓴 워크플로 - 화면이 [되살리기] 를 그린다(core/comfyui_workflow_slots.py).
         "workflow_mode": "bypass" if (has_custom and is_bypass) else ("custom" if has_custom else "basic"),
         "slots": comfyui_workflow_slots.slots_summary(context),
-        # 기본 워크플로의 두 얼굴(기본 · Turbo)과 각 값 요약 - 메뉴의 [Turbo] 와 두 줄 요약(core/comfyui_basic_profiles.py).
-        "basic_profiles": comfyui_basic_profiles.summary(context),
     }
 
 
@@ -227,8 +225,6 @@ def _apply_comfyui_workflow_metadata(
     with _workflow_switch_lock(context):
         # 덮어쓰기 전에 지금 것을 그 모드 칸에 - Custom 을 쓰다 Bypass 를 올려도 Custom 이 남는다.
         comfyui_workflow_slots.remember(context, strict=True)
-        # Turbo 인 채 Custom · Bypass 로 가면 그쪽 값이 다음 '기본' 때 Turbo 칸에 들어간다 - 먼저 기본으로(Codex 리뷰 #3).
-        comfyui_basic_profiles.leave_turbo(context)
         _set_active_workflow(context, workflow, manager.user_workflow_ui, node_map, is_bypass, workflow_type)
         # ⚠️ 순서: 지금 워크플로(app_settings)를 **먼저** 디스크에 쓰고 칸을 나중에 쓴다. 거꾸로면 그 사이에 끊겼을 때
         #    칸(새 B)이 지금 것(옛 A)보다 새것이 되고, 켠 뒤 첫 전환이 A 를 칸에 넣어 B 를 지운다(Codex 재리뷰 #3).
@@ -297,7 +293,6 @@ def _restore_comfyui_workflow(context: WebSessionContext, kind: str) -> dict[str
         if entry is None:
             raise LookupError(f"No remembered {kind} workflow")
         comfyui_workflow_slots.remember(context, strict=True)
-        comfyui_basic_profiles.leave_turbo(context)  # 업로드와 같다(Codex 리뷰 #3)
         comfyui_workflow_slots.apply_entry(context.remote_params, entry)
         return _comfyui_workflow_changed_response(context)
 
@@ -306,24 +301,6 @@ def _clear_comfyui_workflow(context: WebSessionContext) -> dict[str, Any]:
     with _workflow_switch_lock(context):
         # 지우기 전에 지금 것을 그 모드 칸에 - 기본으로 갔다 돌아와도 되살릴 수 있다. 못 쓰면 지우지 않는다(리뷰 #2).
         comfyui_workflow_slots.remember(context, strict=True)
-        # Turbo 였으면 Turbo 값을 칸에 넣고 Turbo 를 누르기 직전의 기본 값을 되살린다. ComfyUI 판일 때만 -
-        # 다른 모드 판에 ComfyUI 모델 · 샘플러를 쓰면 안 된다.
-        comfyui_basic_profiles.leave_turbo(context)
-        return _clear_active_workflow(context)
-
-
-def _is_comfyui_mode(context: WebSessionContext) -> bool:
-    return str(context.get_api_mode() or "").upper() == "COMFYUI"
-
-
-def _switch_comfyui_turbo(context: WebSessionContext) -> dict[str, Any]:
-    """기본(내장 ANIMA) 워크플로로 가면서 Turbo 값을 넣는다. 모델은 고르지 않는다 - 화면이 모델 목록을 펼친다."""
-    with _workflow_switch_lock(context):
-        if not _is_comfyui_mode(context):
-            raise ValueError("ComfyUI mode is required")
-        # 커스텀 · Bypass 를 쓰던 중이면 그 워크플로를 칸에 넣는다(기본 전환과 같다). 못 쓰면 멈춘다.
-        comfyui_workflow_slots.remember(context, strict=True)
-        comfyui_basic_profiles.switch(context, "turbo")
         return _clear_active_workflow(context)
 
 
@@ -509,20 +486,8 @@ def register_params_workflow_routes(
     async def api_comfyui_workflow_default():
         try:
             result = await run_in_thread(_clear_comfyui_workflow, session_context)
-        except (comfyui_workflow_slots.SlotSaveError, comfyui_basic_profiles.ProfileSaveError) as exc:
+        except comfyui_workflow_slots.SlotSaveError as exc:
             return JSONResponse({"ok": False, "code": "SLOT_SAVE_FAILED", "error": str(exc)}, status_code=500)
-        await broadcast_json(clients, result["workflow"])
-        await broadcast_json(clients, result["params"])
-        return result
-
-    @app.post("/api/comfyui/workflow/turbo")
-    async def api_comfyui_workflow_turbo():
-        try:
-            result = await run_in_thread(_switch_comfyui_turbo, session_context)
-        except (comfyui_workflow_slots.SlotSaveError, comfyui_basic_profiles.ProfileSaveError) as exc:
-            return JSONResponse({"ok": False, "code": "SLOT_SAVE_FAILED", "error": str(exc)}, status_code=500)
-        except ValueError as exc:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         await broadcast_json(clients, result["workflow"])
         await broadcast_json(clients, result["params"])
         return result

@@ -222,10 +222,31 @@ def _apply_comfyui_workflow_metadata(
         raise ValueError("ComfyUI workflow metadata is invalid")
     workflow_type = node_map.get("workflow_type")
     is_bypass = str(workflow_type or "").strip().lower() in {"bypass", "free"}
-    # 덮어쓰기 전에 지금 것을 그 모드 칸에 - Custom 을 쓰다 Bypass 를 올려도 Custom 이 남는다.
-    comfyui_workflow_slots.remember(context)
+    with _workflow_switch_lock(context):
+        # 덮어쓰기 전에 지금 것을 그 모드 칸에 - Custom 을 쓰다 Bypass 를 올려도 Custom 이 남는다.
+        comfyui_workflow_slots.remember(context, strict=True)
+        _set_active_workflow(context, workflow, manager.user_workflow_ui, node_map, is_bypass, workflow_type)
+        comfyui_workflow_slots.remember(context, file_name=file_name)
+        return _comfyui_workflow_changed_response(context)
+
+
+def _workflow_switch_lock(context: WebSessionContext):
+    """지금 워크플로를 바꾸는 일(기억 칸 읽고-고쳐-쓰기 포함)을 API 모드 전환 · 프리셋 적용과 한 줄로 세운다(리뷰 #1 · #4)."""
+    from core.headless_random_prompt_service import pipeline_swap_lock
+
+    return pipeline_swap_lock(context)
+
+
+def _set_active_workflow(
+    context: WebSessionContext,
+    workflow: dict[str, Any],
+    workflow_ui: Any,
+    node_map: dict[str, Any],
+    is_bypass: bool,
+    workflow_type: Any,
+) -> None:
     context.remote_params["comfyui_workflow"] = workflow
-    context.remote_params["_comfyui_workflow_ui"] = manager.user_workflow_ui
+    context.remote_params["_comfyui_workflow_ui"] = workflow_ui
     context.remote_params["comfyui_workflow_has_custom"] = True
     context.remote_params["comfyui_workflow_label"] = "Bypass Workflow" if is_bypass else "Custom Workflow"
     context.remote_params["comfyui_workflow_type"] = "bypass" if is_bypass else workflow_type
@@ -233,8 +254,6 @@ def _apply_comfyui_workflow_metadata(
     context.remote_params["comfyui_workflow_node_map"] = dict(node_map)
     context.remote_params["comfyui_workflow_locked_loader_class"] = node_map.get("locked_loader_class")
     context.remote_params["comfyui_workflow_locked_model_display"] = node_map.get("locked_model_display")
-    comfyui_workflow_slots.remember(context, file_name=file_name)
-    return _comfyui_workflow_changed_response(context)
 
 
 def _comfyui_workflow_changed_response(context: WebSessionContext) -> dict[str, Any]:
@@ -258,17 +277,26 @@ def _restore_comfyui_workflow(context: WebSessionContext, kind: str) -> dict[str
         kind = "bypass"
     if kind not in comfyui_workflow_slots.SLOT_KINDS:
         raise ValueError(f"Unknown workflow mode: {kind}")
-    entry = comfyui_workflow_slots.load_slots(context).get(kind)
-    if entry is None:
-        raise LookupError(f"No remembered {kind} workflow")
-    comfyui_workflow_slots.remember(context)
-    comfyui_workflow_slots.apply_entry(context.remote_params, entry)
-    return _comfyui_workflow_changed_response(context)
+    with _workflow_switch_lock(context):
+        # 다른 창이 그새 NAI 로 바꿨으면 NAI 판에 ComfyUI 워크플로를 쓰게 된다 - 잠금 안에서 본다(리뷰 #4).
+        if str(context.get_api_mode() or "").upper() != "COMFYUI":
+            raise ValueError("ComfyUI mode is required")
+        entry = comfyui_workflow_slots.load_slots(context).get(kind)
+        if entry is None:
+            raise LookupError(f"No remembered {kind} workflow")
+        comfyui_workflow_slots.remember(context, strict=True)
+        comfyui_workflow_slots.apply_entry(context.remote_params, entry)
+        return _comfyui_workflow_changed_response(context)
 
 
 def _clear_comfyui_workflow(context: WebSessionContext) -> dict[str, Any]:
-    # 지우기 전에 지금 것을 그 모드 칸에 - 기본으로 갔다 돌아와도 되살릴 수 있다.
-    comfyui_workflow_slots.remember(context)
+    with _workflow_switch_lock(context):
+        # 지우기 전에 지금 것을 그 모드 칸에 - 기본으로 갔다 돌아와도 되살릴 수 있다. 못 쓰면 지우지 않는다(리뷰 #2).
+        comfyui_workflow_slots.remember(context, strict=True)
+        return _clear_active_workflow(context)
+
+
+def _clear_active_workflow(context: WebSessionContext) -> dict[str, Any]:
     for key in (
         "comfyui_workflow",
         "_comfyui_workflow_ui",
@@ -417,6 +445,8 @@ def register_params_workflow_routes(
                 _apply_comfyui_workflow_metadata, session_context, metadata,
                 workflow_mode="custom", file_name=_workflow_file_name(req),
             )
+        except comfyui_workflow_slots.SlotSaveError as exc:
+            return JSONResponse({"ok": False, "code": "SLOT_SAVE_FAILED", "error": str(exc)}, status_code=500)
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         await broadcast_json(clients, result["workflow"])
@@ -432,6 +462,8 @@ def register_params_workflow_routes(
                 _apply_comfyui_workflow_metadata, session_context, metadata,
                 workflow_mode="bypass", file_name=_workflow_file_name(req),
             )
+        except comfyui_workflow_slots.SlotSaveError as exc:
+            return JSONResponse({"ok": False, "code": "SLOT_SAVE_FAILED", "error": str(exc)}, status_code=500)
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         await broadcast_json(clients, result["workflow"])
@@ -444,7 +476,10 @@ def register_params_workflow_routes(
 
     @app.post("/api/comfyui/workflow/default")
     async def api_comfyui_workflow_default():
-        result = await run_in_thread(_clear_comfyui_workflow, session_context)
+        try:
+            result = await run_in_thread(_clear_comfyui_workflow, session_context)
+        except comfyui_workflow_slots.SlotSaveError as exc:
+            return JSONResponse({"ok": False, "code": "SLOT_SAVE_FAILED", "error": str(exc)}, status_code=500)
         await broadcast_json(clients, result["workflow"])
         await broadcast_json(clients, result["params"])
         return result
@@ -460,6 +495,8 @@ def register_params_workflow_routes(
             result = await run_in_thread(_restore_comfyui_workflow, session_context, str(kind or ""))
         except LookupError as exc:
             return JSONResponse({"ok": False, "code": "NO_SLOT", "error": str(exc)}, status_code=404)
+        except comfyui_workflow_slots.SlotSaveError as exc:
+            return JSONResponse({"ok": False, "code": "SLOT_SAVE_FAILED", "error": str(exc)}, status_code=500)
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         await broadcast_json(clients, result["workflow"])

@@ -7093,19 +7093,24 @@ function onComfyUiWorkflowState(m) {
   if (moduleBadges) moduleBadges.updateComfyUiWorkflowState(comfyuiWorkflowState);
   if (moduleLauncherControl) moduleLauncherControl.updateState();
   const carriesSlots = Boolean((m?.comfyui_workflow && typeof m.comfyui_workflow === 'object' ? m.comfyui_workflow : m)?.slots);
+  if (carriesSlots) comfyUiWorkflowSlotsSeq += 1;   // 이보다 먼저 떠난 조회 응답은 낡았다(리뷰 #6)
   if (!carriesSlots && (!comfyuiWorkflowState.slots || previousMode !== comfyuiWorkflowState.workflow_mode)) {
     refreshComfyUiWorkflowSlots();
   }
 }
 
 let comfyUiWorkflowSlotsFetch = null;
+let comfyUiWorkflowSlotsSeq = 0;
 // 기억 칸 요약을 서버에 묻는다(워크플로 본문은 안 온다). 겹친 호출은 하나로 묶는다.
 function refreshComfyUiWorkflowSlots() {
   if (comfyUiWorkflowSlotsFetch) return comfyUiWorkflowSlotsFetch;
+  const startedSeq = comfyUiWorkflowSlotsSeq;
   comfyUiWorkflowSlotsFetch = fetch('/api/comfyui/workflow/state')
     .then(response => (response.ok ? response.json() : null))
     .then(data => {
       if (!data || !data.slots || typeof data.slots !== 'object') return;
+      // 조회 중에 칸이 실린 상태(전환 응답 · 방송)를 받았으면 그것이 더 새것이다 - 이 응답은 버린다.
+      if (startedSeq !== comfyUiWorkflowSlotsSeq) return;
       comfyuiWorkflowState = {...comfyuiWorkflowState, slots: data.slots};
       if (moduleLauncherControl) moduleLauncherControl.updateState();
     })
@@ -8165,6 +8170,10 @@ async function selectComfyUiWorkflowMode(kind) {
   if ((currentMode || modeSelect.value) !== 'COMFYUI') {
     showToast('ComfyUI mode is required', 'error');
     return;
+  }
+  // 칸을 아직 모르면(첫 조회 중 · 실패) 물어본 뒤에 정한다 - 모르는 채 '없음' 으로 읽어 파일 창을 열지 않는다(리뷰 #6).
+  if (comfyUiWorkflowSlotsFetch || !comfyuiWorkflowState?.slots) {
+    await (comfyUiWorkflowSlotsFetch || refreshComfyUiWorkflowSlots());
   }
   if (comfyuiWorkflowState?.workflow_mode === mode || !comfyuiWorkflowState?.slots?.[mode]) {
     upload();

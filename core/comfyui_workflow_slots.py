@@ -97,14 +97,35 @@ def active_entry(params: Any) -> Optional[tuple[str, dict[str, Any]]]:
     return kind, entry
 
 
+class SlotSaveError(RuntimeError):
+    """기억 칸을 디스크에 못 썼다 - 지금 워크플로를 지우는 전환은 여기서 멈춰야 한다."""
+
+
 def _same_workflow(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    return a.get("workflow") == b.get("workflow") and (a.get("node_map") or {}) == (b.get("node_map") or {})
+    # UI 그래프도 본다 - 같은 그래프의 노드 위치만 바꿔 다시 올린 것도 새것이다(Codex 리뷰 #5).
+    return (
+        a.get("workflow") == b.get("workflow")
+        and (a.get("node_map") or {}) == (b.get("node_map") or {})
+        and a.get("workflow_ui") == b.get("workflow_ui")
+    )
 
 
-def remember(context: Any, params: Any = None, *, file_name: Optional[str] = None) -> Optional[str]:
+def remember(
+    context: Any,
+    params: Any = None,
+    *,
+    file_name: Optional[str] = None,
+    strict: bool = False,
+    only_if_empty: bool = False,
+) -> Optional[str]:
     """지금 자리의 워크플로를 그 모드 칸에 넣는다. 넣은 모드(바뀐 게 없어도) · 기본이면 None.
 
     같은 워크플로가 이미 있으면 파일을 다시 쓰지 않는다(이름 · 시각도 그대로).
+    `strict` - 쓰기 실패를 `SlotSaveError` 로 올린다(지우기 직전의 기억은 실패하면 전환을 멈춘다 · 리뷰 #2).
+    `only_if_empty` - 그 모드 칸이 비었을 때만 채운다(켤 때 이어받기 · 리뷰 #3).
+
+    ⚠️ 읽고-고쳐-쓰기다. 같은 칸 파일을 두 요청이 동시에 고치면 앞의 것이 지워진다(리뷰 #1) - 부르는
+       쪽(전환 라우트 · 프리셋 적용)이 `pipeline_swap_lock` 을 쥐고 부른다. 켤 때는 혼자 돈다.
     """
     found = active_entry(context.remote_params if params is None else params)
     if found is None:
@@ -112,6 +133,8 @@ def remember(context: Any, params: Any = None, *, file_name: Optional[str] = Non
     kind, entry = found
     slots = load_slots(context)
     previous = slots.get(kind)
+    if only_if_empty and previous is not None:
+        return kind
     if previous is not None and _same_workflow(previous, entry) and (file_name is None or file_name == previous.get("file_name")):
         return kind
     entry["file_name"] = file_name if file_name is not None else (
@@ -121,8 +144,10 @@ def remember(context: Any, params: Any = None, *, file_name: Optional[str] = Non
     slots[kind] = entry
     try:
         _write_slots(context, slots)
-    except Exception as exc:  # noqa: BLE001 - 기억 실패가 전환 · 생성을 막으면 안 된다
+    except Exception as exc:  # noqa: BLE001 - 기억 실패가 생성을 막으면 안 된다(strict 가 아닐 때)
         print(f"[warn] comfyui workflow slot save failed: {exc}", flush=True)
+        if strict:
+            raise SlotSaveError(f"Could not save the {kind} workflow memory: {exc}") from exc
     return kind
 
 
@@ -132,7 +157,8 @@ def remember_comfyui_plane(context: Any) -> Optional[str]:
     plane = planes.get("COMFYUI") if isinstance(planes, dict) else None
     if plane is None and str(getattr(context, "current_api_mode", "") or "").upper() == "COMFYUI":
         plane = context.remote_params
-    return remember(context, plane) if isinstance(plane, dict) else None
+    # 빈 칸만 채운다 - 칸 파일은 app_settings 보다 먼저 쓰여서, 그 사이에 끊기면 칸이 더 새것이다(리뷰 #3).
+    return remember(context, plane, only_if_empty=True) if isinstance(plane, dict) else None
 
 
 def touches_active(settings: Any) -> bool:

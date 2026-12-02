@@ -1,4 +1,4 @@
-import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm6';
+import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm7';
 
 export function createPromptEngineeringPopupRenderers({
   document,

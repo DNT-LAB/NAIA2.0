@@ -22,9 +22,11 @@
 const STYLE_ID = 'pm-gallery-style';
 const CSS = `
 .pe-popup-body.pm-split { overflow: hidden; padding: 0; container-type: inline-size; }
-.pm-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
+/* 오른쪽 칸 = 카드 두 장 폭 그대로(12-02 사용자 지시 '2칸으로 하고 너비를 줄입시다') - 남는 폭은 왼쪽이 갖는다. */
+.pm-layout { display: grid; grid-template-columns: minmax(0, 1fr) auto; flex: 1 1 auto; min-height: 0; }
 .pm-left, .pm-right { min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .pm-left { border-right: 1px solid var(--border-dim); }
+.pm-right { scrollbar-gutter: stable; }
 @container (max-width: 640px) {
   .pm-layout { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   .pm-left, .pm-right { overflow: visible; }
@@ -37,8 +39,9 @@ const CSS = `
 .pm-filters { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
 .pm-filters .pm-grow { flex: 1 1 auto; }
 .pm-filters .is-on { border-color: var(--accent); color: var(--text-primary); background: rgba(88,76,170,0.35); }
-/* 카드 폭 = 예전(900 창의 2단 ≈ 207px)의 80%(12-02 사용자 지시). 창을 넓히면 줄이 늘어난다. */
-.pm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(0, 166px)); gap: 8px; align-content: start; }
+/* 카드 폭 = 예전(900 창의 2단 ≈ 207px)의 80%(12-02 사용자 지시) · 늘 2칸 - auto-fill 은 세 번째 칸이 안 되는
+   남는 폭을 오른쪽 빈 줄로 남겼다(사용자 지적 12-02). */
+.pm-grid { display: grid; grid-template-columns: repeat(2, 166px); gap: 8px; align-content: start; }
 .pm-queue { border: 1px solid var(--border-dim); border-radius: 7px; padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; background: #12111a; }
 /* ⚠️ [hidden] 은 display:flex 에 진다 - 짝 규칙(숨긴 대기열 줄이 빈 테두리로 남았다). */
 .pm-queue[hidden] { display: none; }

@@ -8171,11 +8171,17 @@ async function selectComfyUiWorkflowMode(kind) {
     showToast('ComfyUI mode is required', 'error');
     return;
   }
-  // 칸을 아직 모르면(첫 조회 중 · 실패) 물어본 뒤에 정한다 - 모르는 채 '없음' 으로 읽어 파일 창을 열지 않는다(리뷰 #6).
+  // 이미 그 모드면 새 파일 - 기다리지 않고 바로 연다(파일 창은 클릭 직후여야 열린다).
+  if (comfyuiWorkflowState?.workflow_mode === mode) {
+    upload();
+    return;
+  }
+  // 칸을 아직 모르면(첫 조회 중) 물어본 뒤에 정한다(리뷰 #6). 조회가 실패해 여전히 모르면 '없음' 으로 읽지 않고
+  // 되살리기를 시도한다 - 서버에 기억이 없으면 404 로 돌아와 그때 파일 창을 연다(재리뷰).
   if (comfyUiWorkflowSlotsFetch || !comfyuiWorkflowState?.slots) {
     await (comfyUiWorkflowSlotsFetch || refreshComfyUiWorkflowSlots());
   }
-  if (comfyuiWorkflowState?.workflow_mode === mode || !comfyuiWorkflowState?.slots?.[mode]) {
+  if (comfyuiWorkflowState?.slots && !comfyuiWorkflowState.slots[mode]) {
     upload();
     return;
   }

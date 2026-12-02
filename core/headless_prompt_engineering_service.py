@@ -1318,7 +1318,16 @@ class HeadlessPromptEngineeringService:
             # 안 그러면 기본 · 다른 모드로 갔다 돌아올 때 되살릴 것이 없다(core/comfyui_workflow_slots.py).
             from core import comfyui_workflow_slots
             if comfyui_workflow_slots.touches_active(main_settings):
-                comfyui_workflow_slots.remember(context)
+                try:
+                    comfyui_workflow_slots.remember(context, strict=True)
+                except comfyui_workflow_slots.SlotSaveError as exc:
+                    # 칸에 못 넣은 채 바꾸면 지금 워크플로가 어디에도 안 남는다(Codex 재리뷰) - 워크플로만 그대로 두고
+                    # 프리셋의 나머지는 적용한다.
+                    print(f"[warn] preset kept the current ComfyUI workflow: {exc}", flush=True)
+                    main_settings = {
+                        key: value for key, value in dict(main_settings).items()
+                        if key not in comfyui_workflow_slots.ACTIVE_KEYS
+                    }
             # Strip per-preset runtime-state keys (random_resolution/auto_fit_resolution)
             # so preset application never clobbers those session flags (future01 parity).
             for key, value in normalize_preset_main_settings(dict(main_settings or {})).items():

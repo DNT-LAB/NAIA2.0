@@ -226,8 +226,11 @@ def _apply_comfyui_workflow_metadata(
         # 덮어쓰기 전에 지금 것을 그 모드 칸에 - Custom 을 쓰다 Bypass 를 올려도 Custom 이 남는다.
         comfyui_workflow_slots.remember(context, strict=True)
         _set_active_workflow(context, workflow, manager.user_workflow_ui, node_map, is_bypass, workflow_type)
+        # ⚠️ 순서: 지금 워크플로(app_settings)를 **먼저** 디스크에 쓰고 칸을 나중에 쓴다. 거꾸로면 그 사이에 끊겼을 때
+        #    칸(새 B)이 지금 것(옛 A)보다 새것이 되고, 켠 뒤 첫 전환이 A 를 칸에 넣어 B 를 지운다(Codex 재리뷰 #3).
+        _save_remote_ui_state(context)
         comfyui_workflow_slots.remember(context, file_name=file_name)
-        return _comfyui_workflow_changed_response(context)
+        return _comfyui_workflow_changed_response(context, saved=True)
 
 
 def _workflow_switch_lock(context: WebSessionContext):
@@ -256,12 +259,17 @@ def _set_active_workflow(
     context.remote_params["comfyui_workflow_locked_model_display"] = node_map.get("locked_model_display")
 
 
-def _comfyui_workflow_changed_response(context: WebSessionContext) -> dict[str, Any]:
+def _save_remote_ui_state(context: WebSessionContext) -> None:
     # 재시작 뒤에도 지금 모드가 남게 바로 저장한다(전엔 다음 이미지 저장 때까지 디스크에 없었다).
     try:
         context.save_remote_ui_state()
     except Exception as exc:  # noqa: BLE001 - 저장 실패가 전환을 되돌리면 안 된다
         print(f"[warn] remote ui state save failed after workflow switch: {exc}", flush=True)
+
+
+def _comfyui_workflow_changed_response(context: WebSessionContext, *, saved: bool = False) -> dict[str, Any]:
+    if not saved:
+        _save_remote_ui_state(context)
     context.publish("comfyui_workflow_changed", _comfyui_workflow_state_payload(context))
     return {
         "ok": True,

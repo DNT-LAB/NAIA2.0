@@ -22,6 +22,7 @@ import re
 import time
 from typing import Any, Optional
 
+from core.comfyui_workflow_slots import SlotSaveError
 from core.safe_json_file import read_json_safely, write_json_safely
 
 PROFILES_FILE_NAME = "comfyui_basic_profiles.json"
@@ -34,7 +35,7 @@ TURBO_MODEL_PREFIX = "anima-turbo"
 TURBO_DEFAULTS = {"steps": 8, "cfg_scale": 1.0, "sampler": "euler", "scheduler": "simple"}
 
 
-class ProfileSaveError(RuntimeError):
+class ProfileSaveError(SlotSaveError):
     """기억 파일을 못 썼다 - 값을 바꾸는 전환은 여기서 멈춰야 한다(나가는 값이 어디에도 안 남는다)."""
 
 
@@ -62,6 +63,19 @@ def _write(context: Any, data: dict[str, Any]) -> None:
 
 def active_profile(context: Any) -> str:
     return load(context)["active"]
+
+
+def leave_turbo(context: Any) -> bool:
+    """Turbo 였으면 Turbo 값을 Turbo 칸에 넣고 기본 값을 되살린다(기본으로 돌아간다). 한 일이 있으면 True.
+
+    Turbo 는 기본 워크플로의 얼굴이다. Custom · Bypass 로 가거나 프리셋이 값을 갈아 끼울 때 Turbo 로 남겨 두면,
+    그 뒤의 값(커스텀에서 고친 값 · 프리셋 값)이 다음 '기본' 전환 때 Turbo 칸에 들어가 Turbo 기억을 지운다(Codex 리뷰 #2 · #3).
+    ComfyUI 판이 아니면 하지 않는다 - 다른 모드 판에 ComfyUI 값을 쓰면 안 된다. 부르는 쪽이 pipeline_swap_lock 을 쥔다.
+    """
+    if str(context.get_api_mode() or "").upper() != "COMFYUI" or active_profile(context) == "basic":
+        return False
+    switch(context, "basic")
+    return True
 
 
 # 화면이 보여 주는 모델 · 샘플러 · 스케줄러는 `remote_params` 가 아니라 옵션 캐시의 고른 값이 이긴다

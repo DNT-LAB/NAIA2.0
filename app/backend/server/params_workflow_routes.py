@@ -227,6 +227,8 @@ def _apply_comfyui_workflow_metadata(
     with _workflow_switch_lock(context):
         # 덮어쓰기 전에 지금 것을 그 모드 칸에 - Custom 을 쓰다 Bypass 를 올려도 Custom 이 남는다.
         comfyui_workflow_slots.remember(context, strict=True)
+        # Turbo 인 채 Custom · Bypass 로 가면 그쪽 값이 다음 '기본' 때 Turbo 칸에 들어간다 - 먼저 기본으로(Codex 리뷰 #3).
+        comfyui_basic_profiles.leave_turbo(context)
         _set_active_workflow(context, workflow, manager.user_workflow_ui, node_map, is_bypass, workflow_type)
         # ⚠️ 순서: 지금 워크플로(app_settings)를 **먼저** 디스크에 쓰고 칸을 나중에 쓴다. 거꾸로면 그 사이에 끊겼을 때
         #    칸(새 B)이 지금 것(옛 A)보다 새것이 되고, 켠 뒤 첫 전환이 A 를 칸에 넣어 B 를 지운다(Codex 재리뷰 #3).
@@ -295,6 +297,7 @@ def _restore_comfyui_workflow(context: WebSessionContext, kind: str) -> dict[str
         if entry is None:
             raise LookupError(f"No remembered {kind} workflow")
         comfyui_workflow_slots.remember(context, strict=True)
+        comfyui_basic_profiles.leave_turbo(context)  # 업로드와 같다(Codex 리뷰 #3)
         comfyui_workflow_slots.apply_entry(context.remote_params, entry)
         return _comfyui_workflow_changed_response(context)
 
@@ -305,8 +308,7 @@ def _clear_comfyui_workflow(context: WebSessionContext) -> dict[str, Any]:
         comfyui_workflow_slots.remember(context, strict=True)
         # Turbo 였으면 Turbo 값을 칸에 넣고 Turbo 를 누르기 직전의 기본 값을 되살린다. ComfyUI 판일 때만 -
         # 다른 모드 판에 ComfyUI 모델 · 샘플러를 쓰면 안 된다.
-        if _is_comfyui_mode(context) and comfyui_basic_profiles.active_profile(context) != "basic":
-            comfyui_basic_profiles.switch(context, "basic")
+        comfyui_basic_profiles.leave_turbo(context)
         return _clear_active_workflow(context)
 
 

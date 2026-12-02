@@ -35,6 +35,10 @@ class ComfyUIService:
         self.client_id = str(uuid.uuid4())
         self.progress_callback: Optional[Callable] = None
         self.last_error_detail = ""
+        # 연결 하나를 계속 쓴다(keep-alive). 요청마다 requests.get 을 부르면 매번 새 HTTPS 연결을 맺어
+        # cloudflared 터널 너머에서 요청당 0.3~0.9초가 들었다 - 한 장에 요청이 6번이라 2~3초가 여기서 샜다(12-02 실측:
+        # 클릭→화면 3.8~4.1초 -> 1.2~1.4초). APIService 가 서버 URL 이 같으면 이 객체를 다시 쓰므로 연결도 이어진다.
+        self._http = requests.Session()
 
     POLL_INTERVAL_SECONDS = 0.5
 
@@ -45,7 +49,7 @@ class ComfyUIService:
     def test_connection(self) -> bool:
         """ComfyUI 서버 연결 테스트"""
         try:
-            response = requests.get(f"{self.server_url}/system_stats", timeout=5)
+            response = self._http.get(f"{self.server_url}/system_stats", timeout=5)
             if response.status_code == 200:
                 print("✅ ComfyUI 서버 연결 성공")
                 return True
@@ -67,7 +71,7 @@ class ComfyUIService:
                 payload["extra_data"] = {"extra_pnginfo": extra_pnginfo}
             
             headers = {'Content-Type': 'application/json'}
-            response = requests.post(
+            response = self._http.post(
                 f"{self.server_url}/prompt",
                 json=payload,
                 headers=headers,
@@ -117,7 +121,7 @@ class ComfyUIService:
                     print("❌ 워크플로우 완료 대기 시간 초과")
                     return "timeout"
                 try:
-                    response = requests.get(f"{self.server_url}/history/{prompt_id}", timeout=5)
+                    response = self._http.get(f"{self.server_url}/history/{prompt_id}", timeout=5)
 
                     if response.status_code == 200:
                         history = response.json()
@@ -183,7 +187,7 @@ class ComfyUIService:
         """GET /queue → (실행 중 prompt_id 집합, 대기 중 prompt_id 집합). 읽지 못하면 (None, None).
         항목 모양은 [number, prompt_id, prompt, extra_data, outputs_to_execute, ...] 다."""
         try:
-            response = requests.get(f"{self.server_url}/queue", timeout=5)
+            response = self._http.get(f"{self.server_url}/queue", timeout=5)
             if response.status_code != 200:
                 return None, None
             payload = response.json()
@@ -202,7 +206,7 @@ class ComfyUIService:
 
     def _post_json(self, path: str, payload: Dict[str, Any]) -> bool:
         try:
-            response = requests.post(f"{self.server_url}{path}", json=payload, timeout=5)
+            response = self._http.post(f"{self.server_url}{path}", json=payload, timeout=5)
             return response.status_code == 200
         except Exception as exc:
             print(f"[ComfyUI] POST {path} failed: {ascii(str(exc))}", flush=True)
@@ -286,7 +290,7 @@ class ComfyUIService:
         """
         image_results = []
         try:
-            response = requests.get(f"{self.server_url}/history/{prompt_id}", timeout=10)
+            response = self._http.get(f"{self.server_url}/history/{prompt_id}", timeout=10)
             
             if response.status_code != 200:
                 print(f"❌ 생성 결과 조회 실패: {response.status_code}")
@@ -366,7 +370,7 @@ class ComfyUIService:
             if subfolder:
                 params['subfolder'] = subfolder
             
-            response = requests.get(
+            response = self._http.get(
                 f"{self.server_url}/view",
                 params=params,
                 timeout=30
@@ -490,7 +494,7 @@ class ComfyUIService:
             모델 파일명 리스트 (중복 제거됨)
         """
         try:
-            response = requests.get(f"{self.server_url}/object_info", timeout=10)
+            response = self._http.get(f"{self.server_url}/object_info", timeout=10)
 
             if response.status_code == 200:
                 object_info = response.json()
@@ -534,7 +538,7 @@ class ComfyUIService:
     def get_system_stats(self) -> Optional[Dict[str, Any]]:
         """시스템 상태 조회"""
         try:
-            response = requests.get(f"{self.server_url}/system_stats", timeout=5)
+            response = self._http.get(f"{self.server_url}/system_stats", timeout=5)
             
             if response.status_code == 200:
                 return response.json()

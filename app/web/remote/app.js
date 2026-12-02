@@ -8219,7 +8219,8 @@ async function selectComfyUiWorkflowMode(kind) {
   }
 }
 
-// [Turbo] - 기본(내장 ANIMA) 워크플로 + 가장 높은 anima-turbo 모델 + Turbo 값(처음 8 step · CFG 1 · euler · simple).
+// [Turbo] - 기본(내장 ANIMA) 워크플로 + Turbo 값(처음 9 step · CFG 1 · euler · simple). 모델은 앱이 고르지 않는다 -
+// 어떤 Turbo 모델이 서버에 있는지 모른다(사용자 지시 12-02). Params 탭의 모델 목록을 펼쳐 사용자가 고르게 한다.
 // 누르기 직전의 기본 값은 서버가 따로 기억했다가 '기본 워크플로우 전환' 때 되살린다(core/comfyui_basic_profiles.py).
 async function switchComfyUiTurbo() {
   if ((currentMode || modeSelect.value) !== 'COMFYUI') {
@@ -8229,14 +8230,11 @@ async function switchComfyUiTurbo() {
   try {
     const response = await fetch('/api/comfyui/workflow/turbo', {method: 'POST'});
     const data = await readJsonResponse(response);
-    if (response.status === 404) {
-      showToast(data.error || 'anima-turbo 모델이 없습니다', 'error');
-      return;
-    }
     if (!response.ok || data.ok === false) throw new Error(data.error || 'Turbo switch failed');
     applyComfyUiWorkflowResponse(data);
     const p = data.params || {};
-    showToast(`Turbo: ${p.model || 'anima-turbo'} · ${p.steps} step · CFG ${p.cfg_scale}`, 'success');
+    showToast(`Turbo: ${p.steps} step · CFG ${p.cfg_scale} - 사용할 Turbo 모델을 고르세요`, 'success');
+    guideModelReselect();   // Params 탭을 열고 모델 목록을 펼친다
   } catch (error) {
     showToast(error?.message || 'Turbo switch failed', 'error');
   }
@@ -13477,7 +13475,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261202-turbo2')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261202-turbo5')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,

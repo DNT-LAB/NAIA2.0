@@ -506,7 +506,7 @@ export function createModuleLauncher({
     const state = typeof getComfyUiWorkflowState === 'function' ? getComfyUiWorkflowState() : null;
     const profiles = state?.basic_profiles || null;
     const basicText = profileText(profiles?.basic);
-    const turboText = profileText(profiles?.turbo) || '8 step · CFG 1';
+    const turboText = profileText(profiles?.turbo) || '9 step · CFG 1';
     const basicEl = row.querySelector('[data-workflow-basic-summary]');
     if (basicEl) {
       // 메뉴 폭(230px)에 [Turbo] 와 나란히 들어가게 값만 적는다 - '마지막:' 까지 붙이면 CFG 가 잘린다(라이브 실측).
@@ -529,8 +529,7 @@ export function createModuleLauncher({
     if (turboButton) {
       const mode = state?.workflow_mode || (state?.has_custom ? 'custom' : 'basic');
       turboButton.classList.toggle('module-workflow-active', mode === 'basic' && profiles?.active === 'turbo');
-      const model = profiles?.turbo?.model;
-      const tip = `Turbo - 기본 워크플로 + ${model || 'anima-turbo 모델'} · ${turboText}. 누르기 전 기본 값은 따로 기억합니다`;
+      const tip = `Turbo - 기본 워크플로 + ${turboText}. 누르면 Params 탭의 모델 목록이 열립니다 - Turbo 모델을 고르세요. 누르기 전 기본 값은 따로 기억합니다`;
       turboButton.setAttribute('data-module-tooltip', tip);
       turboButton.setAttribute('aria-label', tip);
     }
@@ -615,7 +614,7 @@ export function createModuleLauncher({
             <span class="module-workflow-slot-text"><span>${config.label}</span><small class="module-workflow-slot-name hidden" data-workflow-basic-summary></small></span>
           </button>
           <button type="button" class="module-workflow-new-file module-workflow-turbo" data-workflow-turbo data-module-tooltip="Turbo">
-            <span class="module-workflow-slot-text"><span>Turbo</span><small class="module-workflow-slot-name" data-workflow-turbo-summary>8 step · CFG 1</small></span>
+            <span class="module-workflow-slot-text"><span>Turbo</span><small class="module-workflow-slot-name" data-workflow-turbo-summary>9 step · CFG 1</small></span>
           </button>
         </div>
       `;

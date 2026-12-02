@@ -1,8 +1,10 @@
 """기본(내장) ComfyUI 워크플로의 두 얼굴 - **기본** 과 **Turbo** - 의 값을 따로 기억한다.
 
-사용자 요청(2026-12-02): 원격 ComfyUI 에 `anima-turbo-v1.2.safetensors` 를 깔았다. 메뉴 '기본 워크플로우
-전환' 줄 오른쪽의 [Turbo] 를 누르면 기본(내장 ANIMA) 워크플로로 가면서 Turbo 모델과 권장값(8 step · CFG 1 ·
-euler · simple)을 넣는다. Turbo 를 누르기 직전의 기본 값(모델 · 스텝 · CFG · 샘플러 · 스케줄러 · Rescale ·
+사용자 요청(2026-12-02): 메뉴 '기본 워크플로우 전환' 줄 오른쪽의 [Turbo] 를 누르면 기본(내장 ANIMA)
+워크플로로 가면서 Turbo 권장값(처음 9 step · CFG 1 · euler · simple)을 넣는다. **모델은 고르지 않는다** - 어떤 Turbo
+모델을 쓸지 · 서버에 있는지는 앱이 알 수 없다(사용자 지시 12-02: 처음엔 가장 높은 anima-turbo 를 골랐다가 되돌림).
+화면이 Params 탭의 모델 목록을 펼쳐 사용자가 고르게 한다. Turbo 에서 고른 모델은 다른 값과 같이 Turbo 칸에 남아
+다음 Turbo 때 다시 쓰인다. Turbo 를 누르기 직전의 기본 값(모델 · 스텝 · CFG · 샘플러 · 스케줄러 · Rescale ·
 샘플링 모드)은 따로 기억했다가 '기본 워크플로우 전환' 을 누르면 되살린다. Turbo 에서 고친 값도 Turbo 칸에
 남아 다음 Turbo 에 쓰인다. 둘 다 재시작 뒤에도 남는다.
 
@@ -18,9 +20,8 @@ euler · simple)을 넣는다. Turbo 를 누르기 직전의 기본 값(모델 �
 
 from __future__ import annotations
 
-import re
 import time
-from typing import Any, Optional
+from typing import Any
 
 from core.comfyui_workflow_slots import SlotSaveError
 from core.safe_json_file import read_json_safely, write_json_safely
@@ -29,10 +30,9 @@ PROFILES_FILE_NAME = "comfyui_basic_profiles.json"
 PROFILE_KINDS = ("basic", "turbo")
 # 두 얼굴이 따로 갖는 값(remote_params 키). 해상도 · 시드 · 프롬프트는 같이 쓴다.
 VALUE_KEYS = ("model", "steps", "cfg_scale", "sampler", "scheduler", "rescale_cfg", "sampling_mode")
-TURBO_MODEL_PREFIX = "anima-turbo"
-# 처음 Turbo 값 - Circlestone 모델 카드 "CFG 1 · 8~12 steps" · euler · ComfyUI 공식 Anima 템플릿 simple.
+# 처음 Turbo 값 - Circlestone 모델 카드 "CFG 1 · 8~12 steps" 중 9(사용자 지정 12-02) · euler · ComfyUI 공식 Anima 템플릿 simple.
 # rescale_cfg 는 넣지 않는다 - CFG 1 에서 RescaleCFG 는 값을 바꾸지 않는다(지금 값을 그대로 둔다).
-TURBO_DEFAULTS = {"steps": 8, "cfg_scale": 1.0, "sampler": "euler", "scheduler": "simple"}
+TURBO_DEFAULTS = {"steps": 9, "cfg_scale": 1.0, "sampler": "euler", "scheduler": "simple"}
 
 
 class ProfileSaveError(SlotSaveError):
@@ -108,36 +108,22 @@ def _apply(context: Any, values: dict[str, Any]) -> None:
             service.set_param(key, value, notify=False)
 
 
-def _version_key(name: str) -> tuple[tuple[int, ...], str]:
-    base = re.split(r"[\\/]", name)[-1]
-    return tuple(int(part) for part in re.findall(r"\d+", base[len(TURBO_MODEL_PREFIX):])), base.lower()
-
-
-def pick_turbo_model(options: Any) -> Optional[str]:
-    """`anima-turbo` 로 시작하는 모델 중 버전이 가장 높은 것(하위 폴더 이름은 보지 않는다). 없으면 None."""
-    found = [str(name) for name in (options or []) if isinstance(name, str)
-             and re.split(r"[\\/]", name)[-1].lower().startswith(TURBO_MODEL_PREFIX)]
-    return max(found, key=_version_key) if found else None
-
-
-def switch(context: Any, target: str, *, turbo_model: Optional[str] = None) -> dict[str, Any]:
+def switch(context: Any, target: str) -> dict[str, Any]:
     """기본 워크플로의 얼굴을 `target` 으로. 나가는 쪽 값을 칸에 넣고 들어오는 쪽 값을 `remote_params` 에 놓는다.
 
-    같은 쪽이면 지금 값을 그 칸에 새로 적기만 한다(Turbo 는 모델 · 샘플링 모드만 다시 맞춘다).
+    같은 쪽이면 지금 값을 그 칸에 새로 적기만 한다(Turbo 는 샘플링 모드만 다시 맞춘다).
+    Turbo 칸에 모델이 없으면(처음) 모델은 그대로 둔다 - 화면이 모델 목록을 펼쳐 사용자가 고른다.
     파일을 못 쓰면 `ProfileSaveError` - 그때는 `remote_params` 를 건드리지 않는다.
     돌려주는 것 = 놓은 값.
     """
     if target not in PROFILE_KINDS:
         raise ValueError(f"Unknown basic workflow profile: {target}")
-    if target == "turbo" and not turbo_model:
-        raise ValueError("Turbo needs a model")
     data = load(context)
     outgoing = data["active"]
     values = dict(data["values"])
     values[outgoing] = capture(context)
     if target == "turbo":
-        incoming = {**TURBO_DEFAULTS, **(values.get("turbo") or {})}
-        incoming.update(model=turbo_model, sampling_mode="anima")
+        incoming = {**TURBO_DEFAULTS, **(values.get("turbo") or {}), "sampling_mode": "anima"}
     else:
         incoming = dict(values.get("basic") or {}) if outgoing != "basic" else {}
     data = {"active": target, "values": values}

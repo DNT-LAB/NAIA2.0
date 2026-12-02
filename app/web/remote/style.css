@@ -28602,6 +28602,24 @@ body.interactive-mode .opt-toggle.is-disabled { opacity: 0.38; cursor: not-allow
   line-height: 1.4;
   opacity: 0.7;
 }
+/* ⚙ 팝업의 NAI 요청 옵션(2026-12-02) - 이름 왼쪽 · 고르는 단추 오른쪽 한 줄.
+   단추 모양은 Settings 의 .settings-seg 를 그대로 쓴다(새 모양을 만들지 않는다). */
+.inpaint-settings-sep {
+  height: 1px;
+  margin: 10px 0 8px;
+  background: var(--border-dim);
+}
+.inpaint-settings-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+.inpaint-settings-label { white-space: nowrap; }
+.inpaint-settings-field .settings-seg { flex: 0 0 auto; }
+.inpaint-settings-field .settings-seg button { padding: 4px 10px; white-space: nowrap; }
+.inpaint-settings-field + .inpaint-settings-row { margin-top: 9px; }
 
 /* 인페인트 세션이 메인 입력창을 가져갔음을 알린다(사용자 지정 2026-08-29).
    캐릭터 쪽은 이미 (가상) 머리말로 갈라져 있는데 메인만 표가 없었다. */

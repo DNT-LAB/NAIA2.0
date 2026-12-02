@@ -20,6 +20,7 @@ from PIL.PngImagePlugin import PngInfo
 from typing import Dict, Any, List, Optional
 from core.comfyui_service import ComfyUIService
 from core import local_generation_timeout
+from core import nai_inpaint_request_options
 from core.wildcard_processor import request_character_overrides
 from core.anima_engine.prompt_loras import split_lora_lines
 from core.ref_prompt_resolver import RefPromptError
@@ -740,11 +741,16 @@ class APIService:
             # 히스토리에서 다시 보낸 요청에는 그 그림의 레퍼런스 기록이 실려 온다 - 이번 장 것만 남게 비운다
             parameters.pop('_executed_reference_slots', None)
             parameters.pop('ref_prompt_picks', None)
+            # Inpaint 'NAIA 가 붙임' 표식은 **이 호출 안에서만** 산다 - 지난 호출이 남긴 것으로 붙이지 않는다.
+            parameters.pop(nai_inpaint_request_options.LOCAL_BLEND_MARK, None)
         try:
             return self._call_generation_api(parameters, progress_callback=progress_callback,
                                              preview_callback=preview_callback)
         finally:
             self._finish_ref_prompt(parameters)
+            if isinstance(parameters, dict):
+                # 실패해 목까지 못 간 호출의 표식(보낸 그림 base64)을 생성 정보에 남기지 않는다.
+                parameters.pop(nai_inpaint_request_options.LOCAL_BLEND_MARK, None)
 
     @staticmethod
     def _finish_ref_prompt(parameters: Dict[str, Any]) -> None:
@@ -1080,6 +1086,12 @@ class APIService:
                         if api_mode == "NAI" and all_attempts_transient:
                             failure['transient'] = True
                         return failure
+
+                # Inpaint 'add original image = 공홈': add_original_image 를 끄고 받은 그림을 보낸 원본 위에 붙인다.
+                # 자르기(인셋 · cropped) **앞** - 붙이는 것은 보낸 캔버스 전체에 대한 일이다.
+                if (result and result.get('status') == 'success'
+                        and parameters.get(nai_inpaint_request_options.LOCAL_BLEND_MARK)):
+                    result = self._blend_inpaint_result_over_original(result, parameters)
 
                 # 레퍼런스 인셋: 결과에서 인셋 칸을 잘라 내고 그린 부분만 남긴다(사용자 지정 2026-10-09).
                 if result and result.get('status') == 'success' and parameters.get('_reference_inset_crop_left'):
@@ -2138,9 +2150,20 @@ class APIService:
                 for _note in _adapt_cr_payload(api_parameters, model_spec, inpainting=(action_type == "infill")):
                     print(f"  - [CR] {_note}")
 
+            # Inpaint 창의 요청 옵션(⚙ - 원본 덮기 · 강도 100% 의 img2img · color_correct ·
+            # core/nai_inpaint_request_options.py). ⚠️ 자리가 계약이다: V4 블록이 add_original_image 를,
+            # Character Reference 미러가 img2img 를 **다시 쓰므로** 그 둘보다 뒤여야 옵션이 먹는다. 사용자
+            # Custom JSON 보다는 앞 - 직접 적은 JSON 이 끝까지 이긴다. 키가 없는 요청(기본 설정 · 다른
+            # infill 호출자)은 아무것도 바뀌지 않는다. '강도 100% 일 때 img2img 뺌' 만은 강도가 Custom JSON 으로
+            # 바뀔 수 있어 **최종 payload** 에서 정한다(아래 apply_img2img_at_full).
+            if action_type == "infill":
+                for _note in nai_inpaint_request_options.apply_to_api_parameters(api_parameters, params):
+                    print(f"  - [Inpaint] {_note}")
+
             # 🔥 개선된 커스텀 파라미터 처리 (NAI용)
+            _custom_nai_params = None
             if params.get('use_custom_api_params', False):
-                self._apply_custom_nai_params(
+                _custom_nai_params = self._apply_custom_nai_params(
                     api_parameters,
                     params,
                     model_name=model_name,
@@ -2183,6 +2206,22 @@ class APIService:
                     f"🧹 [NAI Model] {selected_model_spec.key}: "
                     f"{len(model_removals)} parameter removal(s)"
                 )
+
+            # Inpaint '강도 100% 일 때 img2img = 뺌' 은 **최종 강도**로 정한다 - Custom JSON 이 강도를 바꿨으면 그 값.
+            # 사용자 JSON · 모델 규칙이 img2img 를 직접 적었으면 건드리지 않는다.
+            if action_type == "infill":
+                _explicit_img2img = (
+                    (isinstance(_custom_nai_params, dict) and "img2img" in _custom_nai_params)
+                    or "img2img" in model_overrides
+                )
+                for _note in nai_inpaint_request_options.apply_img2img_at_full(
+                        api_parameters, params, explicit_img2img=_explicit_img2img):
+                    print(f"  - [Inpaint] {_note}")
+
+            # 'add original image = 공홈'(NAIA 가 붙임)은 **최종 payload** 를 보고 건다 - Custom JSON · 모델 규칙이
+            # add_original_image 를 다시 켰으면 서버가 덮으므로 NAIA 는 덮지 않는다. 표식은 결과를 받은
+            # 목(call_generation_api)이 한 번 쓰고 걷는다.
+            nai_inpaint_request_options.mark_local_blend(params, api_parameters, action_type)
 
             # 🎬 NAI 스트리밍 미리보기 사용 여부 결정
             # preview_callback이 있고 기본 txt2img(generate) 액션일 때만 스트리밍.
@@ -2648,10 +2687,11 @@ class APIService:
         model_name: str = "",
         action_type: str = "",
         uses_v4_payload: bool | None = None,
-    ) -> None:
+    ) -> "dict | None":
         """
         NovelAI API 전용 커스텀 파라미터를 처리하고 api_parameters에 적용합니다.
         NAI는 직접 parameters 객체를 수정하는 방식을 사용합니다.
+        적용한 사용자 JSON(dict)을 돌려준다 - 없거나 못 읽었으면 None(부르는 쪽이 '사용자가 직접 적은 키' 를 본다).
         """
         custom_params_text = params.get('custom_api_params', '').strip()
         if not custom_params_text:
@@ -2712,6 +2752,8 @@ class APIService:
             # 적용된 파라미터들을 로그에 출력 (디버깅용)
             for key, value in custom_params.items():
                 print(f"   - {key}: {value}")
+            return custom_params
+        return None
 
     def _stream_nai_request(self, payload: Dict[str, Any], headers: Dict[str, str], steps: int,
                             progress_callback=None, preview_callback=None,
@@ -3340,6 +3382,68 @@ class APIService:
         except Exception as exc:   # noqa: BLE001 - 업스케일 실패가 만든 그림을 버리게 하면 안 된다
             print(f"[inset] auto upscale failed: {ascii(exc)}", flush=True)
             return image
+
+    def _blend_inpaint_result_over_original(self, result: Dict[str, Any], parameters: Dict[str, Any]) -> Dict[str, Any]:
+        """Inpaint 'add original image = 공홈' - NAI 가 원본을 안 덮고 준 그림을 **보낸 원본 위에** 붙인다.
+
+        NAI 웹이 브라우저에서 하는 것과 같은 순서다(utils/inpaint_local_blend.py: 1/8 마스크 4칸 넓힘 -> 8배 ->
+        상자 블러 20 두 번 -> 알파). 마스크는 **보낸 것과 같은 칸**을 쓴다. NAI 메타데이터(tEXt · 알파의 스텔스
+        사본)는 받은 그림 것을 그대로 싣는다.
+
+        ⚠️ 붙이는 짝은 **표식에 든 것** = NAI 가 실제로 받은 그림 · 마스크다(최종 payload 에서 떠 둔다 - Custom JSON 이
+           둘을 바꿨어도 같은 짝). 표식은 쓰고 나면 걷고, 호출이 끝나면 call_generation_api 가 한 번 더 걷는다.
+        ⚠️ 텍스트 청크는 이름 그대로 **전부** 옮기고 dpi 도 싣는다 - 자르기용 목록은 ``Generation_time`` 을 빠뜨린다.
+        ⚠️ 붙이기가 실패하면 받은 그림(원본을 안 덮은 것)을 그대로 돌려주고 결과에 사유를 남긴다 - 만든 그림을
+           버리지 않는다.
+        """
+        mark = parameters.pop(nai_inpaint_request_options.LOCAL_BLEND_MARK, None)
+        try:
+            from utils.inpaint_local_blend import blend_over_original
+
+            generated = result.get('image')
+            if generated is None:
+                raise ValueError("the result has no image")
+            sent, mask = nai_inpaint_request_options.sent_pair(mark)
+            blended = blend_over_original(generated, sent, mask)
+            save_kwargs: Dict[str, Any] = {}
+            pnginfo = self._pnginfo_with_every_text_chunk(generated, parameters)
+            if pnginfo is not None:
+                save_kwargs['pnginfo'] = pnginfo
+            dpi = (getattr(generated, 'info', None) or {}).get('dpi')
+            if isinstance(dpi, (tuple, list)) and len(dpi) == 2:
+                save_kwargs['dpi'] = tuple(dpi)
+            buffer = io.BytesIO()
+            blended.save(buffer, format='PNG', **save_kwargs)
+            blended_bytes = buffer.getvalue()
+            final_image = Image.open(io.BytesIO(blended_bytes))
+            final_image.load()
+            result['image'] = final_image
+            result['image_bytes'] = blended_bytes
+            result['raw_bytes'] = blended_bytes
+            print(f"[inpaint] result blended over the original: {final_image.size[0]}x{final_image.size[1]}", flush=True)
+            return result
+        except Exception as exc:   # noqa: BLE001 - 붙이기 실패가 만든 그림을 버리게 하면 안 된다
+            reason = str(exc) or type(exc).__name__      # 글이 빈 예외(MemoryError 등)도 사유를 남긴다 - 러너가 이것으로 알린다
+            print(f"[inpaint] local blend failed - returning the image as NAI sent it: {reason}", flush=True)
+            result['naia_inpaint_blend_error'] = reason
+            return result
+
+    def _pnginfo_with_every_text_chunk(self, source_image: Image.Image, parameters: Dict[str, Any]) -> "PngInfo | None":
+        """받은 PNG 의 텍스트 청크를 **이름 그대로 전부** 옮긴다 - 같은 크기로 다시 저장할 때(인페인트 붙이기).
+
+        자르기용 ``_build_nai_pnginfo_for_cropped_image`` 는 정해 둔 이름만 옮겨 NAI 의 ``Generation_time`` 이 빠진다
+        (Codex 리뷰 2026-12-02). PNG 가 아니거나 NAI 청크가 없으면 그 함수로 떨어진다(생성 정보로 최소한을 만든다).
+        """
+        texts = getattr(source_image, 'text', None)
+        if not isinstance(texts, dict) or not (texts.get('Software') and texts.get('Comment')):
+            return self._build_nai_pnginfo_for_cropped_image(source_image, parameters)
+        pnginfo = PngInfo()
+        for key, value in texts.items():
+            if isinstance(value, bytes):
+                value = value.decode('utf-8', errors='ignore')
+            if isinstance(key, str) and isinstance(value, str):
+                pnginfo.add_text(key, value)
+        return pnginfo
 
     def _crop_reference_inset_result(self, result: Dict[str, Any], parameters: Dict[str, Any]) -> Dict[str, Any]:
         """레퍼런스 인셋으로 만든 결과에서 **인셋 칸(과 칸 테두리)을 잘라 내고** 그린 부분만 남긴다.

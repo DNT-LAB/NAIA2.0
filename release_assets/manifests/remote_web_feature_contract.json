@@ -1000,6 +1000,8 @@
         "core/result_image_payload_service.py",
         "core/generation_mode.py",
         "core/headless_img2img_service.py",
+        "core/nai_inpaint_request_options.py",
+        "utils/inpaint_local_blend.py",
         "app/backend/server/generation_commands.py",
         "app/backend/server/generation_runner.py",
         "app/web/remote/js/features/resultImageActions.mjs",

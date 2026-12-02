@@ -2083,6 +2083,11 @@ class HeadlessImg2ImgService:
             overrides["mask_bytes"] = state.get("mask_bytes")
             # Empty means zero session characters, never a fallback to the main module.
             overrides["_inpaint_session_characters"] = True
+            # ⚙ 요청 옵션(원본 덮기 · 강도 100% 의 img2img · color_correct). 값은 서버가 쥐므로 세션을 어느
+            # 길로 열었든 여기서 같은 값이 실린다. **기본값이면 아무 키도 안 싣는다** - 요청이 예전과 같다.
+            from core import nai_inpaint_request_options
+
+            overrides.update(nai_inpaint_request_options.request_overrides(self.context))
         # ⚠️ 예전에는 (prompt, uc) 튜플만 실어 **좌표가 통째로 버려졌다**
         #    (api_service: "Sketchbook은 위치 미지원 -> 기본값(0.5, 0.5)").
         #    dict 로 실으면 그쪽이 position 을 함께 읽는다. 좌표를 안 준 캐릭터가

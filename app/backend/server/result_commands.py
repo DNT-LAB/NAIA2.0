@@ -377,6 +377,12 @@ def _drop_reference_inset_flags(params: dict[str, Any]) -> None:
     # 남기면 캐릭터 없는 인페인트 결과의 Enhance 가 지금 켠 메인 캐릭터까지 막는다(Codex 리뷰 2026-11-05). 세션 캐릭터가
     # 있던 결과는 `sketchbook_character_prompts` 가 그대로 남아 예전과 같다.
     params.pop("_inpaint_session_characters", None)
+    # Inpaint 창의 요청 옵션(원본 덮기 등)도 같은 이유로 걷는다 - 인페인트 결과의 Outpaint 가 그 옵션을 이어받아
+    # add_original_image 를 끄면 안 된다. 옵션은 Inpaint 창의 생성에만 건다(core/nai_inpaint_request_options.py).
+    from core.nai_inpaint_request_options import DERIVED_REQUEST_DROP_KEYS
+
+    for key in DERIVED_REQUEST_DROP_KEYS:
+        params.pop(key, None)
 
 
 def _upscale_token(context: WebSessionContext) -> str:

@@ -60,6 +60,9 @@ class WebSessionContext:
     remote_options: dict[str, bool] = field(default_factory=lambda: dict(REMOTE_OPTION_DEFAULTS))
     # 로컬 생성(ComfyUI · WEBUI) 한 장을 기다리는 한도(초 · 0 = Off). Settings > 생성 · core/local_generation_timeout.py
     local_generation_timeout_seconds: int = LOCAL_GENERATION_TIMEOUT_DEFAULT
+    # Inpaint 창의 NAI 요청 옵션(⚙ - 원본 덮기 · 강도 100% 의 img2img · color_correct). 빈 dict = 전부 기본값 ·
+    # core/nai_inpaint_request_options.py
+    inpaint_request_options: dict[str, Any] = field(default_factory=dict)
     # 세션 옵션 - 프로그램이 도는 동안만 산다. 저장하지 않는다(headless_remote_state_service.SESSION_OPTION_DEFAULTS).
     session_options: dict[str, bool] = field(default_factory=lambda: dict(SESSION_OPTION_DEFAULTS))
     remote_params: dict[str, Any] = field(default_factory=dict)

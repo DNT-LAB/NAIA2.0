@@ -9274,6 +9274,67 @@ function setInpaintForce1mp(on) {
   if (virtualCharacterSession()) setModuleParam('img2img', 'resize_1mp', String(!!on));
 }
 
+// ── Inpaint 의 NAI 요청 옵션 (⚙ 팝업 · 사용자 지정 2026-12-02) ─────────────
+// add original image [공홈 | NAIA] · 강도 100% 일 때 img2img [보냄 | 뺌] · color_correct.
+// ⚠️ 값은 **서버가 쥔다**(core/nai_inpaint_request_options.py) - `options` 메시지로 받고 `set_option`
+//    으로 바꾼다. 브라우저에 저장하지 않는다: 세션을 어느 길로 열든 · 어느 기기에서 보든 같은 값이 나간다.
+//    (불린이 아닌 값이 있어 스위치 통로 `setOption` 을 안 쓰고 여기서 직접 보낸다.)
+var inpaintRequestOptions = {
+  inpaint_original_overlay: 'naia',
+  inpaint_img2img_at_full: 'send',
+  inpaint_color_correct: true,
+};
+var inpaintRequestServerOptions = Object.assign({}, inpaintRequestOptions);   // 서버가 마지막으로 알려 준 값
+var inpaintRequestSettleTimer = 0;
+function syncInpaintRequestOptions(m) {
+  let changed = false;
+  for (const key of Object.keys(inpaintRequestOptions)) {
+    if (!(m && key in m)) continue;
+    inpaintRequestServerOptions[key] = m[key];
+    // 방금 누른 것이 가는 중이면 화면은 누른 값 그대로 둔다 - 앞선 클릭의 늦은 답이 화면을 되돌리면, 다시 누른
+    // 같은 값이 '이미 그 값' 으로 버려진다(Codex 재리뷰 2026-12-02). 타이머가 서버 값으로 맞춘다.
+    if (inpaintRequestSettleTimer) continue;
+    if (inpaintRequestOptions[key] !== m[key]) {
+      inpaintRequestOptions[key] = m[key];
+      changed = true;
+    }
+  }
+  if (changed) paintInpaintRequestOptions();
+}
+// 누르면 화면부터 바꾸고 서버에 보낸다. 서버는 받아들이면 `options` 를 다시 뿌린다 - 거절하면(검색 전환 중)
+// 알림만 오므로, 잠시 뒤 **서버가 마지막으로 알려 준 값**으로 화면을 맞춘다(받아들였으면 같은 값이라 그대로다).
+// 못 보냈으면 바꾸지 않는다 - 안 먹은 설정이 골라진 채 남지 않게(Codex 리뷰 2026-12-02).
+function setInpaintRequestOption(key, value) {
+  if (!(key in inpaintRequestOptions) || inpaintRequestOptions[key] === value) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    paintInpaintRequestOptions();      // 체크박스는 브라우저가 이미 뒤집었다 - 되돌린다
+    showToast('서버에 연결되지 않아 옵션을 바꾸지 못했습니다', 'error');
+    return;
+  }
+  inpaintRequestOptions[key] = value;
+  paintInpaintRequestOptions();
+  ws.send(JSON.stringify({type: 'set_option', key, value}));
+  clearTimeout(inpaintRequestSettleTimer);
+  inpaintRequestSettleTimer = setTimeout(() => {
+    inpaintRequestSettleTimer = 0;
+    Object.assign(inpaintRequestOptions, inpaintRequestServerOptions);
+    paintInpaintRequestOptions();
+  }, 3000);
+}
+function paintInpaintRequestOptions() {
+  if (!inpaintSettingsPopup) return;
+  inpaintSettingsPopup.querySelectorAll('[data-inpaint-opt]').forEach(seg => {
+    const current = inpaintRequestOptions[seg.dataset.inpaintOpt];
+    seg.querySelectorAll('button').forEach(button => {
+      const on = button.dataset.value === current;
+      button.classList.toggle('is-on', on);
+      button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  });
+  const box = inpaintSettingsPopup.querySelector('#inpaintColorCorrectBox');
+  if (box) box.checked = inpaintRequestOptions.inpaint_color_correct !== false;
+}
+
 // ⚙ 배선. 늦게 들어오는 요소가 아니라 정적 마크업이라 여기서 바로 건다.
 document.getElementById('resultInpaintSettingsBtn')
   ?.addEventListener('click', () => toggleInpaintSettings());
@@ -9303,7 +9364,26 @@ function toggleInpaintSettings() {
     + `<input type="checkbox" id="inpaintForce1mpBox"${on ? ' checked' : ''}>`
     + '<span>강제 1MP 리사이징</span>'
     + '</label>'
-    + '<div class="inpaint-settings-note">끄면 원본 크기를 지킵니다. 1MP 를 넘으면 Anlas 가 나갑니다 (최대 1472×1472)</div>';
+    + '<div class="inpaint-settings-note">끄면 원본 크기를 지킵니다. 1MP 를 넘으면 Anlas 가 나갑니다 (최대 1472×1472)</div>'
+    // NAI 요청 옵션 - 설명은 툴팁에(사용자: "사람들은 글자를 읽기 싫어한다").
+    + '<div class="inpaint-settings-sep"></div>'
+    + '<div class="inpaint-settings-field">'
+    + '<span class="inpaint-settings-label">add original image</span>'
+    + '<div class="settings-seg" data-inpaint-opt="inpaint_original_overlay">'
+    + '<button type="button" data-value="web" title="add_original_image: false - 받은 그림을 NAIA 가 흐린 마스크로 원본 위에 붙입니다(공홈 방식). 마스크 둘레 약 70px 에는 다시 그린 그림이 섞입니다">공홈</button>'
+    + '<button type="button" data-value="naia" title="add_original_image: true - NAI 서버가 마스크 밖을 원본 그대로 되돌립니다(기본)">NAIA</button>'
+    + '</div></div>'
+    + '<div class="inpaint-settings-field">'
+    + '<span class="inpaint-settings-label">강도 100% 일 때 img2img</span>'
+    + '<div class="settings-seg" data-inpaint-opt="inpaint_img2img_at_full">'
+    + '<button type="button" data-value="send" title="img2img: {strength, color_correct} 를 늘 보냅니다(기본)">보냄</button>'
+    + '<button type="button" data-value="omit" title="강도 100% 면 img2img 를 뺍니다(공홈 방식). 같은 시드라도 그림이 달라집니다">뺌</button>'
+    + '</div></div>'
+    + '<label class="inpaint-settings-row" title="img2img.color_correct 값(기본 켜짐)">'
+    + '<input type="checkbox" id="inpaintColorCorrectBox">'
+    + '<span>color_correct</span>'
+    + '</label>';
+  paintInpaintRequestOptions();
   document.body.appendChild(inpaintSettingsPopup);
   // 버튼 **위쪽**에 띄운다(사용자 지정: 상단 미니 팝업). 화면 밖으로 나가면 안쪽으로 민다.
   const rect = anchor.getBoundingClientRect();
@@ -9314,6 +9394,14 @@ function toggleInpaintSettings() {
   inpaintSettingsPopup.style.top = Math.round(top) + 'px';
   inpaintSettingsPopup.querySelector('#inpaintForce1mpBox')?.addEventListener('change', event => {
     setInpaintForce1mp(!!event.target.checked);
+  });
+  inpaintSettingsPopup.querySelectorAll('[data-inpaint-opt] button').forEach(button => {
+    button.addEventListener('click', () => {
+      setInpaintRequestOption(button.parentElement.dataset.inpaintOpt, button.dataset.value);
+    });
+  });
+  inpaintSettingsPopup.querySelector('#inpaintColorCorrectBox')?.addEventListener('change', event => {
+    setInpaintRequestOption('inpaint_color_correct', !!event.target.checked);
   });
   document.addEventListener('pointerdown', onInpaintSettingsOutside, true);
 }
@@ -11340,6 +11428,8 @@ function syncOptions(m) {
     lastLocalTimeoutSeconds = m.local_generation_timeout_seconds;
     localTimeoutSetting?.sync(lastLocalTimeoutSeconds);
   }
+  // Inpaint 의 NAI 요청 옵션(⚙ 팝업) - 고르는 값이라 스위치 통로가 아니라 그 팝업이 그린다.
+  syncInpaintRequestOptions(m);
 }
 
 function syncRatingBarVisibility() {

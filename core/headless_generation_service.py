@@ -732,6 +732,8 @@ class HeadlessGenerationService:
         swap = api_result.get("naia_comfyui_mode_swap")
         if isinstance(swap, dict):
             stored.comfyui_mode_swap = swap
+        # Inpaint 'add original image = 공홈' 의 붙이기 실패 - 그림은 안 덮은 채로 남았다. 러너가 알린다.
+        stored.inpaint_blend_error = str(api_result.get("naia_inpaint_blend_error") or "")
         request.mark_completed()
         # ext_origin/ext_chain_depth: dispatched와 동일한 lineage를 결과 이벤트에도
         # 싣는다 — 확장이 자기 파생 요청의 "결과"를 구독해 재-enqueue하는 경로가

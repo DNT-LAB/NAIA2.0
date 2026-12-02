@@ -74,6 +74,9 @@ class HeadlessStoredResult:
     # {from, to, from_workflow_type, to_workflow_type}. The caller commits the swap
     # to the UI flags + remote_params and shows a yellow warning toast.
     comfyui_mode_swap: Optional[dict[str, Any]] = None
+    # Inpaint 'add original image = 공홈' 의 붙이기가 실패한 사유(api_service._blend_inpaint_result_over_original). 그림은 NAI 가
+    # 준 그대로(원본을 안 덮은 것) 남는다 - 러너가 경고 토스트로 알린다.
+    inpaint_blend_error: str = ""
     history_limit_stop_reason: str = ""
 
 

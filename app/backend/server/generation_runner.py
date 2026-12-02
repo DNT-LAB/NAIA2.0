@@ -703,6 +703,12 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
             # ComfyUI 자동 EPS↔ANIMA 스왑이 3회차에 성공했으면 모드를 확정한다 —
             # 프런트 UI 플래그 + 백엔드 remote_params(Auto Gen 연속 SSOT) 갱신 + 노란 경고.
             await _commit_comfyui_mode_swap(context, clients, getattr(stored, "comfyui_mode_swap", None))
+            # Inpaint 'add original image = 공홈' 의 붙이기가 실패했으면 조용히 넘기지 않는다 - 받은 그림은 마스크 밖도 NAI 가
+            # 다시 그린 것이라, 모르고 쓰면 원본이 바뀐 줄 모른다.
+            if getattr(stored, "inpaint_blend_error", ""):
+                await broadcast_json(clients, context._toast(
+                    "add original image(공홈) 붙이기에 실패해 NAI 가 준 그림을 그대로 뒀습니다 - 마스크 밖도 바뀌었을 수 있습니다",
+                    level="warning"))
             # NAI 생성은 Anlas를 소비한다 — 완료 직후 잔량을 재조회해 pill에 즉시 반영한다
             # (future01 패리티; 5분 폴링/재연결을 기다리지 않음). NAI 모드 한정 — 다른 백엔드는
             # Anlas와 무관해 불필요한 브로드캐스트만 낸다. build_anlas_payload가 NAI+토큰일 때만

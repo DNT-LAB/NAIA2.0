@@ -263,6 +263,7 @@ export function initDraftMode({
   let extraShown = null;   // 칸에 마지막으로 반영한 서버 Extra - 칸의 글이 이것과 다르면 아직 저장 못 한 사용자 글
   // 칸의 글이 어느 모드 몫인가(nai = NAI · other = WEBUI · ComfyUI - 사용자 지시 12-02). 모드가 바뀌면 서버가 다른 몫을 보낸다
   let extraBucket = null;
+  const extraPending = {};   // 몫 -> 모드를 바꿀 때 저장하려다 아직 저장 확인 못 한 글
   const extraLabel = board.querySelector('[data-dr-extra-label]');
   const sumEl = board.querySelector('[data-dr-sum]');
   // 자동완성 목록은 화면 위 고정(body)이다 - 판 안에 두면 판의 가로 넘침에 잘려 넓힐 수 없다(사용자 지시 11-11: 펼치기 모드).
@@ -726,12 +727,21 @@ export function initDraftMode({
     const bucket = snap?.state?.extra_bucket || 'nai';
     if (extraBucket !== null && bucket !== extraBucket) {
       // 모드가 바뀌었다 - 저장 못 한 글은 **원래 몫에** 저장하고(새 몫에 쓰지 않는다) 칸은 새 몫의 글로 바꾼다
+      // 저장이 실패해도(다른 창의 편집과 엇갈린 409 등) 글을 잃지 않게 몫별로 들고 있다가, 그 모드로 돌아오면 칸에
+      // 저장 못 한 글로 다시 보인다 - 그때 평소처럼 blur · 생성 전에 저장된다(Codex 리뷰 12-02)
       if (extraShown !== null && extraEl.value !== extraShown) {
         const text = extraEl.value, was = extraBucket;
+        extraPending[was] = text;
         edit('/draft/extra', { text, bucket: was })
-          .catch(error => showToast(error.message || 'Extra 를 저장하지 못했습니다', 'error'));
+          .then(() => { if (extraPending[was] === text) delete extraPending[was]; })
+          .catch(error => showToast(`${error.message || 'Extra 를 저장하지 못했습니다'} - ${was === 'nai' ? 'NAI' : 'WEBUI · ComfyUI'} 로 돌아가면 쓰던 Extra 가 다시 보입니다`, 'error'));
       }
-      extraEl.value = extraText;
+      if (typeof extraPending[bucket] === 'string') {
+        extraEl.value = extraPending[bucket];      // 저장 못 한 글 - 칸이 넘겨받는다(서버 글과 다르니 '저장 안 됨' 으로 남는다)
+        delete extraPending[bucket];
+      } else {
+        extraEl.value = extraText;
+      }
       extraShown = extraText;
     }
     extraBucket = bucket;

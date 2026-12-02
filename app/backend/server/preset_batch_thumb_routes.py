@@ -110,6 +110,29 @@ def register_preset_batch_thumb_routes(
         await broadcast_json(clients, {"type": "prompt_engineering_preset_thumbnail_updated", **saved})
         return saved
 
+    @app.post("/api/prompt-engineering/preset-batch-thumbs/remove")
+    async def api_batch_thumb_remove(payload: dict):
+        """카드 우클릭 [썸네일 제거](사용자 지시 2026-12-02) - 카드가 보여 주는 그림을 휴지통으로(core.remove_thumbnail)."""
+        from app.backend.server.result_display_routes import _move_to_trash
+
+        mode = str(payload.get("mode") or "NAI")
+        name = str(payload.get("name") or "")
+        target = str(payload.get("target") or "auto")
+        try:
+            removed, error = await guarded(batch.remove_thumbnail, session_context, mode, name, target, _move_to_trash)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        if error:
+            return error
+        mode_key = str(mode).strip().upper()
+        if removed == "batch":
+            await broadcast_json(clients, {"type": "prompt_engineering_preset_batch_thumb_updated", "ok": True,
+                                           "removed": True, "mode": mode_key, "name": name})
+        elif removed == "preset":
+            await broadcast_json(clients, {"type": "prompt_engineering_preset_thumbnail_updated", "ok": True,
+                                           "name": name, "mode": mode_key, "has_thumbnail": False, "thumbnail_url": ""})
+        return {"ok": True, "removed": removed, "name": name, "mode": mode_key}
+
     @app.post("/api/prompt-engineering/preset-batch-thumbs/report")
     async def api_batch_thumb_report(payload: dict):
         names = payload.get("names")

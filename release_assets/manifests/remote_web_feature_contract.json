@@ -318,6 +318,7 @@
         {"method": "GET", "path": "/api/prompt-engineering/preset-batch-thumbs/image", "smoke": "asset_runtime"},
         {"method": "POST", "path": "/api/prompt-engineering/preset-batch-thumbs/generate", "smoke": "external_live"},
         {"method": "POST", "path": "/api/prompt-engineering/preset-batch-thumbs/promote", "smoke": "asset_runtime"},
+        {"method": "POST", "path": "/api/prompt-engineering/preset-batch-thumbs/remove", "smoke": "state_mutation"},
         {"method": "POST", "path": "/api/prompt-engineering/preset-batch-thumbs/report", "smoke": "non_destructive"}
       ]
     },

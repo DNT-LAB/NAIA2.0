@@ -1,4 +1,4 @@
-import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm4';
+import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm5';
 
 export function createPromptEngineeringPopupRenderers({
   document,
@@ -25,6 +25,8 @@ export function createPromptEngineeringPopupRenderers({
   attachPromptHighlight = null,
   // Manage Preset 에 붙는 일괄 생성 창(12-02 사용자 지시) - app.js 와 같은 URL 의 draggablePanel.
   loadDraggablePanel = null,
+  // Manage Preset 카드 우클릭 [삭제](12-02 사용자 지시) - (name) => Promise<bool>(확인을 묻는다).
+  deletePreset = null,
 }) {
   const CATEGORY_EDITOR_INPUT_CLASS = 'mod-debug-cat-input';
   const CATEGORY_SEARCH_CLASS = 'mod-debug-cat-search';
@@ -46,7 +48,8 @@ export function createPromptEngineeringPopupRenderers({
   const presetGallery = createPresetManageGallery({
     document, window: globalThis.window, escHtml,
     applyPromptPreset: name => applyPromptPreset(name), showToast: (...args) => showToast(...args),
-    attachHighlight: attachPromptHighlight, loadDraggablePanel,
+    attachHighlight: attachPromptHighlight, loadDraggablePanel, deletePreset,
+    presetThumbnailAction: (...args) => presetThumbnailAction?.(...args),
   });
   // Manage Preset [썸네일 편집] 을 펼쳐 두었나(사용자 지시 2026-10-23 - 평소에는 접혀 있다). 서버 push 재렌더에도 유지.
   let thumbEditOpen = false;

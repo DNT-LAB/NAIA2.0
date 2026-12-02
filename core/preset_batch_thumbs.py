@@ -125,6 +125,41 @@ def image_path(context, mode: str, name: str) -> Path | None:
     return image if image.is_file() else None
 
 
+REMOVE_TARGETS = ("auto", "batch", "preset")
+
+
+def remove_thumbnail(context, mode: str, name: str, target: str = "auto", trash=None) -> str:
+    """카드 우클릭 [썸네일 제거](사용자 지시 2026-12-02) - **카드가 보여 주는 그림**을 휴지통으로 옮긴다.
+
+    target: auto = 일괄 결과가 있으면 그것(그러면 원래 프리셋 썸네일이 다시 보인다), 없으면 프리셋 썸네일 ·
+    batch = 일괄 결과만(프리셋 삭제 뒤 정리) · preset = 프리셋 썸네일만.
+    trash(path) -> bool = 휴지통으로 옮기기. 실패하면 지우지 않고 OSError - 영구 삭제는 하지 않는다.
+    반환: 지운 것('batch' · 'preset') 또는 ''(지울 그림이 없다).
+    """
+    from core.prompt_engineering_settings import preset_preview_file
+
+    mode = _read_mode(mode)
+    safe = _safe_name(name)
+    if target not in REMOVE_TARGETS:
+        raise ValueError("Invalid remove target")
+    if trash is None:
+        raise ValueError("trash function is required")
+    if target in ("auto", "batch") and mode == BATCH_MODE:
+        image, meta = _paths(context, mode, safe)
+        if image.is_file():
+            if not trash(image):
+                raise OSError("휴지통으로 옮기지 못했습니다")
+            meta.unlink(missing_ok=True)   # 보낸 글 기록 - 그림 없이는 쓸 데가 없다
+            return "batch"
+    if target in ("auto", "preset"):
+        preview = preset_preview_file(context, safe, mode)
+        if preview is not None and preview.is_file():
+            if not trash(preview):
+                raise OSError("휴지통으로 옮기지 못했습니다")
+            return "preset"
+    return ""
+
+
 def _clip(value: Any) -> str:
     return str(value or "").strip()[:MAX_TEXT]
 

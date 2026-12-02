@@ -12,6 +12,9 @@
  *   큐 패널에서 지운 장은 QUEUE_GONE_MS 뒤 '취소' 로 접고 넘어간다.
  * - 결과는 프리셋 썸네일과 따로 보관한다(사용자 결정) - 카드는 일괄 결과가 있으면 그것, 없으면 프리셋 썸네일. 둘 다 없을 때만
  *   '미생성'(필터 · [미생성만] 도 같은 잣대 - 12-02 사용자 지적). [이 결과를 프리셋 썸네일로] 를 눌렀을 때만 옮긴다.
+ * - 12-02 사용자 지시: 카드는 예전의 80%(폭 166px) · 카드 우클릭 = [즉시 적용] [썸네일 생성] [썸네일 제거] [삭제] ·
+ *   일괄 생성 중에는 그리드 위에 대기열 줄(진행 막대 · 순서 칩 · [중지]). [썸네일 생성] 은 NAI 면 그 프리셋 한 장을 일괄 방식으로
+ *   (도는 중이면 대기열 끝에 붙는다), 다른 모드면 예전 '임시 썸네일 생성'. [썸네일 제거] 는 카드가 보여 주는 그림을 휴지통으로.
  * - 진행 상태 · 일괄 창은 이 모듈(Manage 창 바깥)에 있다 - 창을 닫았다 열어도 이어서 보인다. 서버 push 재렌더는 카드 하나만 고친다.
  * - CSS 는 이 모듈이 싣는다(style.css 는 바이트로만 고치는 파일이라 건드리지 않는다). ⚠️ CSS 템플릿 안에 백틱 금지.
  */
@@ -34,7 +37,24 @@ const CSS = `
 .pm-filters { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
 .pm-filters .pm-grow { flex: 1 1 auto; }
 .pm-filters .is-on { border-color: var(--accent); color: var(--text-primary); background: rgba(88,76,170,0.35); }
-.pm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-content: start; }
+/* 카드 폭 = 예전(900 창의 2단 ≈ 207px)의 80%(12-02 사용자 지시). 창을 넓히면 줄이 늘어난다. */
+.pm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(0, 166px)); gap: 8px; align-content: start; }
+.pm-queue { border: 1px solid var(--border-dim); border-radius: 7px; padding: 7px 9px; display: flex; flex-direction: column; gap: 6px; background: #12111a; }
+/* ⚠️ [hidden] 은 display:flex 에 진다 - 짝 규칙(숨긴 대기열 줄이 빈 테두리로 남았다). */
+.pm-queue[hidden] { display: none; }
+.pm-queue-head { display: flex; align-items: center; gap: 8px; font-size: 11px; min-width: 0; }
+.pm-queue-head b { font-weight: 600; white-space: nowrap; }
+.pm-queue-head span { flex: 1 1 auto; min-width: 0; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-queue-bar { height: 4px; border-radius: 2px; background: #2c2a3a; overflow: hidden; }
+.pm-queue-bar > i { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
+.pm-queue-chips { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+.pm-chip { flex: none; font-size: 10px; padding: 1px 6px; border-radius: 4px; border: 1px solid #3a3750; color: #9a97ad;
+  background: transparent; cursor: pointer; white-space: nowrap; }
+.pm-chip.done { color: #9fe1cb; border-color: #0f6e56; }
+.pm-chip.running { color: #fac775; border-color: #854f0b; background: #412402; }
+.pm-chip.error { color: #f7c1c1; border-color: #a32d2d; }
+.pm-chip.cancelled { text-decoration: line-through; opacity: 0.6; }
+.pm-ctx.result-context-menu { z-index: 20000; min-width: 170px; }
 .pm-card { position: relative; border: 1px solid var(--border-dim); border-radius: 7px; overflow: hidden; background: #0f0e16;
   cursor: pointer; text-align: left; padding: 0; color: inherit; font: inherit; }
 .pm-card:hover { border-color: var(--text-dim); }
@@ -75,6 +95,10 @@ export function createPresetManageGallery({
   attachHighlight = null,
   // () => Promise<createDraggablePanel> - ⚠️ app.js 와 **같은 URL** 로 불러야 창 목록(REGISTRY)이 하나다.
   loadDraggablePanel = null,
+  // (name) => Promise<bool> - 확인을 묻고 그 프리셋을 지운다(app.js - preset_delete).
+  deletePreset = null,
+  // (kind, getBlob, {name, mode}) - 예전 '임시 썸네일 생성'(NAI 밖의 [썸네일 생성]).
+  presetThumbnailAction = null,
 } = {}) {
   const esc = escHtml || (value => String(value == null ? '' : value)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
@@ -220,6 +244,7 @@ export function createPresetManageGallery({
   function refreshLists() {
     if (mounted()) renderGrid();
     renderBatch();
+    renderQueue();
   }
 
   // ---------------------------------------------------------------- 왼쪽: 고른 프리셋
@@ -347,7 +372,6 @@ export function createPresetManageGallery({
       <div class="pm-batch-win" data-pm-batch>
         <div class="pm-target" data-pm-target></div>
         <div data-pm-batch-body>
-          <p class="pe-preset-hint" title="Prefix + 메인 + Postfix · 프리셋의 네거티브 · 모델 설정으로 한 장씩 차례로 그립니다. 스텝은 28 까지(무료 범위). 결과는 프리셋 썸네일과 따로 보관합니다.">한 장씩 차례로 그립니다 · 스텝 28 상한</p>
           <label class="mod-field"><span class="mod-field-label">메인 프롬프트</span>
             <textarea class="mod-textarea" rows="3" data-pm-main spellcheck="false" placeholder="1girl, solo, upper body, looking at viewer"></textarea></label>
           <label class="mod-field"><span class="mod-field-label">캐릭터 프롬프트 (NAI · 비우면 캐릭터 없이)</span>
@@ -500,16 +524,38 @@ export function createPresetManageGallery({
     progress.classList.toggle('is-err', Boolean(run && run.finished && run.order.some(name => run.status[name] === 'error')));
   }
 
-  async function startRun(kind) {
-    if (running() || !isNai() || !batchEl) return;
-    const list = shown().filter(canBatch);
+  /** 일괄 창의 칸 값 - 창을 아직 안 열었으면 이 모드의 저장된 값(우클릭 [썸네일 생성] 은 창 없이도 된다). */
+  function batchInputs() {
+    if (batchEl && batchInputsMode === st.mode) {
+      return {main: bq('[data-pm-main]').value, character: bq('[data-pm-char]').value, size: bq('[data-pm-size]').value};
+    }
+    const saved = readInputs();
+    return {main: saved.main || '', character: saved.character || '', size: SIZES.includes(saved.size) ? saved.size : SIZES[0]};
+  }
+  async function startRun(kind, names = null) {
+    if (running() || !isNai()) return;
+    const list = names || shown().filter(canBatch);
     const order = kind === 'missing' ? list.filter(name => !hasImage(name)) : list;
     if (!order.length) return;
     run = {mode: st.mode, order, status: {}, msg: {}, cur: '', reqId: '', queueId: '', goneAt: 0, stopping: false, finished: false, note: '',
-      main: bq('[data-pm-main]').value, character: bq('[data-pm-char]').value, size: bq('[data-pm-size]').value};
+      dismissed: false, ...batchInputs()};
     order.forEach(name => { run.status[name] = 'waiting'; });
     refreshLists();
     await sendNext();
+  }
+  /** 우클릭 [썸네일 생성](NAI) - 도는 중이면 대기열 끝에 붙이고, 아니면 이 한 장으로 새로 돈다. */
+  function queueOne(name) {
+    if (running() && run.mode === st.mode && !run.stopping) {
+      if (run.status[name] === 'waiting' || run.status[name] === 'running') return;
+      if (!run.order.includes(name)) run.order.push(name);
+      run.status[name] = 'waiting';
+      delete run.msg[name];
+      paint(name);
+      showToast(`'${name}' 을 대기열 끝에 넣었습니다`, 'success');
+      return;
+    }
+    if (running()) { showToast('다른 일괄 생성이 끝난 뒤에 다시 하세요', 'error'); return; }
+    void startRun('all', [name]);
   }
 
   async function sendNext() {
@@ -569,6 +615,7 @@ export function createPresetManageGallery({
     if (st.mode !== run?.mode) return;
     if (mounted()) renderCard(name);
     renderBatch();
+    renderQueue();
   }
   async function removeFromQueue(mine) {
     if (!mine.queueId) return;
@@ -587,6 +634,133 @@ export function createPresetManageGallery({
     refreshLists();
     if (mine.cur && mine.queueId) await removeFromQueue(mine);
     if (!mine.cur) finish();
+  }
+
+  // ---------------------------------------------------------------- 대기열 줄(그리드 위 - 12-02 사용자 지시)
+  function renderQueue() {
+    const box = q('[data-pm-queue]');
+    if (!box) return;
+    const show = Boolean(run && run.mode === st.mode && !run.dismissed);
+    box.hidden = !show;
+    if (!show) { box.innerHTML = ''; return; }
+    const total = run.order.length;
+    const count = s => run.order.filter(name => run.status[name] === s).length;
+    const settled = count('done') + count('error') + count('cancelled');
+    const failed = count('error');
+    const cancelled = count('cancelled');
+    const tail = `${failed ? ` · 실패 ${failed}` : ''}${cancelled ? ` · 취소 ${cancelled}` : ''}`;
+    let head;
+    let line;
+    if (run.finished) { head = `끝 · ${count('done')} / ${total}`; line = `${tail.replace(/^ · /, '')}${run.note ? ` · ${run.note}` : ''}`; }
+    else if (run.stopping) { head = `중지 중 · ${settled} / ${total}`; line = `${run.cur ? `${run.cur} 은 끝까지 갑니다` : ''}${tail}`; }
+    else {
+      const next = run.order.find(name => run.status[name] === 'waiting');
+      head = `일괄 생성 ${Math.min(total, settled + (run.cur ? 1 : 0))} / ${total}`;
+      line = `${run.cur ? `${run.cur} 생성 중` : ''}${next ? ` · 다음 ${next}` : ''}${tail}`;
+    }
+    const button = run.finished
+      ? '<button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-queue-close title="대기열 줄 닫기">×</button>'
+      : `<button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-queue-stop ${run.stopping ? 'disabled' : ''}>중지</button>`;
+    const chips = run.order.map(name => `<button type="button" class="pm-chip ${esc(run.status[name] || '')}" data-pm-chip="${esc(name)}" title="${esc(run.msg[name] || name)}">${run.status[name] === 'done' ? '✓ ' : ''}${esc(name)}</button>`).join('');
+    box.innerHTML = `<div class="pm-queue-head"><b>${esc(head)}</b><span>${esc(line)}</span>${button}</div>`
+      + `<div class="pm-queue-bar"><i style="width:${total ? Math.round(settled / total * 100) : 0}%"></i></div>`
+      + `<div class="pm-queue-chips">${chips}</div>`;
+    // 지금 그리는 칩이 보이게 - 줄 안에서만 민다(scrollIntoView 는 바깥 칸까지 굴린다).
+    const row = box.querySelector('.pm-queue-chips');
+    const current = run.cur ? [...row.children].find(el => el.dataset.pmChip === run.cur) : null;
+    if (current) row.scrollLeft = Math.max(0, current.offsetLeft - row.offsetLeft - row.clientWidth / 2 + current.offsetWidth / 2);
+  }
+  function onQueueClick(event) {
+    if (event.target.closest('[data-pm-queue-stop]')) { void stopRun(); return; }
+    if (event.target.closest('[data-pm-queue-close]')) { if (run) run.dismissed = true; renderQueue(); return; }
+    const chip = event.target.closest('[data-pm-chip]');
+    if (!chip) return;
+    const name = chip.dataset.pmChip;
+    select(name);
+    const card = st.root ? [...st.root.querySelectorAll('[data-pm-card]')].find(el => el.dataset.pmCard === name) : null;
+    card?.scrollIntoView({block: 'nearest'});
+  }
+
+  // ---------------------------------------------------------------- 카드 우클릭 메뉴(12-02 사용자 지시)
+  let menuEl = null;
+  function closeMenu() {
+    if (!menuEl) return;
+    menuEl.classList.remove('open');
+    menuEl.innerHTML = '';
+  }
+  function ensureMenu() {
+    if (menuEl && menuEl.isConnected) return menuEl;
+    menuEl = document.createElement('div');
+    menuEl.className = 'result-context-menu pm-ctx';
+    menuEl.setAttribute('role', 'menu');
+    document.body.appendChild(menuEl);
+    menuEl.addEventListener('click', event => {
+      const item = event.target.closest('[data-pm-act]');
+      if (!item || item.disabled) return;
+      const name = menuEl.dataset.name || '';
+      closeMenu();
+      void menuAction(item.dataset.pmAct, name);
+    });
+    // 바깥을 누르거나 Esc · 굴리기 · 창 크기 변경이면 닫는다.
+    document.addEventListener('pointerdown', event => { if (menuEl?.classList.contains('open') && !menuEl.contains(event.target)) closeMenu(); }, true);
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && menuEl?.classList.contains('open')) closeMenu(); }, true);
+    document.addEventListener('scroll', event => { if (!menuEl?.contains(event.target)) closeMenu(); }, true);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('blur', closeMenu);
+    return menuEl;
+  }
+  function openMenu(name, x, y) {
+    const menu = ensureMenu();
+    const fileBacked = canBatch(name) && name !== 'default';
+    const queued = run && run.mode === st.mode && ['waiting', 'running'].includes(run.status[name]);
+    const genTitle = isNai()
+      ? '이 프리셋 한 장을 일괄 생성 창의 메인 · 캐릭터 프롬프트 · 해상도로 그립니다(도는 중이면 대기열 끝에)'
+      : '임시 썸네일을 생성해 이 프리셋의 썸네일로 씁니다';
+    const item = (act, label, enabled, title = '', danger = false) =>
+      `<button type="button" class="result-context-item${danger ? ' danger' : ''}" role="menuitem" data-pm-act="${act}" ${enabled ? '' : 'disabled'} title="${esc(title)}"><span>${label}</span></button>`;
+    menu.dataset.name = name;
+    menu.innerHTML = [
+      item('apply', '즉시 적용', name !== st.current, name === st.current ? '지금 쓰는 프리셋입니다' : ''),
+      item('generate', '썸네일 생성', fileBacked && !queued, queued ? '이미 대기열에 있습니다' : genTitle),
+      item('remove', '썸네일 제거', hasImage(name) && name !== 'default',
+        st.results[name] ? '일괄 생성 결과를 휴지통으로 옮깁니다(원래 프리셋 썸네일이 다시 보입니다)' : '프리셋 썸네일을 휴지통으로 옮깁니다'),
+      '<div class="pm-sep"></div>',
+      item('delete', '삭제', fileBacked && !queued, name === 'default' ? '기본 프리셋은 지울 수 없습니다' : '프리셋을 지웁니다(확인을 묻습니다)', true),
+    ].join('');
+    menu.classList.add('open');
+    const rect = menu.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth;
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    menu.style.left = `${Math.max(4, Math.min(x, vw - rect.width - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(y, vh - rect.height - 4))}px`;
+  }
+  async function menuAction(act, name) {
+    if (!name) return;
+    if (act === 'apply') { if (name !== st.current) applyPromptPreset(name); return; }
+    if (act === 'generate') {
+      if (isNai()) { queueOne(name); return; }
+      if (typeof presetThumbnailAction === 'function') await presetThumbnailAction('generate', null, {name, mode: st.mode});
+      return;
+    }
+    if (act === 'remove') {
+      try {
+        const data = await postJson('/api/prompt-engineering/preset-batch-thumbs/remove', {mode: st.mode, name});
+        if (data.removed === 'batch') showToast(`'${name}' 일괄 생성 결과를 휴지통으로 옮겼습니다`, 'success');
+        else if (data.removed === 'preset') showToast(`'${name}' 프리셋 썸네일을 휴지통으로 옮겼습니다`, 'success');
+        else showToast('지울 썸네일이 없습니다', 'info');
+      } catch (error) {
+        showToast(`썸네일을 지우지 못했습니다: ${error.message}`, 'error');
+      }
+      return;
+    }
+    if (act === 'delete') {
+      if (typeof deletePreset !== 'function') return;
+      if (!await deletePreset(name)) return;
+      // 지운 프리셋의 일괄 결과도 치운다 - 같은 이름으로 새로 만들면 옛 그림이 되살아난다. 없으면 아무 일 없다.
+      if (st.mode === 'NAI') {
+        postJson('/api/prompt-engineering/preset-batch-thumbs/remove', {mode: st.mode, name, target: 'batch'}).catch(() => {});
+      }
+    }
   }
 
   // ---------------------------------------------------------------- 리포트 · 옮기기
@@ -651,6 +825,7 @@ export function createPresetManageGallery({
         <button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-filter="missing"></button>
         <span class="pm-grow"></span>
         <button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-batch-toggle aria-pressed="false"></button></div>
+      <div class="pm-queue" data-pm-queue hidden></div>
       <div class="pm-grid" data-pm-grid></div>`;
   }
 
@@ -688,6 +863,14 @@ export function createPresetManageGallery({
       const card = event.target.closest('[data-pm-card]');
       if (card) select(card.dataset.pmCard);
     });
+    q('[data-pm-grid]').addEventListener('contextmenu', event => {
+      const card = event.target.closest('[data-pm-card]');
+      if (!card) return;
+      event.preventDefault();
+      select(card.dataset.pmCard);
+      openMenu(card.dataset.pmCard, event.clientX, event.clientY);
+    });
+    q('[data-pm-queue]').addEventListener('click', onQueueClick);
     q('[data-pm-grid]').addEventListener('dblclick', event => {
       const card = event.target.closest('[data-pm-card]');
       if (card && st.detailReady && card.dataset.pmCard === st.selected && st.selected !== st.current) applyPromptPreset(st.selected);
@@ -700,6 +883,7 @@ export function createPresetManageGallery({
     if (batchWin && parentEl) { batchWin.setParentPanel({el: parentEl}); watchParent(parentEl); }
     renderGrid();
     renderBatch();
+    renderQueue();
     loadDetail();
     void loadResults();
     return st;
@@ -729,6 +913,17 @@ export function createPresetManageGallery({
     const mine = run && run.cur === name && message?.request_id && message.request_id === run.reqId;
     if (message?.ok === false) {
       if (mine) settle(name, 'error', String(message.error || '저장 실패'));
+      return;
+    }
+    if (message?.removed) {
+      // [썸네일 제거] 로 일괄 결과가 휴지통으로 갔다 - 카드는 원래 프리셋 썸네일(없으면 미생성)로.
+      if (name && message.mode === st.mode && st.results[name]) {
+        const next = {...st.results};
+        delete next[name];
+        st.results = next;
+      }
+      if (mounted()) { renderCard(name); renderCounts(); if (name === st.selected) renderDetailHead(); }
+      renderBatch();
       return;
     }
     if (name && message?.mode && message.mode === st.mode) {

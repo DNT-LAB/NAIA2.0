@@ -187,23 +187,32 @@ def rename_result(context, mode: str, old: str, new: str) -> bool:
         dst_image, dst_meta = _paths(context, BATCH_MODE, new)
     except ValueError:
         return False
-    if not src_image.is_file() or src_image == dst_image:
+    if str(src_image) == str(dst_image):   # 문자열로 - 윈도의 Path 비교는 대소문자를 가리지 않아 other -> Other 를 놓친다
         return False
-    if dst_image.exists() or dst_meta.exists():
+
+    def same_file(a: Path, b: Path) -> bool:
+        try:
+            return a.exists() and b.exists() and a.samefile(b)
+        except OSError:
+            return False
+
+    # 대소문자만 바꾼 이름(other -> Other) - 대소문자를 가리지 않는 볼륨에선 새 이름 자리가 **원본 그 파일**이다.
+    # 그것을 '남은 옛 결과' 로 보고 휴지통에 보내면 안 된다(Codex 재리뷰 12-02) - 그대로 이름만 바꾼다.
+    case_only = same_file(src_image, dst_image)
+    if not case_only and (dst_image.exists() or dst_meta.exists()):
+        # 새 이름 자리에 남은 옛 결과(지울 때 휴지통이 실패했던 것) - 원본이 없어도 치운다. 그러지 않으면 새 이름에 붙는다.
         trash = getattr(context, "preset_batch_thumb_trash", None)
         for stale in (dst_image, dst_meta):
             if stale.exists() and (trash is None or not trash(stale)):
-                return False        # 남의 자리를 영구 삭제하지 않는다 - 옮기지 않고 둔다
-    try:
+                return False        # 영구 삭제하지 않는다 - 옮기지 않고 둔다
+    try:   # 원본이 없으면 replace 가 FileNotFoundError(OSError) - 옮길 것이 없다
+        record = _read_meta(src_meta) if src_meta.is_file() else {}
         src_image.replace(dst_image)
         if src_meta.is_file():
-            record = _read_meta(src_meta)
+            src_meta.replace(dst_meta)      # 먼저 옮기고 그 자리에서 고쳐 쓴다(같은 파일일 때 unlink 가 새것을 지운다)
             if record:
                 record["name"] = Path(dst_image).stem
                 dst_meta.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
-                src_meta.unlink(missing_ok=True)
-            else:
-                src_meta.replace(dst_meta)
     except OSError:
         return False
     return True
@@ -297,8 +306,13 @@ def save_result(context, params: dict, image_bytes: bytes) -> dict | None:
         tmp_image.unlink(missing_ok=True)
         tmp_meta.unlink(missing_ok=True)
         raise
+    try:
+        tmp_image.replace(image)        # 그림이 먼저 - 화면이 읽는 중이라 잠기는 쪽이다. 실패하면 기록은 옛것 그대로 짝이 맞다.
+    except OSError:
+        tmp_image.unlink(missing_ok=True)
+        tmp_meta.unlink(missing_ok=True)
+        raise
     tmp_meta.replace(meta)
-    tmp_image.replace(image)
     version = int(image.stat().st_mtime)
     return {"name": name, "mode": mode, "url": image_url(mode, name, version), "meta": record,
             "request_id": record["request_id"]}

@@ -110,7 +110,11 @@ export function createPresetManageGallery({
   const st = {
     root: null, mode: '', names: [], current: '', thumbs: new Map(), hay: new Map(), results: dict(), resultsMode: '', batchable: null,
     selected: '', query: '', filter: 'all', detailSeq: 0, detailReady: false,
+    // 목록 GET 차례 · 그 GET 을 보낸 뒤 WS 로 바뀐 결과(이름 -> 항목 | null=지움) - 늦게 온 목록이 그것을 지우지 않게.
+    loadSeq: 0, touched: new Map(),
   };
+  // 마지막 큐 상태 - 생성 POST 응답이 오기 전에 큐에서 빠진 장을 응답 뒤에 다시 대조한다(Codex 재리뷰 12-02).
+  let lastQueueState = null;
   // 일괄 실행 - 창을 닫아도 남는다.
   let run = null;   // {mode, order:[name], status:{name: waiting|running|done|error|cancelled}, msg:{}, cur, reqId, queueId, goneAt, stopping}
   let goneTimer = 0;
@@ -165,11 +169,17 @@ export function createPresetManageGallery({
 
   async function loadResults() {
     const mode = st.mode;
+    const seq = ++st.loadSeq;
+    st.touched = new Map();
     try {
       const response = await window.fetch(`/api/prompt-engineering/preset-batch-thumbs?mode=${encodeURIComponent(mode)}`, {cache: 'no-store'});
       const data = await response.json();
-      if (st.mode !== mode) return;
-      st.results = dict(data && data.items && typeof data.items === 'object' ? data.items : null);
+      if (st.mode !== mode || seq !== st.loadSeq) return;
+      // 실패 응답은 '준비됨' 이 아니다 - 빈 목록으로 받으면 결과만 있는 프리셋을 미생성으로 다시 그린다.
+      if (!response.ok || !data || data.ok === false || typeof data.items !== 'object') return;
+      const merged = dict(data.items);
+      st.touched.forEach((entry, name) => { if (entry) merged[name] = entry; else delete merged[name]; });
+      st.results = merged;
       st.batchable = Array.isArray(data?.presets) ? new Set(data.presets.map(String)) : null;
       st.resultsMode = mode;
       if (mounted()) { renderGrid(); renderDetailHead(); }
@@ -485,7 +495,7 @@ export function createPresetManageGallery({
   async function toggleBatch() {
     if (batchOpen()) { closedWithParent = false; batchWin.close(); paintToggle(); return; }
     const panel = await ensureBatchWin();
-    if (!panel) return;
+    if (!panel || !mounted()) return;   // 만드는 사이 그리드를 떠났다(Randomized) - 고아 창을 열지 않는다
     // Manage 창이 떠 있는 창이 된 뒤에 처음 여는 경우 등 - 부모를 지금 창에 맞춘다.
     const parentEl = managerWindowEl();
     if (parentEl) panel.setParentPanel({el: parentEl});
@@ -547,6 +557,7 @@ export function createPresetManageGallery({
     allBtn.disabled = busy || otherBusy || !listReady() || !targets.length;
     bq('[data-pm-stop]').disabled = !running() || run.stopping;
     bq('[data-pm-report]').textContent = `HTML 리포트 내려받기 (${reportNames().length})`;
+    bq('[data-pm-report]').disabled = !listReady();
     const progress = bq('[data-pm-progress]');
     progress.textContent = otherBusy ? `${run.mode} 모드의 일괄 생성이 아직 도는 중입니다` : (run && run.mode === st.mode ? progressText() : '');
     progress.classList.toggle('is-err', Boolean(run && run.finished && run.order.some(name => run.status[name] === 'error')));
@@ -612,6 +623,7 @@ export function createPresetManageGallery({
       });
       if (!stillMine()) return;
       mine.queueId = String(data.queue_request_id || '');
+      if (lastQueueState) handleQueueState(lastQueueState);
       if (mine.stopping) await removeFromQueue(mine);
     } catch (error) {
       if (!stillMine()) return;
@@ -733,8 +745,9 @@ export function createPresetManageGallery({
       const item = event.target.closest('[data-pm-act]');
       if (!item || item.disabled) return;
       const name = menuEl.dataset.name || '';
+      const target = menuEl.dataset.target || '';
       closeMenu();
-      void menuAction(item.dataset.pmAct, name);
+      void menuAction(item.dataset.pmAct, name, target);
     });
     // 바깥을 누르거나 Esc · 굴리기 · 창 크기 변경이면 닫는다.
     document.addEventListener('pointerdown', event => { if (menuEl?.classList.contains('open') && !menuEl.contains(event.target)) closeMenu(); }, true);
@@ -754,6 +767,7 @@ export function createPresetManageGallery({
     const item = (act, label, enabled, title = '', danger = false) =>
       `<button type="button" class="result-context-item${danger ? ' danger' : ''}" role="menuitem" data-pm-act="${act}" ${enabled ? '' : 'disabled'} title="${esc(title)}"><span>${label}</span></button>`;
     menu.dataset.name = name;
+    menu.dataset.target = st.results[name] ? 'batch' : 'preset';
     menu.innerHTML = [
       item('apply', '즉시 적용', name !== st.current, name === st.current ? '지금 쓰는 프리셋입니다' : ''),
       item('generate', '썸네일 생성', fileBacked && !queued, queued ? '이미 대기열에 있습니다' : genTitle),
@@ -769,7 +783,7 @@ export function createPresetManageGallery({
     menu.style.left = `${Math.max(4, Math.min(x, vw - rect.width - 4))}px`;
     menu.style.top = `${Math.max(4, Math.min(y, vh - rect.height - 4))}px`;
   }
-  async function menuAction(act, name) {
+  async function menuAction(act, name, removeTarget = '') {
     if (!name) return;
     if (act === 'apply') { if (name !== st.current) applyPromptPreset(name); return; }
     if (act === 'generate') {
@@ -780,7 +794,7 @@ export function createPresetManageGallery({
     if (act === 'remove') {
       try {
         // 카드가 지금 보여 주는 쪽만 - 'auto' 로 보내면 다른 탭이 먼저 일괄 결과를 치운 뒤 원래 썸네일까지 지운다.
-        const target = st.results[name] ? 'batch' : 'preset';
+        const target = removeTarget || (st.results[name] ? 'batch' : 'preset');
         const data = await postJson('/api/prompt-engineering/preset-batch-thumbs/remove', {mode: st.mode, name, target});
         if (data.removed === 'batch') showToast(`'${name}' 일괄 생성 결과를 휴지통으로 옮겼습니다`, 'success');
         else if (data.removed === 'preset') showToast(`'${name}' 프리셋 썸네일을 휴지통으로 옮겼습니다`, 'success');
@@ -795,7 +809,7 @@ export function createPresetManageGallery({
       // 확인 창이 떠 있는 동안 모드가 바뀌면 다른 모드의 같은 이름을 지운다 - 서버는 그때의 모드로 지운다(Codex 리뷰 12-02).
       // 일괄 결과 정리는 서버가 삭제에 성공했을 때 같이 한다(headless_prompt_engineering_service preset_delete).
       const mode = st.mode;
-      await deletePreset(name, {isStale: () => st.mode !== mode});
+      await deletePreset(name, {mode, isStale: () => st.mode !== mode});
     }
   }
 
@@ -805,6 +819,7 @@ export function createPresetManageGallery({
     return matched().filter(hasImage);
   }
   async function downloadReport() {
+    if (!listReady()) return;
     const button = bq('[data-pm-report]');
     if (button) button.disabled = true;
     try {
@@ -830,7 +845,7 @@ export function createPresetManageGallery({
     } catch (error) {
       showToast(`리포트를 만들지 못했습니다: ${error.message || error}`, 'error');
     } finally {
-      if (button) button.disabled = false;
+      if (button) button.disabled = !listReady();
     }
   }
   async function promote() {
@@ -964,6 +979,7 @@ export function createPresetManageGallery({
         delete next[name];
         st.results = next;
       }
+      if (name && message.mode === st.mode) st.touched.set(name, null);
       if (st.filter === 'missing') { refreshLists(); if (name === st.selected) renderDetailHead(); return; }
       if (mounted()) { renderCard(name); renderCounts(); if (name === st.selected) renderDetailHead(); }
       renderBatch();
@@ -973,9 +989,12 @@ export function createPresetManageGallery({
       const next = dict(st.results);
       next[name] = {url: String(message.url || ''), meta: message.meta || {}};
       st.results = next;
+      st.touched.set(name, next[name]);
     }
     if (mine) settle(name, 'done');
     else if (mounted()) renderCard(name);
+    // 미생성 필터 - 그림이 생긴 카드는 빠져야 개수와 맞는다(지울 때와 같다).
+    if (st.filter === 'missing' && mounted()) renderGrid();
     renderBatch();
     if (mounted()) { renderCounts(); if (name === st.selected) renderDetailHead(); }
   }
@@ -986,6 +1005,7 @@ export function createPresetManageGallery({
   }
   // 큐 패널에서 지운 장 - 큐(대기 · 도는 장)에서 사라졌는데 결과 · 오류가 안 오면 QUEUE_GONE_MS 뒤 '취소' 로 접고 다음 장.
   function handleQueueState(m) {
+    lastQueueState = m;
     if (!run || !run.cur || !run.queueId) return;
     const live = new Set([...(Array.isArray(m?.items) ? m.items : []), ...(m?.active ? [m.active] : [])]
       .map(row => String(row?.generation_request_id || row?.id || '')).filter(Boolean));

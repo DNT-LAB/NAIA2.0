@@ -14245,7 +14245,7 @@ const boostV2PanelReady = import('./js/features/boostV2Panel.mjs?v=20261017-auxf
   .catch(error => {
     console.error('Failed to initialize Boost v2 panel module', error);
   });
-const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261202-pm7')
+const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261202-pm8')
   .then(({createPromptEngineeringPopupRenderers}) => {
     promptEngineeringPopupRenderers = createPromptEngineeringPopupRenderers({
       renderBoostV2: (host, m) => { if (boostV2Panel) boostV2Panel.render(host, m); },
@@ -14263,7 +14263,7 @@ const promptEngineeringPopupRenderersReady = import('./js/features/promptEnginee
       loadDraggablePanel: () => import('./js/features/draggablePanel.mjs?v=20260926-childalign')
         .then(module => module.createDraggablePanel),
       // 카드 우클릭 [삭제] - Delete Current 와 같은 서버 동작(preset_delete)을 이름으로. 되돌릴 수 없어 먼저 묻는다.
-      deletePreset: async (name, {isStale = null} = {}) => {
+      deletePreset: async (name, {mode = '', isStale = null} = {}) => {
         const target = String(name || '');
         if (!target || target === 'default' || target.startsWith('*')) return false;
         if (!await showConfirmDialog(`프리셋 "${target}" 을(를) 삭제할까요? 되돌릴 수 없습니다.`)) return false;
@@ -14272,6 +14272,8 @@ const promptEngineeringPopupRenderersReady = import('./js/features/promptEnginee
           showToast('모드가 바뀌어 삭제하지 않았습니다. 다시 고르세요.', 'error');
           return false;
         }
+        // 확인한 모드를 싣는다 - 이 화면이 모드 전환을 받기 전에 보내도 서버가 지금 모드와 대조해 거절한다.
+        if (mode) return setModuleParam('prompt_engineering', 'preset_delete_in_mode', JSON.stringify({name: target, mode})) !== false;
         return setModuleParam('prompt_engineering', 'preset_delete', target) !== false;
       },
       applyPromptPreset: onPromptPresetChange,

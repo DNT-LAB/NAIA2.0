@@ -611,9 +611,23 @@ class HeadlessPromptEngineeringService:
                     "negative_prompt": context.negative_prompt_text,
                 },
             ]
-        elif key == "preset_delete":
+        elif key in {"preset_delete", "preset_delete_in_mode"}:
             delete_mode = self._preset_mode()
-            ok, message = store.delete_preset(text_value or store.state()["current_preset"])
+            target = text_value or store.state()["current_preset"]
+            if key == "preset_delete_in_mode":
+                # Manage Preset 카드 [삭제] - 값 = {"name", "mode"}. 확인 창을 띄운 사이 다른 탭이 모드를 바꿨으면
+                # 지금 모드의 같은 이름이 지워진다 - 확인한 모드와 다르면 거절한다(Codex 재리뷰 12-02).
+                try:
+                    payload = json.loads(text_value or "{}")
+                except Exception:
+                    payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
+                if str(payload.get("mode") or "") != delete_mode:
+                    return [context._toast("모드가 바뀌어 프리셋을 지우지 않았습니다. 다시 고르세요.", level="error"),
+                            self.state()]
+                target = str(payload.get("name") or "")   # 빈 이름은 delete_preset 이 거절한다(현재 프리셋으로 번지지 않는다)
+            ok, message = store.delete_preset(target)
             if not ok:
                 return context._toast(message, level="error")
             # 지운 프리셋의 Manage Preset 일괄 결과도 휴지통으로 - 같은 이름으로 새로 만들면 옛 그림이 되살아난다.

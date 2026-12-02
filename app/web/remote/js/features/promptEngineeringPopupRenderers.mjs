@@ -1,4 +1,4 @@
-import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm3';
+import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm4';
 
 export function createPromptEngineeringPopupRenderers({
   document,
@@ -21,6 +21,10 @@ export function createPromptEngineeringPopupRenderers({
   panels,
   renderBoostV2 = null,
   showToast = () => {},
+  // Manage Preset 의 Prefix · Postfix 색칠(12-02 사용자 지시) - PE 창과 같은 하이라이터.
+  attachPromptHighlight = null,
+  // Manage Preset 에 붙는 일괄 생성 창(12-02 사용자 지시) - app.js 와 같은 URL 의 draggablePanel.
+  loadDraggablePanel = null,
 }) {
   const CATEGORY_EDITOR_INPUT_CLASS = 'mod-debug-cat-input';
   const CATEGORY_SEARCH_CLASS = 'mod-debug-cat-search';
@@ -42,6 +46,7 @@ export function createPromptEngineeringPopupRenderers({
   const presetGallery = createPresetManageGallery({
     document, window: globalThis.window, escHtml,
     applyPromptPreset: name => applyPromptPreset(name), showToast: (...args) => showToast(...args),
+    attachHighlight: attachPromptHighlight, loadDraggablePanel,
   });
   // Manage Preset [썸네일 편집] 을 펼쳐 두었나(사용자 지시 2026-10-23 - 평소에는 접혀 있다). 서버 push 재렌더에도 유지.
   let thumbEditOpen = false;
@@ -422,6 +427,7 @@ export function createPromptEngineeringPopupRenderers({
       presetDetailRequest += 1;
       presetBrowser = null;
       body.classList.remove('pm-split');
+      presetGallery.closeBatch();
       renderRandomizedManage(body, m);
       return;
     }

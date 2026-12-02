@@ -14178,7 +14178,7 @@ const boostV2PanelReady = import('./js/features/boostV2Panel.mjs?v=20261017-auxf
   .catch(error => {
     console.error('Failed to initialize Boost v2 panel module', error);
   });
-const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261202-pm3')
+const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261202-pm4')
   .then(({createPromptEngineeringPopupRenderers}) => {
     promptEngineeringPopupRenderers = createPromptEngineeringPopupRenderers({
       renderBoostV2: (host, m) => { if (boostV2Panel) boostV2Panel.render(host, m); },
@@ -14191,6 +14191,10 @@ const promptEngineeringPopupRenderersReady = import('./js/features/promptEnginee
       presetThumbnailAction,
       presetThumbnailTarget,
       showToast,
+      // Manage Preset 의 Prefix · Postfix 색칠 · 붙는 일괄 생성 창(사용자 지시 2026-12-02).
+      attachPromptHighlight: (textarea, overlay) => attachPromptHighlight(textarea, overlay, {palette: 'pe'}),
+      loadDraggablePanel: () => import('./js/features/draggablePanel.mjs?v=20260926-childalign')
+        .then(module => module.createDraggablePanel),
       applyPromptPreset: onPromptPresetChange,
       addRandomizedPreset: addRandomizedPromptPreset,
       removeRandomizedPreset: removeRandomizedPromptPreset,

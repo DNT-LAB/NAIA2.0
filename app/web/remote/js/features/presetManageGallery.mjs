@@ -1,13 +1,18 @@
 /* Manage Preset 2단 - 오른쪽 썸네일 그리드 + 왼쪽 선택 프리셋 내용 · 썸네일 일괄 생성 · HTML 리포트(사용자 지시 2026-12-01).
  *
  * - 옛 '저장된 프롬프트 미리보기'(검색 칸 + 목록 상자)를 오른쪽 2단 썸네일 그리드로 옮겼다. 카드를 누르면 왼쪽에 그 프리셋의
- *   저장된 글(Prefix · Postfix · Main · Negative · Auto-Hide)과 복사 단추, [선택 프리셋 적용].
- * - 일괄 생성(NAI 전용 - 사용자 결정): 메인 프롬프트 + 캐릭터 프롬프트로 프리셋마다 한 장. [미생성만] / [전체] 는 **그리드가
- *   지금 보여 주는 프리셋**(검색 · 필터)에 건다. 한 장씩 차례로 보낸다 - 결과(…_batch_thumb_updated)나 오류
- *   (preset_bench_generation_error)를 받으면 다음 장. 큐 패널에서 지운 장은 QUEUE_GONE_MS 뒤 '취소' 로 접고 넘어간다.
+ *   저장된 글(Prefix · Postfix · Main · Negative · Auto-Hide)과 복사 단추, [선택 프리셋 적용]. Prefix · Postfix 는 PE 창과
+ *   같은 하이라이터로 칠한다(12-02 사용자 지시).
+ * - 검색(12-02 사용자 지시) = 이름 · Prefix · Postfix 본문. 쉼표로 나눈 낱말이 **모두** 들어 있어야 걸린다(Quick Preset 과 같은
+ *   규칙). [전체 N] [미생성 M] 은 검색에 걸린 것만 센다 - 일괄 생성 · 리포트도 같은 묶음에 건다.
+ * - 일괄 생성(NAI 전용 - 사용자 결정)은 **Manage Preset 창에 붙은 작은 창**(12-02 사용자 지시 - 왼쪽 칸에 있으니 너무 불편)에 있다.
+ *   그리드 위 [일괄 생성] 이 연다. draggablePanel 의 자식 창이라 부모를 끌면 따라오고 📌 로 떼어 낼 수 있다.
+ *   메인 프롬프트 + 캐릭터 프롬프트로 프리셋마다 한 장. [미생성만] / [전체] 는 **그리드가 지금 보여 주는 프리셋**(검색 · 필터)에
+ *   건다. 한 장씩 차례로 보낸다 - 결과(…_batch_thumb_updated)나 오류(preset_bench_generation_error)를 받으면 다음 장.
+ *   큐 패널에서 지운 장은 QUEUE_GONE_MS 뒤 '취소' 로 접고 넘어간다.
  * - 결과는 프리셋 썸네일과 따로 보관한다(사용자 결정) - 카드는 일괄 결과가 있으면 그것, 없으면 프리셋 썸네일. 둘 다 없을 때만
  *   '미생성'(필터 · [미생성만] 도 같은 잣대 - 12-02 사용자 지적). [이 결과를 프리셋 썸네일로] 를 눌렀을 때만 옮긴다.
- * - 진행 상태는 이 모듈(창 바깥)에 있다 - 창을 닫았다 열어도 이어서 보인다. 서버 push 재렌더는 카드 하나만 고친다.
+ * - 진행 상태 · 일괄 창은 이 모듈(Manage 창 바깥)에 있다 - 창을 닫았다 열어도 이어서 보인다. 서버 push 재렌더는 카드 하나만 고친다.
  * - CSS 는 이 모듈이 싣는다(style.css 는 바이트로만 고치는 파일이라 건드리지 않는다). ⚠️ CSS 템플릿 안에 백틱 금지.
  */
 
@@ -26,7 +31,8 @@ const CSS = `
 .pm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .pm-head > .mod-section-label { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-src { font-size: 11px; color: var(--text-dim); }
-.pm-filters { display: flex; gap: 5px; flex-wrap: wrap; }
+.pm-filters { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.pm-filters .pm-grow { flex: 1 1 auto; }
 .pm-filters .is-on { border-color: var(--accent); color: var(--text-primary); background: rgba(88,76,170,0.35); }
 .pm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-content: start; }
 .pm-card { position: relative; border: 1px solid var(--border-dim); border-radius: 7px; overflow: hidden; background: #0f0e16;
@@ -43,8 +49,11 @@ const CSS = `
 .pm-badge.err { background: #791f1f; color: #f7c1c1; }
 .pm-badge.miss { background: transparent; border: 1px solid #3a3750; color: #9a97ad; }
 .pm-empty { color: var(--text-dim); padding: 18px 4px; text-align: center; font-size: 12px; }
-.pm-batch textarea { width: 100%; resize: vertical; min-height: 46px; }
-.pm-batch .mod-inline-row { flex-wrap: wrap; }
+.pm-left .pe-hl-box > .pe-textarea[readonly] { border-style: solid; }
+.pm-batch-win { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+.pm-batch-win textarea { width: 100%; resize: vertical; min-height: 46px; }
+.pm-batch-win .mod-inline-row { flex-wrap: wrap; }
+.pm-target { font-size: 11px; color: var(--text-muted); line-height: 1.5; word-break: break-all; }
 .pm-progress { font-size: 11px; color: var(--text-muted); min-height: 15px; }
 .pm-progress.is-err { color: #f0997b; }
 `;
@@ -53,6 +62,8 @@ const QUEUE_GONE_MS = 8000;
 const SIZES = ['960 x 1088', '1024 x 1024', '896 x 1152', '832 x 1216', '768 x 1344', '1088 x 960', '1152 x 896', '1216 x 832'];
 const INPUT_KEY = 'naia.presetManage.batch.v1';
 const FIELD_LABELS = {prefix: 'Prefix', postfix: 'Postfix', main: 'Main', negative: 'Negative', auto_hide: 'Auto-Hide'};
+// 색을 칠하는 칸 - PE 창과 같다(Main · Negative · Auto-Hide 는 맨 글자).
+const HIGHLIGHT_FIELDS = new Set(['prefix', 'postfix']);
 
 export function createPresetManageGallery({
   document = globalThis.document,
@@ -60,16 +71,29 @@ export function createPresetManageGallery({
   escHtml,
   applyPromptPreset = () => {},
   showToast = () => {},
+  // (textarea, overlay) => Promise<손잡이|null> - 메인 프롬프트 · PE 창과 **같은** 하이라이터(app.js attachPromptHighlight).
+  attachHighlight = null,
+  // () => Promise<createDraggablePanel> - ⚠️ app.js 와 **같은 URL** 로 불러야 창 목록(REGISTRY)이 하나다.
+  loadDraggablePanel = null,
 } = {}) {
   const esc = escHtml || (value => String(value == null ? '' : value)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
   const st = {
-    root: null, mode: '', names: [], current: '', thumbs: new Map(), results: {}, resultsMode: '', batchable: null,
+    root: null, mode: '', names: [], current: '', thumbs: new Map(), hay: new Map(), results: {}, resultsMode: '', batchable: null,
     selected: '', query: '', filter: 'all', detailSeq: 0, detailReady: false,
   };
   // 일괄 실행 - 창을 닫아도 남는다.
   let run = null;   // {mode, order:[name], status:{name: waiting|running|done|error|cancelled}, msg:{}, cur, reqId, queueId, goneAt, stopping}
   let goneTimer = 0;
+  // 일괄 창(Manage 창에 붙은 자식 창). 한 번 만들면 계속 쓴다.
+  let batchWin = null;
+  let batchWinPromise = null;
+  let batchEl = null;
+  let batchInputsMode = '';
+  let parentObserver = null;
+  let observedParent = null;
+  let closedWithParent = false;
+  let highlightHandles = [];
 
   function ensureStyle() {
     if (document.getElementById(STYLE_ID)) return;
@@ -81,6 +105,7 @@ export function createPresetManageGallery({
   const isNai = () => st.mode === 'NAI';
   const mounted = () => Boolean(st.root && st.root.isConnected);
   const q = sel => st.root?.querySelector(sel);
+  const bq = sel => batchEl?.querySelector(sel) || null;
 
   function readInputs() {
     try {
@@ -117,7 +142,8 @@ export function createPresetManageGallery({
       st.results = data && data.items && typeof data.items === 'object' ? data.items : {};
       st.batchable = Array.isArray(data?.presets) ? new Set(data.presets.map(String)) : null;
       st.resultsMode = mode;
-      if (mounted()) { renderGrid(); renderDetailHead(); renderBatch(); }
+      if (mounted()) { renderGrid(); renderDetailHead(); }
+      renderBatch();
     } catch (_) { /* 결과 목록을 못 받아도 프리셋 썸네일로 그린다 */ }
   }
 
@@ -126,10 +152,20 @@ export function createPresetManageGallery({
   const canBatch = name => !st.batchable || st.batchable.has(name);
   // 그림이 있으면 '생성됨' - 일괄 결과든 원래 프리셋 썸네일이든(사용자 지적 12-02: 썸네일 있는 프리셋이 미생성으로 떴다).
   const hasImage = name => Boolean(st.results[name] || st.thumbs.get(name));
+  const isMissing = name => !hasImage(name) && canBatch(name);
+  const terms = () => st.query.split(',').map(t => t.trim().toLocaleLowerCase()).filter(Boolean);
+  /** 검색에 걸린 프리셋(필터 전) - [전체 N] 의 N 이고 [미생성 M] 의 모수다. */
+  function matched() {
+    const words = terms();
+    if (!words.length) return st.names.slice();
+    return st.names.filter(name => {
+      const hay = st.hay.get(name) ?? name.toLocaleLowerCase();
+      return words.every(word => hay.includes(word));
+    });
+  }
   function shown() {
-    const needle = st.query.toLocaleLowerCase();
-    return st.names.filter(name => (!needle || name.toLocaleLowerCase().includes(needle))
-      && (st.filter !== 'missing' || (!hasImage(name) && canBatch(name))));
+    const list = matched();
+    return st.filter === 'missing' ? list.filter(isMissing) : list;
   }
   function cardStatus(name) {
     if (run && run.mode === st.mode && run.status[name]) return run.status[name];
@@ -143,29 +179,34 @@ export function createPresetManageGallery({
     if (status === 'running') pic = '<div class="pm-th pm-none">생성 중…</div>';
     else if (result) pic = `<img class="pm-th" src="${esc(result.url)}" alt="" loading="lazy">`;
     else if (thumb) pic = `<img class="pm-th" src="${esc(thumb)}" alt="" loading="lazy">`;
-    else pic = '<div class="pm-th pm-none">미생성</div>';
+    else pic = '<div class="pm-th pm-none">그림 없음</div>';
     const badges = [];
     if (name === st.current) badges.push('<span class="pm-badge cur">현재</span>');
     if (status === 'running') badges.push('<span class="pm-badge run">생성 중</span>');
     else if (status === 'waiting') badges.push('<span class="pm-badge">대기</span>');
     else if (status === 'error') badges.push(`<span class="pm-badge err" title="${esc(run?.msg?.[name] || '')}">실패</span>`);
     else if (status === 'cancelled') badges.push('<span class="pm-badge">취소</span>');
-    else if (isNai() && !hasImage(name) && canBatch(name)) badges.push('<span class="pm-badge miss">미생성</span>');
+    else if (isNai() && isMissing(name)) badges.push('<span class="pm-badge miss">미생성</span>');
     return `<button type="button" class="pm-card${name === st.selected ? ' is-sel' : ''}" data-pm-card="${esc(name)}" title="${esc(name)}">${pic}<div class="pm-name"><span>${esc(name)}</span>${badges.join('')}</div></button>`;
+  }
+  /** [전체 N] [미생성 M] - 검색에 걸린 것만 센다(12-02 사용자 지시). 카드를 다시 그리지 않는다. */
+  function renderCounts(base = matched()) {
+    const allBtn = q('[data-pm-filter="all"]');
+    const missBtn = q('[data-pm-filter="missing"]');
+    if (allBtn) { allBtn.textContent = `전체 ${base.length}`; allBtn.classList.toggle('is-on', st.filter === 'all'); }
+    if (missBtn) {
+      missBtn.textContent = `미생성 ${base.filter(isMissing).length}`;
+      missBtn.classList.toggle('is-on', st.filter === 'missing');
+      missBtn.hidden = !isNai();
+    }
+    paintToggle();
   }
   function renderGrid() {
     const grid = q('[data-pm-grid]');
     if (!grid) return;
-    const list = shown();
-    const missing = st.names.filter(name => !hasImage(name) && canBatch(name)).length;
-    const allBtn = q('[data-pm-filter="all"]');
-    const missBtn = q('[data-pm-filter="missing"]');
-    if (allBtn) { allBtn.textContent = `전체 ${st.names.length}`; allBtn.classList.toggle('is-on', st.filter === 'all'); }
-    if (missBtn) {
-      missBtn.textContent = `미생성 ${missing}`;
-      missBtn.classList.toggle('is-on', st.filter === 'missing');
-      missBtn.hidden = !isNai();
-    }
+    const base = matched();
+    const list = st.filter === 'missing' ? base.filter(isMissing) : base;
+    renderCounts(base);
     grid.innerHTML = list.length ? list.map(cardHtml).join('') : '<div class="pm-empty" style="grid-column: 1 / -1">검색 결과가 없습니다.</div>';
   }
   function renderCard(name) {
@@ -174,6 +215,11 @@ export function createPresetManageGallery({
     const holder = document.createElement('div');
     holder.innerHTML = cardHtml(name);
     old.replaceWith(holder.firstElementChild);
+  }
+  /** 검색 · 필터 · 결과가 바뀌었다 - 그리드와 일괄 창의 숫자를 같이 고친다. */
+  function refreshLists() {
+    if (mounted()) renderGrid();
+    renderBatch();
   }
 
   // ---------------------------------------------------------------- 왼쪽: 고른 프리셋
@@ -194,6 +240,26 @@ export function createPresetManageGallery({
         : '';
     }
   }
+  function detachHighlights() {
+    highlightHandles.forEach(handle => { try { handle.detach(); } catch (_) { /* 이미 없다 */ } });
+    highlightHandles = [];
+  }
+  /** Prefix · Postfix 칸에 색칠 층을 붙인다 - 칸은 고른 프리셋마다 새것이라 이전 손잡이는 걷는다(전역 CSS.highlights 정리). */
+  function attachFieldHighlight(textarea, overlay, seq) {
+    if (typeof attachHighlight !== 'function') return;
+    Promise.resolve(attachHighlight(textarea, overlay))
+      .then(handle => {
+        if (!handle) return;
+        if (seq !== st.detailSeq || !textarea.isConnected) { handle.detach?.(); return; }
+        highlightHandles.push(handle);
+        textarea.addEventListener('scroll', () => handle.syncScroll());
+        textarea.addEventListener('focus', () => handle.applyState());
+        textarea.addEventListener('blur', () => handle.applyState());
+        handle.applyState();
+        handle.update();
+      })
+      .catch(() => { /* 색이 없을 뿐이다 */ });
+  }
   async function loadDetail() {
     const seq = ++st.detailSeq;
     const name = st.selected;
@@ -203,6 +269,7 @@ export function createPresetManageGallery({
     st.detailReady = false;
     renderDetailHead();
     if (!fields) return;
+    detachHighlights();
     fields.replaceChildren();
     if (status) status.textContent = name ? `${name} 불러오는 중…` : '';
     if (!name) return;
@@ -215,13 +282,18 @@ export function createPresetManageGallery({
       for (const [key, label] of Object.entries(FIELD_LABELS)) {
         const value = detail.fields?.[key];
         const text = typeof value === 'string' ? value : '';
+        const painted = HIGHLIGHT_FIELDS.has(key);
         const section = document.createElement('div');
         section.className = 'pe-preset-detail-field';
-        section.innerHTML = `<div class="pe-preset-detail-label"><span>${label} <small>${value == null ? '저장된 값 없음' : text ? '' : '비어 있음'}</small></span><button type="button" class="mod-btn-secondary mod-btn-compact" ${text ? '' : 'disabled'}>${label} 복사</button></div><textarea class="mod-textarea" aria-label="${label} 미리보기" readonly rows="3"></textarea>`;
+        const box = painted
+          ? `<div class="pe-hl-box"><div class="pe-hl" aria-hidden="true"></div><textarea class="mod-textarea pe-textarea" aria-label="${label} 미리보기" readonly spellcheck="false"></textarea></div>`
+          : `<textarea class="mod-textarea" aria-label="${label} 미리보기" readonly rows="3"></textarea>`;
+        section.innerHTML = `<div class="pe-preset-detail-label"><span>${label} <small>${value == null ? '저장된 값 없음' : text ? '' : '비어 있음'}</small></span><button type="button" class="mod-btn-secondary mod-btn-compact" ${text ? '' : 'disabled'}>${label} 복사</button></div>${box}`;
         const textarea = section.querySelector('textarea');
         textarea.value = text;
         section.querySelector('button').addEventListener('click', () => copyText(text, textarea, `${name} · ${label}`));
         fields.appendChild(section);
+        if (painted) attachFieldHighlight(textarea, section.querySelector('.pe-hl'), seq);
       }
       if (status) status.textContent = `${name} · 저장된 내용 (편집 중인 값은 저장 후 다시 누르기)`;
       st.detailReady = true;
@@ -258,8 +330,135 @@ export function createPresetManageGallery({
     loadDetail();
   }
 
-  // ---------------------------------------------------------------- 왼쪽: 일괄 생성
+  // ---------------------------------------------------------------- 일괄 창(Manage 창에 붙은 자식 창)
   const running = () => Boolean(run && !run.finished);
+  const batchOpen = () => Boolean(batchWin && batchWin.isOpen());
+  function paintToggle() {
+    const btn = q('[data-pm-batch-toggle]');
+    if (!btn) return;
+    btn.textContent = isNai() ? '일괄 생성' : 'HTML 리포트';
+    btn.classList.toggle('is-on', batchOpen());
+    btn.setAttribute('aria-pressed', String(batchOpen()));
+    btn.title = isNai() ? '썸네일 일괄 생성 · HTML 리포트 창을 엽니다(이 창에 붙어 따라옵니다)'
+      : 'HTML 리포트 창을 엽니다(일괄 생성은 NAI 모드에서만)';
+  }
+  function batchHtml() {
+    return `
+      <div class="pm-batch-win" data-pm-batch>
+        <div class="pm-target" data-pm-target></div>
+        <div data-pm-batch-body>
+          <p class="pe-preset-hint" title="Prefix + 메인 + Postfix · 프리셋의 네거티브 · 모델 설정으로 한 장씩 차례로 그립니다. 스텝은 28 까지(무료 범위). 결과는 프리셋 썸네일과 따로 보관합니다.">한 장씩 차례로 그립니다 · 스텝 28 상한</p>
+          <label class="mod-field"><span class="mod-field-label">메인 프롬프트</span>
+            <textarea class="mod-textarea" rows="3" data-pm-main spellcheck="false" placeholder="1girl, solo, upper body, looking at viewer"></textarea></label>
+          <label class="mod-field"><span class="mod-field-label">캐릭터 프롬프트 (NAI · 비우면 캐릭터 없이)</span>
+            <textarea class="mod-textarea" rows="3" data-pm-char spellcheck="false" placeholder="girl, long hair, school uniform"></textarea></label>
+          <select class="mod-select" data-pm-size aria-label="해상도">${SIZES.map(s => `<option value="${s}">${s}</option>`).join('')}</select>
+          <div class="mod-inline-row" style="margin-top:8px">
+            <button type="button" class="mod-btn-secondary" data-pm-run="missing">미생성만</button>
+            <button type="button" class="mod-btn-secondary" data-pm-run="all">전체</button>
+            <button type="button" class="mod-btn-secondary" data-pm-stop disabled>중지</button>
+          </div>
+          <div class="pm-progress" data-pm-progress></div>
+        </div>
+        <p class="pe-preset-hint" data-pm-batch-off hidden>일괄 생성은 NAI 모드에서만 됩니다. 리포트는 이 모드의 프리셋 썸네일로 만듭니다.</p>
+        <div class="pm-sep"></div>
+        <div class="mod-inline-row"><button type="button" class="mod-btn-secondary" data-pm-report>HTML 리포트 내려받기</button></div>
+      </div>`;
+  }
+  /** 칸 값은 모드마다 따로 기억한다 - 모드가 바뀌면 그 모드의 값으로 다시 채운다. */
+  function fillBatchInputs() {
+    if (!batchEl || batchInputsMode === st.mode) return;
+    batchInputsMode = st.mode;
+    const saved = readInputs();
+    bq('[data-pm-main]').value = saved.main || '';
+    bq('[data-pm-char]').value = saved.character || '';
+    bq('[data-pm-size]').value = SIZES.includes(saved.size) ? saved.size : SIZES[0];
+  }
+  function managerWindowEl() {
+    return st.root?.closest?.('.dragpanel') || null;
+  }
+  /** 부모(Manage 창)가 닫히면 같이 닫고, 다시 열리면 같이 연다. */
+  function watchParent(parentEl) {
+    if (parentEl === observedParent) return;
+    parentObserver?.disconnect();
+    parentObserver = null;
+    observedParent = parentEl;
+    if (!parentEl || typeof window.MutationObserver !== 'function') return;
+    parentObserver = new window.MutationObserver(() => {
+      if (!batchWin) return;
+      if (parentEl.hidden) {
+        if (batchWin.isOpen()) { closedWithParent = true; batchWin.close(); }
+      } else if (closedWithParent) {
+        closedWithParent = false;
+        batchWin.open();
+        renderBatch();
+      }
+    });
+    parentObserver.observe(parentEl, {attributes: true, attributeFilter: ['hidden']});
+  }
+  async function ensureBatchWin() {
+    if (batchWin) return batchWin;
+    if (typeof loadDraggablePanel !== 'function') return null;
+    if (!batchWinPromise) {
+      batchWinPromise = Promise.resolve(loadDraggablePanel()).then(createDraggablePanel => {
+        const parentEl = managerWindowEl();
+        const viewH = window.innerHeight || document.documentElement.clientHeight || 800;
+        const panel = createDraggablePanel({
+          document,
+          window,
+          parentPanel: parentEl ? {el: parentEl} : null,
+          title: '썸네일 일괄 생성',
+          variant: 'em-overlay em-window pe-aux-window pm-batch-window',
+          storageKey: 'prompt-engineering-preset-batch',
+          width: 320,
+          height: Math.max(240, Math.min(600, viewH - 70)),
+          minWidth: 260,
+          maxWidth: 560,
+          minHeight: 200,
+          resizable: true,
+          escHtml: esc,
+          onClose: () => { if (!observedParent?.hidden) closedWithParent = false; paintToggle(); },
+          onOpen: () => paintToggle(),
+        });
+        panel.body.innerHTML = batchHtml();
+        batchEl = panel.body.querySelector('[data-pm-batch]');
+        bq('[data-pm-main]').addEventListener('input', event => writeInputs({main: event.target.value}));
+        bq('[data-pm-char]').addEventListener('input', event => writeInputs({character: event.target.value}));
+        bq('[data-pm-size]').addEventListener('change', event => writeInputs({size: event.target.value}));
+        batchEl.querySelectorAll('[data-pm-run]').forEach(btn => btn.addEventListener('click', () => startRun(btn.dataset.pmRun)));
+        bq('[data-pm-stop]').addEventListener('click', stopRun);
+        bq('[data-pm-report]').addEventListener('click', downloadReport);
+        batchWin = panel;
+        watchParent(parentEl);
+        return panel;
+      }).catch(error => {
+        batchWinPromise = null;
+        showToast(`일괄 생성 창을 열지 못했습니다: ${error?.message || error}`, 'error');
+        return null;
+      });
+    }
+    return batchWinPromise;
+  }
+  async function toggleBatch() {
+    if (batchOpen()) { closedWithParent = false; batchWin.close(); paintToggle(); return; }
+    const panel = await ensureBatchWin();
+    if (!panel) return;
+    // Manage 창이 떠 있는 창이 된 뒤에 처음 여는 경우 등 - 부모를 지금 창에 맞춘다.
+    const parentEl = managerWindowEl();
+    if (parentEl) { panel.setParentPanel({el: parentEl}); watchParent(parentEl); }
+    fillBatchInputs();
+    panel.open();
+    if (panel.isCollapsed?.()) panel.expand();
+    panel.bringIntoView?.();
+    renderBatch();
+    paintToggle();
+  }
+  /** Randomized 화면 등 그리드가 사라질 때 - 일괄 창도 닫는다(진행 중인 실행은 그대로 간다). */
+  function closeBatch() {
+    closedWithParent = false;
+    if (batchOpen()) batchWin.close();
+  }
+
   function progressText() {
     if (!run) return '';
     const total = run.order.length;
@@ -274,39 +473,42 @@ export function createPresetManageGallery({
     return `${done + failed + cancelled + 1} / ${total} · ${run.cur || ''} 생성 중${next ? ` · 다음 ${next}` : ''}${tail}`;
   }
   function renderBatch() {
-    const box = q('[data-pm-batch]');
-    if (!box) return;
-    box.hidden = false;
+    if (!batchEl) return;
+    fillBatchInputs();
     const nai = isNai();
-    q('[data-pm-batch-body]').hidden = !nai;
-    q('[data-pm-batch-off]').hidden = nai;
+    bq('[data-pm-batch-body]').hidden = !nai;
+    bq('[data-pm-batch-off]').hidden = nai;
     const list = shown();
     const targets = list.filter(canBatch);
     const missing = targets.filter(name => !hasImage(name)).length;
+    const where = [`그리드 ${list.length}개`];
+    if (terms().length) where.push(`검색 "${st.query.trim()}"`);
+    if (st.filter === 'missing') where.push('미생성 필터');
+    bq('[data-pm-target]').textContent = `대상 = ${where.join(' · ')}`;
     const busy = running() && run.mode === st.mode;
     const otherBusy = running() && run.mode !== st.mode;
-    const missingBtn = q('[data-pm-run="missing"]');
-    const allBtn = q('[data-pm-run="all"]');
+    const missingBtn = bq('[data-pm-run="missing"]');
+    const allBtn = bq('[data-pm-run="all"]');
     missingBtn.textContent = `미생성만 (${missing})`;
     allBtn.textContent = `전체 (${targets.length})`;
     missingBtn.disabled = busy || otherBusy || !missing;
     allBtn.disabled = busy || otherBusy || !targets.length;
-    q('[data-pm-stop]').disabled = !running() || run.stopping;
-    const progress = q('[data-pm-progress]');
+    bq('[data-pm-stop]').disabled = !running() || run.stopping;
+    bq('[data-pm-report]').textContent = `HTML 리포트 내려받기 (${list.length})`;
+    const progress = bq('[data-pm-progress]');
     progress.textContent = otherBusy ? `${run.mode} 모드의 일괄 생성이 아직 도는 중입니다` : (run && run.mode === st.mode ? progressText() : '');
     progress.classList.toggle('is-err', Boolean(run && run.finished && run.order.some(name => run.status[name] === 'error')));
   }
 
   async function startRun(kind) {
-    if (running() || !isNai()) return;
+    if (running() || !isNai() || !batchEl) return;
     const list = shown().filter(canBatch);
     const order = kind === 'missing' ? list.filter(name => !hasImage(name)) : list;
     if (!order.length) return;
     run = {mode: st.mode, order, status: {}, msg: {}, cur: '', reqId: '', queueId: '', goneAt: 0, stopping: false, finished: false, note: '',
-      main: q('[data-pm-main]').value, character: q('[data-pm-char]').value, size: q('[data-pm-size]').value};
+      main: bq('[data-pm-main]').value, character: bq('[data-pm-char]').value, size: bq('[data-pm-size]').value};
     order.forEach(name => { run.status[name] = 'waiting'; });
-    renderGrid();
-    renderBatch();
+    refreshLists();
     await sendNext();
   }
 
@@ -361,11 +563,11 @@ export function createPresetManageGallery({
     run.finished = true;
     run.cur = '';
     if (goneTimer) { window.clearTimeout(goneTimer); goneTimer = 0; }
-    if (mounted()) { renderGrid(); renderBatch(); }
+    refreshLists();
   }
   function paint(name) {
-    if (!mounted() || st.mode !== run?.mode) return;
-    renderCard(name);
+    if (st.mode !== run?.mode) return;
+    if (mounted()) renderCard(name);
     renderBatch();
   }
   async function removeFromQueue(mine) {
@@ -382,15 +584,14 @@ export function createPresetManageGallery({
     const mine = run;
     mine.stopping = true;
     mine.order.forEach(name => { if (mine.status[name] === 'waiting') mine.status[name] = 'cancelled'; });
-    if (mounted()) renderGrid();
-    renderBatch();
+    refreshLists();
     if (mine.cur && mine.queueId) await removeFromQueue(mine);
     if (!mine.cur) finish();
   }
 
   // ---------------------------------------------------------------- 리포트 · 옮기기
   async function downloadReport() {
-    const button = q('[data-pm-report]');
+    const button = bq('[data-pm-report]');
     if (button) button.disabled = true;
     try {
       const response = await window.fetch('/api/prompt-engineering/preset-batch-thumbs/report', {
@@ -431,29 +632,7 @@ export function createPresetManageGallery({
 
   // ---------------------------------------------------------------- 그리기 · 갱신
   function leftHtml() {
-    const saved = readInputs();
-    const size = SIZES.includes(saved.size) ? saved.size : SIZES[0];
     return `
-      <div class="pm-sep"></div>
-      <div class="pm-batch" data-pm-batch>
-        <div class="mod-section-label">썸네일 일괄 생성 · HTML 리포트</div>
-        <div data-pm-batch-body>
-          <p class="pe-preset-hint" title="Prefix + 메인 + Postfix · 프리셋의 네거티브 · 모델 설정으로 한 장씩 차례로 그립니다. 스텝은 28 까지(무료 범위). 결과는 프리셋 썸네일과 따로 보관합니다.">오른쪽에 보이는 프리셋을 한 장씩 그립니다 · 스텝 28 상한</p>
-          <label class="mod-field"><span class="mod-field-label">메인 프롬프트</span>
-            <textarea class="mod-textarea" rows="2" data-pm-main spellcheck="false" placeholder="1girl, solo, upper body, looking at viewer">${esc(saved.main || '')}</textarea></label>
-          <label class="mod-field"><span class="mod-field-label">캐릭터 프롬프트 (NAI · 비우면 캐릭터 없이)</span>
-            <textarea class="mod-textarea" rows="2" data-pm-char spellcheck="false" placeholder="girl, long hair, school uniform">${esc(saved.character || '')}</textarea></label>
-          <div class="mod-inline-row">
-            <select class="mod-select" data-pm-size aria-label="해상도" style="width:auto">${SIZES.map(s => `<option value="${s}"${s === size ? ' selected' : ''}>${s}</option>`).join('')}</select>
-            <button type="button" class="mod-btn-secondary" data-pm-run="missing">미생성만</button>
-            <button type="button" class="mod-btn-secondary" data-pm-run="all">전체</button>
-            <button type="button" class="mod-btn-secondary" data-pm-stop disabled>중지</button>
-          </div>
-          <div class="pm-progress" data-pm-progress></div>
-        </div>
-        <p class="pe-preset-hint" data-pm-batch-off hidden>일괄 생성은 NAI 모드에서만 됩니다. 리포트는 이 모드의 프리셋 썸네일로 만듭니다.</p>
-        <div class="mod-inline-row"><button type="button" class="mod-btn-secondary" data-pm-report>HTML 리포트 내려받기</button></div>
-      </div>
       <div class="pm-sep"></div>
       <div class="pm-head"><div class="mod-section-label" data-pm-detail-name></div>
         <div class="mod-inline-row" style="margin:0">
@@ -466,15 +645,22 @@ export function createPresetManageGallery({
   }
   function rightHtml() {
     return `
-      <input class="mod-input" type="search" aria-label="프리셋 검색" placeholder="프리셋 검색" data-pm-q>
+      <input class="mod-input" type="search" aria-label="프리셋 검색" placeholder="이름 · Prefix · Postfix 검색 (쉼표 = 그리고)"
+        title="이름 · Prefix · Postfix 본문에서 찾습니다. 쉼표로 나눈 낱말이 모두 들어 있어야 걸립니다." data-pm-q>
       <div class="pm-filters"><button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-filter="all"></button>
-        <button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-filter="missing"></button></div>
+        <button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-filter="missing"></button>
+        <span class="pm-grow"></span>
+        <button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-batch-toggle aria-pressed="false"></button></div>
       <div class="pm-grid" data-pm-grid></div>`;
   }
 
   function syncState(m) {
     st.current = String(m.preset || '');
-    st.thumbs = new Map((m.preset_summaries || []).filter(s => s && s.name).map(s => [String(s.name), String(s.thumbnail_url || '')]));
+    const summaries = (m.preset_summaries || []).filter(s => s && s.name);
+    st.thumbs = new Map(summaries.map(s => [String(s.name), String(s.thumbnail_url || '')]));
+    // 검색 대상 = 이름 · Prefix · Postfix(12-02 사용자 지시). Auto-Hide 는 넣지 않는다 - 프리셋끼리 공유해 전부가 걸린다.
+    st.hay = new Map(summaries.map(s => [String(s.name),
+      [s.name, s.pre_prompt_preview, s.post_prompt_preview].map(v => String(v || '')).join('\n').toLocaleLowerCase()]));
   }
 
   /** 처음 그리기 - leftHost 는 위쪽(현재 프리셋 단추들) 아래에 붙일 자리, rightHost 는 오른쪽 칸. */
@@ -487,15 +673,17 @@ export function createPresetManageGallery({
     if (modeChanged) { st.results = {}; st.query = ''; st.filter = 'all'; }
     if (!st.names.includes(st.selected)) st.selected = st.names.includes(st.current) ? st.current : st.names[0] || '';
     if (previous?.query != null && !modeChanged) st.query = previous.query;
+    detachHighlights();
     leftHost.innerHTML = leftHtml();
     rightHost.innerHTML = rightHtml();
     st.root = leftHost.closest('.pm-layout') || leftHost;
     const search = q('[data-pm-q]');
     search.value = st.query;
-    search.addEventListener('input', () => { st.query = search.value; renderGrid(); renderBatch(); });
+    search.addEventListener('input', () => { st.query = search.value; refreshLists(); });
     st.root.querySelectorAll('[data-pm-filter]').forEach(btn => btn.addEventListener('click', () => {
-      st.filter = btn.dataset.pmFilter; renderGrid(); renderBatch();
+      st.filter = btn.dataset.pmFilter; refreshLists();
     }));
+    q('[data-pm-batch-toggle]').addEventListener('click', () => { void toggleBatch(); });
     q('[data-pm-grid]').addEventListener('click', event => {
       const card = event.target.closest('[data-pm-card]');
       if (card) select(card.dataset.pmCard);
@@ -508,12 +696,8 @@ export function createPresetManageGallery({
       if (st.detailReady && st.selected && st.selected !== st.current) applyPromptPreset(st.selected);
     });
     q('[data-pm-promote]').addEventListener('click', promote);
-    q('[data-pm-main]').addEventListener('input', event => writeInputs({main: event.target.value}));
-    q('[data-pm-char]').addEventListener('input', event => writeInputs({character: event.target.value}));
-    q('[data-pm-size]').addEventListener('change', event => writeInputs({size: event.target.value}));
-    st.root.querySelectorAll('[data-pm-run]').forEach(btn => btn.addEventListener('click', () => startRun(btn.dataset.pmRun)));
-    q('[data-pm-stop]').addEventListener('click', stopRun);
-    q('[data-pm-report]').addEventListener('click', downloadReport);
+    const parentEl = managerWindowEl();
+    if (batchWin && parentEl) { batchWin.setParentPanel({el: parentEl}); watchParent(parentEl); }
     renderGrid();
     renderBatch();
     loadDetail();
@@ -525,11 +709,17 @@ export function createPresetManageGallery({
   function update(m) {
     const prevCurrent = st.current;
     const prevThumbs = st.thumbs;
+    const prevHay = st.hay;
     syncState(m);
     if (!mounted()) return;
+    // 저장으로 Prefix · Postfix 가 바뀌어 검색 결과가 달라질 수 있다 - 검색 중이면 목록을 다시 거른다.
+    const hayChanged = terms().length && st.names.some(name => prevHay.get(name) !== st.hay.get(name));
+    if (hayChanged) { refreshLists(); renderDetailHead(); return; }
     const changed = new Set([prevCurrent, st.current]);
     for (const [name, url] of st.thumbs) if (prevThumbs.get(name) !== url) changed.add(name);
     changed.forEach(name => name && renderCard(name));
+    renderCounts();
+    renderBatch();
     renderDetailHead();
   }
 
@@ -546,7 +736,8 @@ export function createPresetManageGallery({
     }
     if (mine) settle(name, 'done');
     else if (mounted()) renderCard(name);
-    if (mounted()) { renderBatch(); if (name === st.selected) renderDetailHead(); }
+    renderBatch();
+    if (mounted()) { renderCounts(); if (name === st.selected) renderDetailHead(); }
   }
   function handleBenchError(message) {
     if (!run || !run.cur || String(message?.requestId || '') !== run.reqId) return false;
@@ -571,5 +762,5 @@ export function createPresetManageGallery({
     }, QUEUE_GONE_MS);
   }
 
-  return {mount, update, handleBatchThumbUpdated, handleBenchError, handleQueueState, get query() { return st.query; }};
+  return {mount, update, closeBatch, handleBatchThumbUpdated, handleBenchError, handleQueueState, get query() { return st.query; }};
 }

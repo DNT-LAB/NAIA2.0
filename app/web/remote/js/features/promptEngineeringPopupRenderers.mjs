@@ -1,4 +1,4 @@
-import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm8';
+import { createPresetManageGallery } from './presetManageGallery.mjs?v=20261202-pm9';
 
 export function createPromptEngineeringPopupRenderers({
   document,
@@ -462,7 +462,7 @@ export function createPromptEngineeringPopupRenderers({
     <div class="pm-layout"><div class="pm-left">
     <div class="mod-section-label">Current Preset</div>
     <div class="mod-info-chip" data-current-preset>${escHtml(m.preset || '(none)')}</div>
-    <div class="mod-inline-row">
+    <div class="mod-inline-row pm-actions">
       <button class="mod-btn-secondary" data-save-current ${canSaveCurrent ? '' : 'disabled'} onclick="saveCurrentPromptPreset()">Save Current</button>
       <button type="button" class="mod-btn-secondary" data-rename-current ${canDeleteCurrent ? '' : 'disabled'}>이름 바꾸기</button>
       <button class="mod-btn-danger" data-delete-current ${canDeleteCurrent ? '' : 'disabled'} onclick="deleteCurrentPromptPreset()">Delete Current</button>

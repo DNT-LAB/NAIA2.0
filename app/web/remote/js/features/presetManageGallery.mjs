@@ -16,6 +16,10 @@
  *   일괄 생성 중에는 그리드 위에 대기열 줄(진행 막대 · 순서 칩 · [중지]). [썸네일 생성] 은 NAI 면 그 프리셋 한 장을 일괄 방식으로
  *   (도는 중이면 대기열 끝에 붙는다), 다른 모드면 예전 '임시 썸네일 생성'. [썸네일 제거] 는 카드가 보여 주는 그림을 휴지통으로.
  * - 진행 상태 · 일괄 창은 이 모듈(Manage 창 바깥)에 있다 - 창을 닫았다 열어도 이어서 보인다. 서버 push 재렌더는 카드 하나만 고친다.
+ * - 12-02 사용자 지시 둘째 묶음: 왼쪽 칸 폭 = 위 단추 줄(Save Current ~ 썸네일 편집) · 검색칸 아래 모델 분류(NAI 만) = Quick Preset
+ *   과 같은 구조(6c7a6070 - 사용자가 참고하라고 함): 갈래 탭 [ALL | NAI5 | NAI4.5 | ETC] + 갈래 아래 작은 모델 콤보(전체 모드 ·
+ *   V5-Full-High · V5-Full-Medium · V5-Curated / V4.5-Full · V4.5-Curated / ETC 는 목록에 있는 모델만) · 일괄 창 이름 = '썸네일 생성 설정' · 메인 프롬프트가 비었으면 그리지 않고 그 창을
+ *   연다(비우면 프리셋 prefix/postfix 만으로 그려져 임의의 그림처럼 보였다) · 우클릭 메뉴는 툴팁(--z-title-tooltip) 밑 층.
  * - CSS 는 이 모듈이 싣는다(style.css 는 바이트로만 고치는 파일이라 건드리지 않는다). ⚠️ CSS 템플릿 안에 백틱 금지.
  */
 
@@ -23,7 +27,12 @@ const STYLE_ID = 'pm-gallery-style';
 const CSS = `
 .pe-popup-body.pm-split { overflow: hidden; padding: 0; container-type: inline-size; }
 /* 오른쪽 칸 = 카드 두 장 폭 그대로(12-02 사용자 지시 '2칸으로 하고 너비를 줄입시다') - 남는 폭은 왼쪽이 갖는다. */
-.pm-layout { display: grid; grid-template-columns: minmax(0, 1fr) auto; flex: 1 1 auto; min-height: 0; }
+/* 왼쪽 칸 = 위 단추 줄의 폭(12-02 사용자 지시 '썸네일 편집 버튼의 위치까지') - 줄을 접지 않아 그 폭이 칸의 최소 폭이 된다.
+   창이 그보다 넓으면 남는 폭은 왼쪽이 갖는다. 긴 낱말(경로 · 이름)이 칸을 넓히지 않게 글줄은 아무 데서나 접는다. */
+.pm-layout { display: grid; grid-template-columns: minmax(min-content, 1fr) auto; flex: 1 1 auto; min-height: 0; }
+.pm-left .pm-actions { flex-wrap: nowrap; }
+.pm-left .pm-actions > button { flex: none; white-space: nowrap; }
+.pm-left .pe-preset-hint, .pm-left .pm-src, .pm-left .mod-section-label, .pm-left .mod-info-chip { overflow-wrap: anywhere; }
 .pm-left, .pm-right { min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .pm-left { border-right: 1px solid var(--border-dim); }
 .pm-right { scrollbar-gutter: stable; }
@@ -57,7 +66,24 @@ const CSS = `
 .pm-chip.running { color: #fac775; border-color: #854f0b; background: #412402; }
 .pm-chip.error { color: #f7c1c1; border-color: #a32d2d; }
 .pm-chip.cancelled { text-decoration: line-through; opacity: 0.6; }
-.pm-ctx.result-context-menu { z-index: 20000; min-width: 170px; }
+/* 메뉴는 툴팁(.naia-title-tooltip = --z-title-tooltip) **밑** - 위에 두면 항목 설명이 메뉴에 가렸다(사용자 제보 12-02).
+   떠 있는 창(--z-drag-panel + 순번)보다는 위. */
+.pm-ctx.result-context-menu { z-index: calc(var(--z-title-tooltip, 10320) - 1); min-width: 170px; }
+/* 모델 분류 - Quick Preset 의 갈래 탭 · 모델 콤보(style.css .custom-select-filter-btn · -subfilter-select)와 같은 모양.
+   그 규칙을 빌리지 않고 여기 둔다 - 이 모듈만 먼저 실려도 모양이 같게. */
+.pm-groupbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.pm-groupbar[hidden] { display: none; }
+.pm-gbtn { flex: 1; padding: 4px 6px; border: 1px solid rgba(255,255,255,0.10); border-radius: 6px; background: transparent;
+  color: var(--text-dim); font-family: var(--font-mono); font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.pm-gbtn:hover { border-color: rgba(255,255,255,0.24); color: var(--text); }
+.pm-gbtn.is-active { background: rgba(120,140,255,0.20); border-color: rgba(120,140,255,0.55); color: #dfe4ff; }
+.pm-subrow { flex-basis: 100%; display: flex; align-items: center; min-width: 0; }
+.pm-subrow[hidden] { display: none; }
+.pm-sub { height: 20px; min-height: 0; padding: 0 4px; border: 1px solid rgba(255,255,255,0.12); border-radius: 5px;
+  background: rgba(255,255,255,0.04); color: var(--text); font-family: var(--font-mono); font-size: 11px; line-height: 18px;
+  color-scheme: dark; cursor: pointer; max-width: 100%; }
+.pm-sub:hover { border-color: rgba(255,255,255,0.24); }
+.pm-sub option { background: #1c1d24; color: #dddddd; }
 .pm-card { position: relative; border: 1px solid var(--border-dim); border-radius: 7px; overflow: hidden; background: #0f0e16;
   cursor: pointer; text-align: left; padding: 0; color: inherit; font: inherit; }
 .pm-card:hover { border-color: var(--text-dim); }
@@ -84,6 +110,17 @@ const CSS = `
 const QUEUE_GONE_MS = 8000;
 const SIZES = ['960 x 1088', '1024 x 1024', '896 x 1152', '832 x 1216', '768 x 1344', '1088 x 960', '1152 x 896', '1216 x 832'];
 const INPUT_KEY = 'naia.presetManage.batch.v1';
+// Manage 창의 처음 폭(app.js PE_AUX_WIDTHS.presetManage 와 같게) - 이 폭일 때만 창을 내용에 맞춰 줄인다(아래 fitWindow).
+const DEFAULT_WINDOW_WIDTH = 900;
+// 모델 분류(12-02 사용자 지시) - Quick Preset(promptEngineeringPanel.mjs 6c7a6070)과 같은 갈래 · 이름 · 키.
+// 갈래 = 요약의 model_group. 콤보 키 = NAI5 · NAI4.5 는 배지의 변형(full · medium · curated), ETC 는 배지 라벨(없으면 '모델 없음').
+const GROUP_TABS = [['all', 'ALL'], ['v5', 'NAI5'], ['v4.5', 'NAI4.5'], ['etc', 'ETC']];
+const SUB_FIXED = {
+  v5: [['full', 'V5-Full-High'], ['medium', 'V5-Full-Medium'], ['curated', 'V5-Curated']],
+  'v4.5': [['full', 'V4.5-Full'], ['curated', 'V4.5-Curated']],
+};
+const ETC_MODEL_NAMES = {'NAI4.0F': 'V4.0-Full', 'NAI4.0C': 'V4.0-Curated', 'NAI4.0': 'V4.0', 'NAI3.0': 'V3'};
+const NO_MODEL_KEY = '__none__';
 const FIELD_LABELS = {prefix: 'Prefix', postfix: 'Postfix', main: 'Main', negative: 'Negative', auto_hide: 'Auto-Hide'};
 // 색을 칠하는 칸 - PE 창과 같다(Main · Negative · Auto-Hide 는 맨 글자).
 const HIGHLIGHT_FIELDS = new Set(['prefix', 'postfix']);
@@ -110,6 +147,8 @@ export function createPresetManageGallery({
   const st = {
     root: null, mode: '', names: [], current: '', thumbs: new Map(), hay: new Map(), results: dict(), resultsMode: '', batchable: null,
     selected: '', query: '', filter: 'all', detailSeq: 0, detailReady: false,
+    // 모델 분류 - 갈래(GROUP_TABS) · 그 아래 콤보 키('all' = 전체 모드) · 프리셋 이름 -> {group, sub}.
+    group: 'all', sub: 'all', model: new Map(),
     // 목록 GET 차례 · 그 GET 을 보낸 뒤 WS 로 바뀐 결과(이름 -> 항목 | null=지움) - 늦게 온 목록이 그것을 지우지 않게.
     loadSeq: 0, touched: new Map(),
   };
@@ -196,14 +235,37 @@ export function createPresetManageGallery({
   const hasImage = name => Boolean(st.results[name] || st.thumbs.get(name));
   const isMissing = name => !hasImage(name) && canBatch(name);
   const terms = () => st.query.split(',').map(t => t.trim().toLocaleLowerCase()).filter(Boolean);
-  /** 검색에 걸린 프리셋(필터 전) - [전체 N] 의 N 이고 [미생성 M] 의 모수다. */
-  function matched() {
+  /** 검색어에만 걸린 프리셋(분류 전). */
+  function searched() {
     const words = terms();
     if (!words.length) return st.names.slice();
     return st.names.filter(name => {
       const hay = st.hay.get(name) ?? name.toLocaleLowerCase();
       return words.every(word => hay.includes(word));
     });
+  }
+  /** 갈래 AND 콤보(Quick Preset 과 같다) - 분류는 NAI 모드에서만 건다(다른 모드는 모델 배지가 없다). 요약이 없으면 ETC · 모델 없음. */
+  function inCat(name) {
+    if (st.group === 'all' || !isNai()) return true;
+    const model = st.model.get(name) || {group: 'etc', sub: NO_MODEL_KEY};
+    return model.group === st.group && (st.sub === 'all' || model.sub === st.sub);
+  }
+  /** 지금 갈래의 콤보 칸 - NAI5 · NAI4.5 는 늘 같은 칸, ETC 는 목록에 있는 모델만. */
+  function subItems(group) {
+    const all = [['all', '전체 모드']];
+    if (SUB_FIXED[group]) return [...all, ...SUB_FIXED[group]];
+    const known = Object.keys(ETC_MODEL_NAMES);
+    const rank = key => (key === NO_MODEL_KEY ? 1000 : (known.indexOf(key) < 0 ? 500 : known.indexOf(key)));
+    const seen = new Set(st.names.map(name => st.model.get(name) || {group: 'etc', sub: NO_MODEL_KEY})
+      .filter(model => model.group === 'etc').map(model => model.sub));
+    return [...all, ...[...seen].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+      .map(key => [key, key === NO_MODEL_KEY ? '모델 없음' : (ETC_MODEL_NAMES[key] || key)])];
+  }
+  /** 검색 · 분류에 걸린 프리셋(필터 전) - [전체 N] 의 N 이고 [미생성 M] 의 모수다. 일괄 생성 · 리포트도 이 묶음. */
+  function matched() {
+    // ETC 콤보는 목록에 있는 모델만 싣는다 - 고른 모델의 프리셋이 다 사라졌으면 '전체 모드' 로.
+    if (st.group === 'etc' && st.sub !== 'all' && !subItems('etc').some(([key]) => key === st.sub)) st.sub = 'all';
+    return searched().filter(name => inCat(name));
   }
   function shown() {
     const list = matched();
@@ -241,7 +303,26 @@ export function createPresetManageGallery({
       missBtn.classList.toggle('is-on', st.filter === 'missing');
       missBtn.hidden = !isNai();
     }
+    paintCat();
     paintToggle();
+  }
+  function paintCat() {
+    const bar = q('[data-pm-groupbar]');
+    if (!bar) return;
+    bar.hidden = !isNai();
+    bar.querySelectorAll('[data-pm-group]').forEach(btn => {
+      const on = btn.dataset.pmGroup === st.group;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    // ALL 에는 콤보가 없다(Quick Preset 과 같다).
+    const row = q('[data-pm-subrow]');
+    const combo = q('[data-pm-sub]');
+    const items = st.group === 'all' ? [] : subItems(st.group);
+    row.hidden = items.length < 2;
+    const html = items.map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join('');
+    if (combo.dataset.html !== html) { combo.innerHTML = html; combo.dataset.html = html; }
+    if (combo.value !== st.sub) combo.value = st.sub;
   }
   function renderGrid() {
     const grid = q('[data-pm-grid]');
@@ -379,11 +460,11 @@ export function createPresetManageGallery({
   function paintToggle() {
     const btn = q('[data-pm-batch-toggle]');
     if (!btn) return;
-    btn.textContent = isNai() ? '일괄 생성' : 'HTML 리포트';
+    btn.textContent = isNai() ? '썸네일 생성 설정' : 'HTML 리포트';
     btn.classList.toggle('is-on', batchOpen());
     btn.setAttribute('aria-pressed', String(batchOpen()));
-    btn.title = isNai() ? '썸네일 일괄 생성 · HTML 리포트 창을 엽니다(이 창에 붙어 따라옵니다)'
-      : 'HTML 리포트 창을 엽니다(일괄 생성은 NAI 모드에서만)';
+    btn.title = isNai() ? '썸네일을 그릴 메인 · 캐릭터 프롬프트 · 해상도를 정하고 일괄 생성 · HTML 리포트를 하는 창을 엽니다(우클릭 [썸네일 생성] 도 이 값으로 그립니다)'
+      : 'HTML 리포트 창을 엽니다(썸네일 생성은 NAI 모드에서만)';
   }
   function batchHtml() {
     return `
@@ -415,6 +496,29 @@ export function createPresetManageGallery({
     bq('[data-pm-main]').value = saved.main || '';
     bq('[data-pm-char]').value = saved.character || '';
     bq('[data-pm-size]').value = SIZES.includes(saved.size) ? saved.size : SIZES[0];
+  }
+  /** 창 폭 = 왼쪽 단추 줄 + 오른쪽 카드 두 장(12-02 사용자 지시). 단추 줄 폭은 글꼴마다 달라 고정값으로 못 정한다 - 재서 맞춘다.
+   *  처음 폭(DEFAULT_WINDOW_WIDTH)이거나 지난번에 맞춘 폭일 때만 - 사용자가 끌어 바꾼 폭은 그대로 둔다. */
+  function fitWindow() {
+    const win = managerWindowEl();
+    const layout = st.root;
+    const row = layout?.querySelector?.('.pm-actions');
+    const left = layout?.querySelector?.('.pm-left');
+    const right = layout?.querySelector?.('.pm-right');
+    if (!win || !row || !left || !right || win.hidden || !row.offsetWidth) return;
+    const now = Math.round(parseFloat(win.style.width) || win.offsetWidth);
+    const fitted = Number(win.dataset.pmFitW || 0);
+    if (now !== DEFAULT_WINDOW_WIDTH && now !== fitted) return;
+    // 왼쪽 칸의 최소 폭(단추 줄은 접지 않으니 보통 그 줄) - 줄 요소 자체는 칸 폭으로 늘어나 있어 scrollWidth 로는 못 잰다.
+    const held = left.style.width;
+    left.style.width = 'min-content';
+    const leftNeed = left.getBoundingClientRect().width;
+    left.style.width = held;
+    const chrome = win.offsetWidth - layout.clientWidth;
+    const want = Math.min(DEFAULT_WINDOW_WIDTH, Math.ceil(chrome + leftNeed + right.offsetWidth + 1));
+    if (want < 600 || want === now) return;   // 좁은 화면(한 단) · 이미 맞음
+    win.style.width = `${want}px`;
+    win.dataset.pmFitW = String(want);
   }
   function managerWindowEl() {
     return st.root?.closest?.('.dragpanel') || null;
@@ -460,7 +564,7 @@ export function createPresetManageGallery({
           document,
           window,
           parentPanel: parentEl ? {el: parentEl} : null,
-          title: '썸네일 일괄 생성',
+          title: '썸네일 생성 설정',
           variant: 'em-overlay em-window pe-aux-window pm-batch-window',
           storageKey: 'prompt-engineering-preset-batch',
           width: 320,
@@ -486,7 +590,7 @@ export function createPresetManageGallery({
         return panel;
       }).catch(error => {
         batchWinPromise = null;
-        showToast(`일괄 생성 창을 열지 못했습니다: ${error?.message || error}`, 'error');
+        showToast(`썸네일 생성 설정 창을 열지 못했습니다: ${error?.message || error}`, 'error');
         return null;
       });
     }
@@ -571,8 +675,20 @@ export function createPresetManageGallery({
     const saved = readInputs();
     return {main: saved.main || '', character: saved.character || '', size: SIZES.includes(saved.size) ? saved.size : SIZES[0]};
   }
+  /** 메인 프롬프트가 비었으면 그리지 않는다 - 프리셋 prefix/postfix 만으로 그려져 임의의 그림처럼 보였다(사용자 제보 12-02).
+   *  설정 창을 열고 그 칸에 초점을 준다. 비었으면 true. */
+  function promptMissing(inputs) {
+    if (String(inputs.main || '').trim()) return false;
+    showToast('썸네일 생성 설정 창에 메인 프롬프트를 먼저 넣으세요', 'info');
+    void (async () => {
+      if (!batchOpen()) await toggleBatch();
+      bq('[data-pm-main]')?.focus();
+    })();
+    return true;
+  }
   async function startRun(kind, names = null) {
     if (running() || !isNai() || !listReady()) return;
+    if (promptMissing(batchInputs())) return;
     const list = names || shown().filter(canBatch);
     const order = kind === 'missing' ? list.filter(name => !hasImage(name)) : list;
     if (!order.length) return;
@@ -762,7 +878,7 @@ export function createPresetManageGallery({
     const fileBacked = canBatch(name) && name !== 'default';
     const queued = run && run.mode === st.mode && ['waiting', 'running'].includes(run.status[name]);
     const genTitle = isNai()
-      ? '이 프리셋 한 장을 일괄 생성 창의 메인 · 캐릭터 프롬프트 · 해상도로 그립니다(도는 중이면 대기열 끝에)'
+      ? '이 프리셋 한 장을 [썸네일 생성 설정] 창의 메인 · 캐릭터 프롬프트 · 해상도로 그립니다(도는 중이면 대기열 끝에)'
       : '임시 썸네일을 생성해 이 프리셋의 썸네일로 씁니다';
     const item = (act, label, enabled, title = '', danger = false) =>
       `<button type="button" class="result-context-item${danger ? ' danger' : ''}" role="menuitem" data-pm-act="${act}" ${enabled ? '' : 'disabled'} title="${esc(title)}"><span>${label}</span></button>`;
@@ -876,6 +992,10 @@ export function createPresetManageGallery({
     return `
       <input class="mod-input" type="search" aria-label="프리셋 검색" placeholder="이름 · Prefix · Postfix 검색 (쉼표 = 그리고)"
         title="이름 · Prefix · Postfix 본문에서 찾습니다. 쉼표로 나눈 낱말이 모두 들어 있어야 걸립니다." data-pm-q>
+      <div class="pm-groupbar" data-pm-groupbar role="group" aria-label="모델 갈래">${GROUP_TABS.map(([key, label]) =>
+        `<button type="button" class="pm-gbtn" data-pm-group="${key}" aria-pressed="false">${label}</button>`).join('')}
+        <div class="pm-subrow" data-pm-subrow hidden><select class="pm-sub" data-pm-sub data-native-select="1" aria-label="모델"
+          title="이 갈래 안에서 모델로 더 좁힙니다"></select></div></div>
       <div class="pm-filters"><button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-filter="all"></button>
         <button type="button" class="mod-btn-secondary mod-btn-compact" data-pm-filter="missing"></button>
         <span class="pm-grow"></span>
@@ -891,6 +1011,10 @@ export function createPresetManageGallery({
     // 검색 대상 = 이름 · Prefix · Postfix(12-02 사용자 지시). Auto-Hide 는 넣지 않는다 - 프리셋끼리 공유해 전부가 걸린다.
     st.hay = new Map(summaries.map(s => [String(s.name),
       [s.name, s.pre_prompt_preview, s.post_prompt_preview].map(v => String(v || '')).join('\n').toLocaleLowerCase()]));
+    st.model = new Map(summaries.map(s => {
+      const group = String(s.model_group || 'etc');
+      return [String(s.name), {group, sub: group === 'etc' ? (String(s.model_label || '') || NO_MODEL_KEY) : String(s.model_variant || '')}];
+    }));
   }
 
   /** 처음 그리기 - leftHost 는 위쪽(현재 프리셋 단추들) 아래에 붙일 자리, rightHost 는 오른쪽 칸. */
@@ -900,7 +1024,7 @@ export function createPresetManageGallery({
     st.mode = String(m.api_mode || '');
     st.names = names.slice();
     syncState(m);
-    if (modeChanged) { st.results = dict(); st.resultsMode = ''; st.batchable = null; st.query = ''; st.filter = 'all'; }
+    if (modeChanged) { st.results = dict(); st.resultsMode = ''; st.batchable = null; st.query = ''; st.filter = 'all'; st.group = 'all'; st.sub = 'all'; }
     if (!st.names.includes(st.selected)) st.selected = st.names.includes(st.current) ? st.current : st.names[0] || '';
     // 검색어는 갤러리의 st.query 가 그대로 이어진다 - previous(옛 마운트 때의 값)로 되돌리면 치던 글이 사라진다(Codex 리뷰 12-02).
     void previous;
@@ -915,6 +1039,14 @@ export function createPresetManageGallery({
       st.filter = btn.dataset.pmFilter; refreshLists();
     }));
     q('[data-pm-batch-toggle]').addEventListener('click', () => { void toggleBatch(); });
+    st.root.querySelectorAll('[data-pm-group]').forEach(btn => btn.addEventListener('click', () => {
+      // 갈래를 바꾸면 콤보는 '전체 모드'(Quick Preset 과 같다).
+      if (st.group === btn.dataset.pmGroup) return;
+      st.group = btn.dataset.pmGroup;
+      st.sub = 'all';
+      refreshLists();
+    }));
+    q('[data-pm-sub]').addEventListener('change', event => { st.sub = event.target.value || 'all'; refreshLists(); });
     q('[data-pm-grid]').addEventListener('click', event => {
       const card = event.target.closest('[data-pm-card]');
       if (card) select(card.dataset.pmCard);
@@ -942,6 +1074,9 @@ export function createPresetManageGallery({
     renderQueue();
     loadDetail();
     void loadResults();
+    // 그린 뒤에 잰다 - 웹 글꼴이 늦게 오면 단추 줄 폭이 바뀌니 한 번 더.
+    window.requestAnimationFrame?.(() => { if (mounted()) fitWindow(); });
+    document.fonts?.ready?.then(() => { if (mounted()) fitWindow(); });
     return st;
   }
 
@@ -950,10 +1085,16 @@ export function createPresetManageGallery({
     const prevCurrent = st.current;
     const prevThumbs = st.thumbs;
     const prevHay = st.hay;
+    const prevModel = st.model;
     syncState(m);
     if (!mounted()) return;
     // 저장으로 Prefix · Postfix 가 바뀌어 검색 결과가 달라질 수 있다 - 검색 중이면 목록을 다시 거른다.
-    const hayChanged = terms().length && st.names.some(name => prevHay.get(name) !== st.hay.get(name));
+    const hayChanged = (terms().length && st.names.some(name => prevHay.get(name) !== st.hay.get(name)))
+      || (st.group !== 'all' && st.names.some(name => {
+        const a = prevModel.get(name);
+        const b = st.model.get(name);
+        return (a?.group || '') !== (b?.group || '') || (a?.sub || '') !== (b?.sub || '');
+      }));
     const thumbChanged = [...st.thumbs].filter(([name, url]) => prevThumbs.get(name) !== url).map(([name]) => name);
     // 미생성 필터에서 그림이 생기거나 없어졌다 - 그 카드가 들어오거나 나가야 개수 · 대상과 그리드가 맞는다.
     if (hayChanged || (st.filter === 'missing' && thumbChanged.length)) { refreshLists(); renderDetailHead(); return; }

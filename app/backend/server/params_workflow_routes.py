@@ -15,7 +15,7 @@ from app.backend.server.search_runtime import (
     normalize_custom_parquet_frame,
     pool_provenance,
 )
-from core import comfyui_workflow_slots
+from core import comfyui_basic_profiles, comfyui_workflow_slots
 from core.custom_parquet_library import merge_recipe
 from core.web_session_context import WebSessionContext
 
@@ -155,6 +155,8 @@ def _comfyui_workflow_state_payload(context: WebSessionContext) -> dict[str, Any
         # 모드(Custom · Bypass)마다 마지막으로 쓴 워크플로 - 화면이 [되살리기] 를 그린다(core/comfyui_workflow_slots.py).
         "workflow_mode": "bypass" if (has_custom and is_bypass) else ("custom" if has_custom else "basic"),
         "slots": comfyui_workflow_slots.slots_summary(context),
+        # 기본 워크플로의 두 얼굴(기본 · Turbo)과 각 값 요약 - 메뉴의 [Turbo] 와 두 줄 요약(core/comfyui_basic_profiles.py).
+        "basic_profiles": comfyui_basic_profiles.summary(context),
     }
 
 
@@ -301,6 +303,49 @@ def _clear_comfyui_workflow(context: WebSessionContext) -> dict[str, Any]:
     with _workflow_switch_lock(context):
         # 지우기 전에 지금 것을 그 모드 칸에 - 기본으로 갔다 돌아와도 되살릴 수 있다. 못 쓰면 지우지 않는다(리뷰 #2).
         comfyui_workflow_slots.remember(context, strict=True)
+        # Turbo 였으면 Turbo 값을 칸에 넣고 Turbo 를 누르기 직전의 기본 값을 되살린다. ComfyUI 판일 때만 -
+        # 다른 모드 판에 ComfyUI 모델 · 샘플러를 쓰면 안 된다.
+        if _is_comfyui_mode(context) and comfyui_basic_profiles.active_profile(context) != "basic":
+            comfyui_basic_profiles.switch(context, "basic")
+        return _clear_active_workflow(context)
+
+
+def _is_comfyui_mode(context: WebSessionContext) -> bool:
+    return str(context.get_api_mode() or "").upper() == "COMFYUI"
+
+
+def _comfyui_model_options(context: WebSessionContext) -> list[str]:
+    cache = getattr(context, "remote_option_cache", None)
+    options = (cache or {}).get("COMFYUI") if isinstance(cache, dict) else None
+    return list((options or {}).get("options_model") or [])
+
+
+def _resolve_turbo_model(context: WebSessionContext) -> str | None:
+    """서버 모델 목록에서 가장 높은 anima-turbo. 받아 둔 목록에 없으면 한 번 새로 받는다(방금 깐 모델)."""
+    model = comfyui_basic_profiles.pick_turbo_model(_comfyui_model_options(context))
+    if model:
+        return model
+    try:
+        context.refresh_api_options("COMFYUI")
+    except Exception as exc:  # noqa: BLE001 - 못 받으면 '모델 없음' 으로 안내한다
+        print(f"[warn] comfyui model list refresh failed for turbo: {exc}", flush=True)
+        return None
+    return comfyui_basic_profiles.pick_turbo_model(_comfyui_model_options(context))
+
+
+def _switch_comfyui_turbo(context: WebSessionContext) -> dict[str, Any]:
+    """기본(내장 ANIMA) 워크플로로 가면서 Turbo 값을 넣는다. Turbo 모델이 없으면 아무것도 안 바꾼다."""
+    if not _is_comfyui_mode(context):
+        raise ValueError("ComfyUI mode is required")
+    model = _resolve_turbo_model(context)  # 네트워크 - 잠금 밖에서
+    if not model:
+        raise LookupError("anima-turbo 모델이 없습니다")
+    with _workflow_switch_lock(context):
+        if not _is_comfyui_mode(context):
+            raise ValueError("ComfyUI mode is required")
+        # 커스텀 · Bypass 를 쓰던 중이면 그 워크플로를 칸에 넣는다(기본 전환과 같다). 못 쓰면 멈춘다.
+        comfyui_workflow_slots.remember(context, strict=True)
+        comfyui_basic_profiles.switch(context, "turbo", turbo_model=model)
         return _clear_active_workflow(context)
 
 
@@ -486,8 +531,22 @@ def register_params_workflow_routes(
     async def api_comfyui_workflow_default():
         try:
             result = await run_in_thread(_clear_comfyui_workflow, session_context)
-        except comfyui_workflow_slots.SlotSaveError as exc:
+        except (comfyui_workflow_slots.SlotSaveError, comfyui_basic_profiles.ProfileSaveError) as exc:
             return JSONResponse({"ok": False, "code": "SLOT_SAVE_FAILED", "error": str(exc)}, status_code=500)
+        await broadcast_json(clients, result["workflow"])
+        await broadcast_json(clients, result["params"])
+        return result
+
+    @app.post("/api/comfyui/workflow/turbo")
+    async def api_comfyui_workflow_turbo():
+        try:
+            result = await run_in_thread(_switch_comfyui_turbo, session_context)
+        except LookupError as exc:
+            return JSONResponse({"ok": False, "code": "NO_TURBO_MODEL", "error": str(exc)}, status_code=404)
+        except (comfyui_workflow_slots.SlotSaveError, comfyui_basic_profiles.ProfileSaveError) as exc:
+            return JSONResponse({"ok": False, "code": "SLOT_SAVE_FAILED", "error": str(exc)}, status_code=500)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         await broadcast_json(clients, result["workflow"])
         await broadcast_json(clients, result["params"])
         return result

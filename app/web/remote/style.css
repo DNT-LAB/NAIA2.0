@@ -34349,3 +34349,17 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
   background: rgba(75,64,150,0.34);
   color: #fff;
 }
+
+/* ---- 기본 워크플로우 전환 옆 [Turbo](12-02): 제목 + 값 요약 두 줄 · 지금 쓰는 쪽 강조 ---- */
+.module-workflow-turbo {
+  padding: 2px 6px;
+  text-align: left;
+}
+.module-workflow-turbo .module-workflow-slot-name {
+  font-size: 9px;
+}
+.module-workflow-new-file.module-workflow-turbo.module-workflow-active {
+  border-color: rgba(199,125,186,0.78);
+  background: linear-gradient(135deg, rgba(91,82,214,0.95), rgba(124,106,239,0.92));
+  color: #fff;
+}

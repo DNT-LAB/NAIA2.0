@@ -323,6 +323,8 @@ export function createModuleLauncher({
   setWireFlowMode = null,
   getComfyUiWorkflowState,
   switchComfyUiWorkflowDefault,
+  // '기본 워크플로우 전환' 옆 [Turbo] - 기본 워크플로 + anima-turbo 모델 + Turbo 값(12-02).
+  switchComfyUiTurbo = null,
   uploadComfyUiWorkflow,
   uploadComfyUiFreeWorkflow,
   // 모드 단추 = 그 모드의 마지막 워크플로 되살리기(없으면 업로드) · 기억 칸 요약 다시 묻기(12-02).
@@ -443,7 +445,8 @@ export function createModuleLauncher({
     if (MOBILE_BLOCKED_MODULES.has(moduleId) && isNarrowViewport()) return true;
     if (moduleId === 'comfyui_workflow_default') {
       const state = typeof getComfyUiWorkflowState === 'function' ? getComfyUiWorkflowState() : null;
-      return !Boolean(state?.has_custom);
+      // 이미 기본(그리고 Turbo 아님)일 때만 막는다 - Turbo 에서 누르면 기본 값으로 돌아간다.
+      return !Boolean(state?.has_custom) && state?.basic_profiles?.active !== 'turbo';
     }
     return false;
   }
@@ -451,7 +454,8 @@ export function createModuleLauncher({
   function isActiveWorkflowMode(moduleId) {
     const state = typeof getComfyUiWorkflowState === 'function' ? getComfyUiWorkflowState() : null;
     const mode = state?.workflow_mode || (state?.has_custom ? 'custom' : 'basic');
-    return (moduleId === 'comfyui_workflow_default' && mode === 'basic')
+    const turbo = state?.basic_profiles?.active === 'turbo';
+    return (moduleId === 'comfyui_workflow_default' && mode === 'basic' && !turbo)
       || (moduleId === 'comfyui_workflow_upload' && mode === 'custom')
       || (moduleId === 'comfyui_workflow_free_upload' && mode === 'bypass');
   }
@@ -482,6 +486,54 @@ export function createModuleLauncher({
         button.setAttribute('aria-label', tip);
       }
     });
+  }
+
+  function profileText(values) {
+    if (!values) return '';
+    const parts = [];
+    if (values.steps !== undefined && values.steps !== null && values.steps !== '') parts.push(`${values.steps} step`);
+    const cfg = Number(values.cfg_scale);
+    if (values.cfg_scale !== undefined && values.cfg_scale !== null && Number.isFinite(cfg)) {
+      parts.push(`CFG ${Math.round(cfg * 100) / 100}`);
+    }
+    return parts.join(' · ');
+  }
+
+  // '기본 워크플로우 전환' 아래 기본 값 요약 · 옆 [Turbo] 아래 Turbo 값 요약 · 지금 쓰는 쪽 강조.
+  function updateWorkflowBasicRow() {
+    const row = root.querySelector('[data-workflow-basic-row]');
+    if (!row) return;
+    const state = typeof getComfyUiWorkflowState === 'function' ? getComfyUiWorkflowState() : null;
+    const profiles = state?.basic_profiles || null;
+    const basicText = profileText(profiles?.basic);
+    const turboText = profileText(profiles?.turbo) || '8 step · CFG 1';
+    const basicEl = row.querySelector('[data-workflow-basic-summary]');
+    if (basicEl) {
+      // 메뉴 폭(230px)에 [Turbo] 와 나란히 들어가게 값만 적는다 - '마지막:' 까지 붙이면 CFG 가 잘린다(라이브 실측).
+      basicEl.textContent = basicText;
+      basicEl.classList.toggle('hidden', !basicText);
+    }
+    const basicButton = row.querySelector('.module-btn[data-module]');
+    if (basicButton) {
+      const turboActive = profiles?.active === 'turbo';
+      const model = profiles?.basic?.model;
+      const tip = turboActive && basicText
+        ? `기본 워크플로로 돌아가며 마지막 기본 값을 되살립니다 - ${basicText}${model ? ` · ${model}` : ''}`
+        : (MODULE_REGISTRY.comfyui_workflow_default?.title || '');
+      basicButton.setAttribute('data-module-tooltip', tip);
+      basicButton.setAttribute('aria-label', tip);
+    }
+    const turboEl = row.querySelector('[data-workflow-turbo-summary]');
+    if (turboEl) turboEl.textContent = turboText;
+    const turboButton = row.querySelector('[data-workflow-turbo]');
+    if (turboButton) {
+      const mode = state?.workflow_mode || (state?.has_custom ? 'custom' : 'basic');
+      turboButton.classList.toggle('module-workflow-active', mode === 'basic' && profiles?.active === 'turbo');
+      const model = profiles?.turbo?.model;
+      const tip = `Turbo - 기본 워크플로 + ${model || 'anima-turbo 모델'} · ${turboText}. 누르기 전 기본 값은 따로 기억합니다`;
+      turboButton.setAttribute('data-module-tooltip', tip);
+      turboButton.setAttribute('aria-label', tip);
+    }
   }
 
   function isVisibleInMode(moduleId) {
@@ -552,6 +604,19 @@ export function createModuleLauncher({
             <input type="checkbox" data-wire-flow-toggle aria-label="Wire-Flow 모드">
             <span>켜기</span>
           </label>
+        </div>
+      `;
+    }
+    if (moduleId === 'comfyui_workflow_default') {
+      const tooltip = tooltipAttr(config.title);
+      return `
+        <div class="module-workflow-slot-row has-slot module-workflow-basic-row" data-workflow-basic-row>
+          <button type="button" class="module-btn module-menu-item module-workflow-slot-main" data-module="${moduleId}" aria-label="${tooltip}" data-module-tooltip="${tooltip}" data-module-static-disabled="0">
+            <span class="module-workflow-slot-text"><span>${config.label}</span><small class="module-workflow-slot-name hidden" data-workflow-basic-summary></small></span>
+          </button>
+          <button type="button" class="module-workflow-new-file module-workflow-turbo" data-workflow-turbo data-module-tooltip="Turbo">
+            <span class="module-workflow-slot-text"><span>Turbo</span><small class="module-workflow-slot-name" data-workflow-turbo-summary>8 step · CFG 1</small></span>
+          </button>
         </div>
       `;
     }
@@ -817,6 +882,7 @@ export function createModuleLauncher({
       button.classList.toggle('active', visible && moduleIsActive(moduleId));
     });
     updateWorkflowSlotRows();
+    updateWorkflowBasicRow();
     const wireFlowOn = Boolean(isWireFlowOn());
     const wfBadge = document.getElementById('badgeWireFlow');
     if (wfBadge) {
@@ -911,6 +977,13 @@ export function createModuleLauncher({
         const anchorRect = extItem.getBoundingClientRect();
         closeMenus();
         onExtensionItemClick?.(extItem.dataset.extItem, anchorRect);
+        return;
+      }
+      const turbo = event.target.closest('[data-workflow-turbo]');
+      if (turbo && root.contains(turbo)) {
+        event.preventDefault();
+        closeMenus();
+        switchComfyUiTurbo?.();
         return;
       }
       const newFile = event.target.closest('[data-workflow-new-file]');

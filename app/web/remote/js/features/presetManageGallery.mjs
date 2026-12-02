@@ -45,6 +45,11 @@ const CSS = `
 .pm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .pm-head > .mod-section-label { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-src { font-size: 11px; color: var(--text-dim); }
+.pm-src:empty, .pm-left [data-pm-status]:empty { display: none; }
+/* 고른 프리셋이 지금 프리셋과 다르면 이름을 연노랑 · [선택 프리셋 적용] 을 연보라로(12-02 사용자 지시) - 눌러야 바뀐다는 표시. */
+.pm-head > .mod-section-label.is-other { color: #f5d27a; }
+.pm-left [data-pm-apply]:not(:disabled) { background: rgba(127,119,221,0.28); border-color: #7f77dd; color: #e4e1fb; }
+.pm-left [data-pm-apply]:not(:disabled):hover { background: rgba(127,119,221,0.42); }
 .pm-filters { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
 .pm-filters .pm-grow { flex: 1 1 auto; }
 .pm-filters .is-on { border-color: var(--accent); color: var(--text-primary); background: rgba(88,76,170,0.35); }
@@ -351,6 +356,7 @@ export function createPresetManageGallery({
     const head = q('[data-pm-detail-name]');
     if (!head) return;
     head.textContent = st.selected ? `선택: ${st.selected}` : '선택한 프리셋 없음';
+    head.classList.toggle('is-other', Boolean(st.selected) && st.selected !== st.current);
     const apply = q('[data-pm-apply]');
     if (apply) apply.disabled = !st.detailReady || !st.selected || st.selected === st.current;
     const promote = q('[data-pm-promote]');
@@ -419,7 +425,8 @@ export function createPresetManageGallery({
         fields.appendChild(section);
         if (painted) attachFieldHighlight(textarea, section.querySelector('.pe-hl'), seq);
       }
-      if (status) status.textContent = `${name} · 저장된 내용 (편집 중인 값은 저장 후 다시 누르기)`;
+      // 다 불러왔으면 줄을 비운다(12-02 사용자 지시 - '저장된 내용 …' 안내 줄을 없앤다). 복사 · 오류 알림만 이 줄을 쓴다.
+      if (status) status.textContent = '';
       st.detailReady = true;
       renderDetailHead();
     } catch (error) {

@@ -258,15 +258,28 @@ class _Cond:
         return int(np.count_nonzero(np.logical_or.reduceat(tidmask[self._gathered], self._reduce_at)))
 
 
+# Extra 는 NAI 와 나머지 모드(WEBUI · COMFYUI)가 따로 갖는다(사용자 지시 2026-12-02) - 모델이 달라 덧붙이는 글도 다르다.
+# "extra" = NAI 몫(옛 저장본과 같은 열쇠) · "extra_other" = 나머지 모드 몫. 화면에는 지금 모드의 것 하나만 "extra" 로 보인다.
+EXTRA_KEYS = {"nai": "extra", "other": "extra_other"}
+
+
+def extra_bucket(mode):
+    return "nai" if str(mode or "").upper() == "NAI" else "other"
+
+
+def extra_key(mode):
+    return EXTRA_KEYS[extra_bucket(mode)]
+
+
 def new_state():
     return {"schema": SCHEMA, "gen": uuid.uuid4().hex, "rev": 0,
             "active": False, "saved_prompt": "", "include": [], "exclude": [],
-            "ratings": [], "tags": {"persons": [], "groups": []}, "extra": "", "drawn": None}
+            "ratings": [], "tags": {"persons": [], "groups": []}, "extra": "", "extra_other": "", "drawn": None}
 
 
 def _limits(state):
     if (len(state["include"]) > 16 or len(state["exclude"]) > 32
-            or len(state["tags"]["groups"]) > 7 or len(state["extra"]) > MAX_TEXT
+            or len(state["tags"]["groups"]) > 7 or any(len(state[k]) > MAX_TEXT for k in EXTRA_KEYS.values())
             or any(len(c["text"]) > 160 for z in ("include", "exclude") for c in state[z])):
         raise DraftError("too_many")
 
@@ -318,6 +331,9 @@ class DraftStore:
                 return new_state()
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and "extra_other" not in data:
+                    # 나누기 전 저장본 - 두 모드 모두 옛 Extra 로 시작한다(어느 쪽에서도 글을 잃지 않게)
+                    data["extra_other"] = data.get("extra", "")
                 _validate_state(data)
                 return data
             except (OSError, ValueError, KeyError, TypeError, AttributeError, DraftError) as exc:
@@ -372,7 +388,7 @@ def _validate_state(s):
     uuid.UUID(s["gen"])
     if type(s["rev"]) is not int or s["rev"] < 0:
         raise ValueError("rev")
-    if not isinstance(s["saved_prompt"], str) or not isinstance(s["extra"], str):
+    if not isinstance(s["saved_prompt"], str) or any(not isinstance(s[k], str) for k in EXTRA_KEYS.values()):
         raise ValueError("text")
     ids = set()
     for zone in ("include", "exclude"):
@@ -438,7 +454,7 @@ def _outputs(state):
     return own, gray, hits
 
 
-def build_row(state):
+def build_row(state, extra_key="extra"):
     own, gray, _ = _outputs(state)
     if state["drawn"]:
         kept = set(own) | {g["tag"] for g in gray if not g["dropped"]}
@@ -448,7 +464,7 @@ def build_row(state):
         tags = own
     rating = _rating_out(state)
     row = {"general": ", ".join(tags), "event_map_combo": True,
-           "draft_protected": own, "draft_extra": state["extra"]}
+           "draft_protected": own, "draft_extra": state[extra_key]}
     if rating:
         row["rating"] = RATING_ALIASES[rating]
     # With no unambiguous rating, omit it so the pipeline's default applies.
@@ -609,7 +625,7 @@ class EventMapDraft:
             clean = idx.by_id[tid] if tid is not None else clean
         return clean, exact, rating
 
-    def check(self, zone, text, *, state=None):
+    def check(self, zone, text, *, state=None, extra_key="extra"):
         state = state if state is not None else new_state()
         idx = self._index()
         clean, exact, rating = self._parse(text)
@@ -632,7 +648,7 @@ class EventMapDraft:
             out["hits"] = int(np.count_nonzero(mask))
             if not out["hits"]:
                 out["kind"] = "extra"
-                if len(state["extra"]) + len(clean) + (2 if state["extra"] else 0) > MAX_TEXT:
+                if len(state[extra_key]) + len(clean) + (2 if state[extra_key] else 0) > MAX_TEXT:
                     return blocked("too_many")
                 return out
             if any(_chip_key(c["text"], c["exact"]) == _chip_key(clean, exact)
@@ -661,17 +677,17 @@ class EventMapDraft:
             post = idx.post_tags(drawn["rid"], pinned=pinned, include_color=True)
             drawn.update(partition=post["partition"], post_tags=post["tags"])
 
-    def chips(self, state, op, *, base_rev=None, id=None, zone=None, text=None, exact=None):
+    def chips(self, state, op, *, base_rev=None, id=None, zone=None, text=None, exact=None, extra_key="extra"):
         candidate = _base(state, base_rev)
         self._index()
         if op == "add":
-            result = self.check(zone, text, state=state)
+            result = self.check(zone, text, state=state, extra_key=extra_key)
             if result["kind"] == "blocked":
                 reason = result["reason"]
                 # The wire error list has no permanent_excluded error (only a check reason).
                 raise DraftError("zero_match" if reason == "permanent_excluded" else reason)
             if result["kind"] == "extra":
-                candidate["extra"] += (", " if candidate["extra"] else "") + result["text"]
+                candidate[extra_key] += (", " if candidate[extra_key] else "") + result["text"]
                 return _finish(state, candidate)
             _chip(candidate, zone, result["text"], result["exact"])
         elif op == "replace":
@@ -758,11 +774,11 @@ class EventMapDraft:
         self._recheck(candidate)
         return _finish(state, candidate)
 
-    def extra(self, state, text, *, base_rev=None):
+    def extra(self, state, text, *, base_rev=None, extra_key="extra"):
         candidate = _base(state, base_rev)
         if not isinstance(text, str) or len(text) > MAX_TEXT:
             raise DraftError("too_many")
-        candidate["extra"] = text  # One original block, never split or expanded.
+        candidate[extra_key] = text  # One original block, never split or expanded.
         return _finish(state, candidate)
 
     def drawn(self, state, op, tag, *, base_rev=None):
@@ -1081,7 +1097,7 @@ class EventMapDraft:
                 items = ratings + positive + korean + [i for i in tag_items if i["hits"] == 0]
         return {"ok": True, "items": items, "counted": bool(counts or pool), "order": "pool" if pool else "global"}
 
-    def to_staging(self, state):
+    def to_staging(self, state, extra_key="extra"):
         _limits(state)
         if not state["include"]:
             raise DraftError("no_include")
@@ -1099,9 +1115,9 @@ class EventMapDraft:
             selected = selection(selected)
         except MapQueryError as exc:
             raise DraftError("too_many", "스테이징에 담기엔 칩이 많습니다.") from exc
-        return {"selection": selected, "extra": {"on": bool(state["extra"]), "text": state["extra"]}}
+        return {"selection": selected, "extra": {"on": bool(state[extra_key]), "text": state[extra_key]}}
 
-    def from_staging(self, state, item, *, base_rev=None):
+    def from_staging(self, state, item, *, base_rev=None, extra_key="extra"):
         """Only individual rows. Caller can report discarded(item) alongside state."""
         candidate = _base(state, base_rev)
         if not isinstance(item, dict) or item.get("kind") in ("bundle", "group") or "selection" not in item:
@@ -1128,16 +1144,16 @@ class EventMapDraft:
         candidate["ratings"] = [] if set(selected["ratings"]) == set(RATINGS) else selected["ratings"]
         candidate["tags"]["persons"] = [] if set(selected["persons"]) == set(PERSON_GROUPS) else selected["persons"]
         own = item.get("extra") or {}
-        candidate["extra"] = own.get("text", "") if own.get("on") is True else ""
+        candidate[extra_key] = own.get("text", "") if own.get("on") is True else ""
         return _finish(state, candidate)
 
     @staticmethod
     def discarded(item):
         return ["compress"] if any(k.startswith("compress") for k in item.get("selection", {})) else []
 
-    def from_staging_id(self, state, staging, item_id, *, base_rev=None):
+    def from_staging_id(self, state, staging, item_id, *, base_rev=None, extra_key="extra"):
         item = next((r for r in staging.list()["items"] if r["id"] == item_id), None)
-        return self.from_staging(state, item, base_rev=base_rev)
+        return self.from_staging(state, item, base_rev=base_rev, extra_key=extra_key)
 
 
 # UNIT 2: session wiring. The data operations above remain copy-on-write.
@@ -1194,19 +1210,27 @@ class DraftSession:
             except DraftError:
                 self.state = candidate   # 못 적어도 이번 실행은 꺼진 채 - 다음 저장이 덮는다
 
+    def _extra_key(self):
+        return extra_key(self.context.get_api_mode())
+
     def snapshot(self):
         from core.headless_random_prompt_service import pipeline_swap_lock
         from core.prompt_processor import _protected_key
         with pipeline_swap_lock(self.context), self.lock:
+            bucket = extra_bucket(self.context.get_api_mode())
             derived = self.engine.derive(self.state)
             metadata = getattr(getattr(self.context, "current_prompt_context", None), "metadata", {})
             after = metadata.get("draft_after_pe")
             if after is not None:
                 for gray in derived["gray"]:
                     gray["pe_hidden"] = _protected_key(gray["tag"]) not in after
+            # 화면은 지금 모드의 Extra 하나만 본다 - "extra" 에 그 글을, "extra_bucket" 에 어느 몫인지를 싣는다
+            state = {k: deepcopy(v) for k, v in self.state.items()
+                     if k not in ("schema", "gen", "rev") and k not in EXTRA_KEYS.values()}
+            state.update(extra=self.state[EXTRA_KEYS[bucket]], extra_bucket=bucket)
             return {"ok": True, "gen": self.state["gen"], "rev": self.state["rev"],
                     "available": derived["remaining"] is not None,
-                    "state": {k: deepcopy(v) for k, v in self.state.items() if k not in ("schema", "gen", "rev")},
+                    "state": state,
                     "derived": derived, "prompt": str(getattr(self.context, "prompt_text", "") or "")}
 
     def _backup(self):
@@ -1247,7 +1271,7 @@ class DraftSession:
             self.state = candidate
             if candidate["active"]:
                 result = random_service(self.context).generate_from_source_row(
-                    build_row(candidate), source="event_map_draft", update_context=True,
+                    build_row(candidate, self._extra_key()), source="event_map_draft", update_context=True,
                     roll_characters=roll_characters, random_request_id=request_id,
                     overrides={**(overrides or {}), "wildcard_standalone": False})
                 if not result.success:
@@ -1302,7 +1326,8 @@ class DraftSession:
             if action == "check":
                 if not isinstance(body.get("zone"), str) or not isinstance(body.get("text"), str):
                     raise DraftError("too_many", "요청 형식을 확인해주세요.")
-                return self.engine.check(body.get("zone"), body.get("text"), state=state), []
+                return self.engine.check(body.get("zone"), body.get("text"), state=state,
+                                         extra_key=self._extra_key()), []
             suggestions = self.engine.suggest(body.get("q"), body.get("zone", "include"), state=state,
                                               counts=body.get("counts", True) is not False)
             for item in suggestions["items"]:
@@ -1375,7 +1400,7 @@ class DraftSession:
                 ctx.save_remote_ui_state()
                 messages.append({"type": "event_map_random_link", **link_state(ctx)})
             elif action == "to-staging":
-                value = self.engine.to_staging(state)
+                value = self.engine.to_staging(state, self._extra_key())
                 from core.event_map.library import EventMapLibrary
                 data = staging_store(ctx).add_many([value["selection"]], extras=[value["extra"]])
                 identity = EventMapLibrary._identity(value["selection"])
@@ -1389,18 +1414,24 @@ class DraftSession:
                 if base is not None and type(base) is not int:
                     raise DraftError("too_many")
                 _base(state, base)
+                key = self._extra_key()
                 if action == "chips":
-                    candidate = self.engine.chips(state, body.get("op"), base_rev=base,
+                    candidate = self.engine.chips(state, body.get("op"), base_rev=base, extra_key=key,
                         **{k: body.get(k) for k in ("id", "zone", "text", "exact")})
-                    if candidate["extra"] != state["extra"]:
+                    if candidate[key] != state[key]:
                         extras["routed"] = "extra"
                 elif action == "extra":
-                    candidate = self.engine.extra(state, body.get("text"), base_rev=base)
+                    # 화면이 어느 몫의 글을 고쳤는지 함께 보낸다 - 저장이 모드 전환과 엇갈려도 다른 모드 몫에 쓰지 않게
+                    bucket = body.get("bucket")
+                    if bucket is not None and bucket not in EXTRA_KEYS:
+                        raise DraftError("too_many", "요청 형식을 확인해주세요.")
+                    candidate = self.engine.extra(state, body.get("text"), base_rev=base,
+                                                  extra_key=EXTRA_KEYS[bucket] if bucket else key)
                 elif action == "drawn":
                     candidate = self.engine.drawn(state, body.get("op"), body.get("tag"), base_rev=base)
                 elif action == "from-staging":
                     item = next((r for r in staging_store(ctx).list()["items"] if r["id"] == body.get("item_id")), None)
-                    candidate = self.engine.from_staging(state, item)
+                    candidate = self.engine.from_staging(state, item, extra_key=key)
                     dropped = self.engine.discarded(item)
                     if dropped:
                         extras["dropped"] = dropped

@@ -188,7 +188,7 @@ export function initDraftMode({
       <div class="dr-chips" data-dr-chips="exclude"></div>
     </div>
     <div class="dr-zone dr-zone--extra">
-      <div class="dr-zh"><span class="dr-zt">Extra</span></div>
+      <div class="dr-zh"><span class="dr-zt" data-dr-extra-label>Extra</span></div>
       <textarea class="dr-extra-text" data-dr-extra rows="2" maxlength="2000" spellcheck="false" aria-label="Extra Prompt"
         placeholder="고정적으로 추가하고 싶은 태그를 자유롭게 작성합니다."></textarea>
     </div>
@@ -261,6 +261,9 @@ export function initDraftMode({
   // 폭이 바뀌면 줄 수도 바뀐다
   if (typeof ResizeObserver !== 'undefined' && host) new ResizeObserver(() => fitExtra()).observe(host);
   let extraShown = null;   // 칸에 마지막으로 반영한 서버 Extra - 칸의 글이 이것과 다르면 아직 저장 못 한 사용자 글
+  // 칸의 글이 어느 모드 몫인가(nai = NAI · other = WEBUI · ComfyUI - 사용자 지시 12-02). 모드가 바뀌면 서버가 다른 몫을 보낸다
+  let extraBucket = null;
+  const extraLabel = board.querySelector('[data-dr-extra-label]');
   const sumEl = board.querySelector('[data-dr-sum]');
   // 자동완성 목록은 화면 위 고정(body)이다 - 판 안에 두면 판의 가로 넘침에 잘려 넓힐 수 없다(사용자 지시 11-11: 펼치기 모드).
   // 줄 = [종류][태그][수]. 아래 띠의 [펼치기] 를 누르면 넓어지고 태그 아래에 설명이 두 줄까지 보인다. 고른 모드는 브라우저에 기억한다.
@@ -720,6 +723,23 @@ export function initDraftMode({
     // 저장 못 한 Extra(칸의 글 != 마지막으로 받은 서버 글)는 덮지 않는다 - 저장이 409 로 실패하면 request() 가 오류 응답의
     // 스냅숏을 먼저 그려 친 글이 옛 값으로 사라졌다(Codex 재리뷰 11-07). 저장되면(서버 글 = 칸의 글) 다시 서버를 따른다.
     const extraText = String(snap?.state?.extra || '');
+    const bucket = snap?.state?.extra_bucket || 'nai';
+    if (extraBucket !== null && bucket !== extraBucket) {
+      // 모드가 바뀌었다 - 저장 못 한 글은 **원래 몫에** 저장하고(새 몫에 쓰지 않는다) 칸은 새 몫의 글로 바꾼다
+      if (extraShown !== null && extraEl.value !== extraShown) {
+        const text = extraEl.value, was = extraBucket;
+        edit('/draft/extra', { text, bucket: was })
+          .catch(error => showToast(error.message || 'Extra 를 저장하지 못했습니다', 'error'));
+      }
+      extraEl.value = extraText;
+      extraShown = extraText;
+    }
+    extraBucket = bucket;
+    if (extraLabel) {
+      extraLabel.title = bucket === 'nai'
+        ? 'NAI 모드의 Extra - WEBUI · ComfyUI 는 따로 저장됩니다'
+        : 'WEBUI · ComfyUI 모드의 Extra - NAI 는 따로 저장됩니다';
+    }
     const extraUnsaved = extraShown !== null && extraEl.value !== extraShown;
     if (extraEl !== document.activeElement && !extraUnsaved && extraEl.value !== extraText) extraEl.value = extraText;
     if (extraEl.value === extraText) extraShown = extraText;   // 칸이 실제로 서버 글을 보일 때만(포커스 중엔 안 썼다 - Codex 3차)
@@ -1149,7 +1169,8 @@ export function initDraftMode({
     if (!active()) return true;
     const text = extraEl.value;
     if (text === String(snap?.state?.extra || '')) return true;
-    try { receive(await edit('/draft/extra', { text })); }
+    const bucket = extraBucket || snap?.state?.extra_bucket || 'nai';
+    try { receive(await edit('/draft/extra', { text, bucket })); }
     catch (error) { showToast(error.message || 'Extra 를 저장하지 못했습니다', 'error'); return false; }
     // 저장 응답보다 새 스냅숏(다른 탭)이 먼저 와서 칸과 서버 글이 다르면 이어서 하지 않는다(Codex 4차 11-07)
     if (extraEl.value !== String(snap?.state?.extra || '')) {

@@ -6965,8 +6965,14 @@ function normalizeComfyUiWorkflowState(m = {}) {
     : Boolean(m.comfyui_workflow_has_custom);
   const workflowType = state.workflow_type || m.comfyui_workflow_type || '';
   const isBypass = isComfyUiBypassWorkflowType(workflowType);
+  // 모드(Custom · Bypass)마다 마지막으로 쓴 워크플로 요약. params 방송에는 없다 - 마지막에 안 것을 이어 간다.
+  const slots = state.slots && typeof state.slots === 'object'
+    ? state.slots
+    : (comfyuiWorkflowState?.slots || null);
   return {
     has_custom: hasCustom,
+    workflow_mode: hasCustom ? (isBypass ? 'bypass' : 'custom') : 'basic',
+    slots,
     workflow_label: isBypass
       ? 'Bypass Workflow'
       : (state.workflow_label || m.comfyui_workflow_label || (hasCustom ? 'Custom Workflow' : 'Basic Workflow')),
@@ -7081,10 +7087,31 @@ function updateRandomPromptWeightRow(mode, samplingMode = null) {
 }
 
 function onComfyUiWorkflowState(m) {
+  const previousMode = comfyuiWorkflowState?.workflow_mode;
   comfyuiWorkflowState = normalizeComfyUiWorkflowState(m);
   applyComfyUiFreeParamLock();
   if (moduleBadges) moduleBadges.updateComfyUiWorkflowState(comfyuiWorkflowState);
   if (moduleLauncherControl) moduleLauncherControl.updateState();
+  const carriesSlots = Boolean((m?.comfyui_workflow && typeof m.comfyui_workflow === 'object' ? m.comfyui_workflow : m)?.slots);
+  if (!carriesSlots && (!comfyuiWorkflowState.slots || previousMode !== comfyuiWorkflowState.workflow_mode)) {
+    refreshComfyUiWorkflowSlots();
+  }
+}
+
+let comfyUiWorkflowSlotsFetch = null;
+// 기억 칸 요약을 서버에 묻는다(워크플로 본문은 안 온다). 겹친 호출은 하나로 묶는다.
+function refreshComfyUiWorkflowSlots() {
+  if (comfyUiWorkflowSlotsFetch) return comfyUiWorkflowSlotsFetch;
+  comfyUiWorkflowSlotsFetch = fetch('/api/comfyui/workflow/state')
+    .then(response => (response.ok ? response.json() : null))
+    .then(data => {
+      if (!data || !data.slots || typeof data.slots !== 'object') return;
+      comfyuiWorkflowState = {...comfyuiWorkflowState, slots: data.slots};
+      if (moduleLauncherControl) moduleLauncherControl.updateState();
+    })
+    .catch(() => {})
+    .finally(() => { comfyUiWorkflowSlotsFetch = null; });
+  return comfyUiWorkflowSlotsFetch;
 }
 
 function updateParams(m) {
@@ -8113,7 +8140,10 @@ async function uploadComfyUiWorkflowFile(file, {free = false} = {}) {
   try {
     const response = await fetch(free ? '/api/comfyui/workflow/bypass/upload' : '/api/comfyui/workflow/upload', {
       method: 'POST',
-      headers: {'Content-Type': file.type || 'application/octet-stream'},
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-NAIA-Workflow-Name': encodeURIComponent(String(file.name || '')),
+      },
       body: file,
     });
     const data = await readJsonResponse(response);
@@ -8124,6 +8154,41 @@ async function uploadComfyUiWorkflowFile(file, {free = false} = {}) {
     showToast(free ? 'Bypass Workflow enabled' : 'Custom Workflow enabled', 'success');
   } catch (error) {
     showToast(error?.message || 'Workflow upload failed', 'error');
+  }
+}
+
+// 메뉴의 [커스텀 워크플로우] · [커스텀 워크플로우 (Bypass)] - 그 모드에서 마지막으로 쓴 워크플로가 있으면
+// 바로 되살리고, 없거나 이미 그 모드면 지금처럼 파일 창을 연다(새 파일은 옆 [새 파일] 단추 · 사용자 결정 12-02).
+async function selectComfyUiWorkflowMode(kind) {
+  const mode = kind === 'bypass' ? 'bypass' : 'custom';
+  const upload = mode === 'bypass' ? uploadComfyUiFreeWorkflow : uploadComfyUiWorkflow;
+  if ((currentMode || modeSelect.value) !== 'COMFYUI') {
+    showToast('ComfyUI mode is required', 'error');
+    return;
+  }
+  if (comfyuiWorkflowState?.workflow_mode === mode || !comfyuiWorkflowState?.slots?.[mode]) {
+    upload();
+    return;
+  }
+  try {
+    const response = await fetch('/api/comfyui/workflow/restore', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mode}),
+    });
+    const data = await readJsonResponse(response);
+    if (response.status === 404) {
+      // 서버에 기억이 없다(다른 창이 지웠다 등) - 파일 창으로.
+      refreshComfyUiWorkflowSlots();
+      upload();
+      return;
+    }
+    if (!response.ok || data.ok === false) throw new Error(data.error || 'Workflow switch failed');
+    applyComfyUiWorkflowResponse(data);
+    const name = data?.workflow?.slots?.[mode]?.file_name;
+    showToast(`${mode === 'bypass' ? 'Bypass' : 'Custom'} Workflow restored${name ? `: ${name}` : ''}`, 'success');
+  } catch (error) {
+    showToast(error?.message || 'Workflow switch failed', 'error');
   }
 }
 
@@ -13362,7 +13427,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261121-webui-lora')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261202-wfslot')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,
@@ -13388,6 +13453,8 @@ const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261121-
       switchComfyUiWorkflowDefault,
       uploadComfyUiWorkflow,
       uploadComfyUiFreeWorkflow,
+      selectComfyUiWorkflowMode,
+      refreshComfyUiWorkflowSlots,
       openComfyUiWeb,
       setModuleParam,
       naiReferenceBlocked: () => naiModelBlocksReference(),

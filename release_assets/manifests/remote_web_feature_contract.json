@@ -260,6 +260,7 @@
       "source_files": [
         "core/web_session_app.py",
         "app/backend/server/params_workflow_routes.py",
+        "core/comfyui_workflow_slots.py",
         "app/backend/server/webui_routes.py",
         "core/webui_custom_payload.py",
         "core/webui_prompt_tokens.py",
@@ -288,7 +289,8 @@
         {"method": "POST", "path": "/api/comfyui/workflow/upload", "smoke": "state_mutation"},
         {"method": "POST", "path": "/api/comfyui/workflow/bypass/upload", "smoke": "state_mutation"},
         {"method": "POST", "path": "/api/comfyui/workflow/free/upload", "smoke": "state_mutation"},
-        {"method": "POST", "path": "/api/comfyui/workflow/default", "smoke": "state_mutation"}
+        {"method": "POST", "path": "/api/comfyui/workflow/default", "smoke": "state_mutation"},
+        {"method": "POST", "path": "/api/comfyui/workflow/restore", "smoke": "state_mutation"}
       ]
     },
     {

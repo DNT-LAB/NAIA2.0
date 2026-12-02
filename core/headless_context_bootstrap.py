@@ -50,6 +50,14 @@ def initialize_web_session_context(context: Any) -> None:
     initialize_desktop_compatibility(context)
     initialize_runtime_state(context)
     apply_remote_ui_state(context)
+    # 옛 판(기억 칸 없음)에서 쓰던 ComfyUI 워크플로를 그 모드 칸으로 이어받는다 - 첫 프리셋 적용 · 모드
+    # 전환이 덮기 전에(core/comfyui_workflow_slots.py).
+    try:
+        from core import comfyui_workflow_slots
+
+        comfyui_workflow_slots.remember_comfyui_plane(context)
+    except Exception as exc:  # noqa: BLE001 - 기억 칸 실패가 기동을 막으면 안 된다
+        print(f"[warn] comfyui workflow slot seed skipped: {exc}", flush=True)
     ensure_first_run_recommended_preset(context)
     # Restore bypasses set_param("model"). Reuse its capability-based cleanup
     # before the first module snapshot; future model support needs no V5 special case.

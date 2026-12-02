@@ -325,6 +325,9 @@ export function createModuleLauncher({
   switchComfyUiWorkflowDefault,
   uploadComfyUiWorkflow,
   uploadComfyUiFreeWorkflow,
+  // 모드 단추 = 그 모드의 마지막 워크플로 되살리기(없으면 업로드) · 기억 칸 요약 다시 묻기(12-02).
+  selectComfyUiWorkflowMode = null,
+  refreshComfyUiWorkflowSlots = null,
   openComfyUiWeb,
   setModuleParam,
   naiReferenceBlocked = () => false,
@@ -447,9 +450,38 @@ export function createModuleLauncher({
 
   function isActiveWorkflowMode(moduleId) {
     const state = typeof getComfyUiWorkflowState === 'function' ? getComfyUiWorkflowState() : null;
-    const hasCustom = Boolean(state?.has_custom);
-    return (moduleId === 'comfyui_workflow_default' && !hasCustom)
-      || (moduleId === 'comfyui_workflow_upload' && hasCustom);
+    const mode = state?.workflow_mode || (state?.has_custom ? 'custom' : 'basic');
+    return (moduleId === 'comfyui_workflow_default' && mode === 'basic')
+      || (moduleId === 'comfyui_workflow_upload' && mode === 'custom')
+      || (moduleId === 'comfyui_workflow_free_upload' && mode === 'bypass');
+  }
+
+  const WORKFLOW_SLOT_KIND = {comfyui_workflow_upload: 'custom', comfyui_workflow_free_upload: 'bypass'};
+
+  // 모드 단추 아래 "마지막: 파일이름" · 옆 [새 파일]. 기억이 없으면 둘 다 숨긴다(단추가 곧 업로드).
+  function updateWorkflowSlotRows() {
+    const state = typeof getComfyUiWorkflowState === 'function' ? getComfyUiWorkflowState() : null;
+    root.querySelectorAll('[data-workflow-slot-row]').forEach(row => {
+      const kind = row.dataset.workflowSlotRow;
+      const slot = state?.slots?.[kind] || null;
+      const nameEl = row.querySelector('[data-workflow-slot-name]');
+      const newFile = row.querySelector('[data-workflow-new-file]');
+      const name = slot ? (slot.file_name || '(이름 없음)') : '';
+      if (nameEl) {
+        nameEl.textContent = slot ? `마지막: ${name}` : '';
+        nameEl.classList.toggle('hidden', !slot);
+      }
+      if (newFile) newFile.classList.toggle('hidden', !slot);
+      row.classList.toggle('has-slot', Boolean(slot));
+      const button = row.querySelector('.module-btn[data-module]');
+      if (button) {
+        const config = MODULE_REGISTRY[button.dataset.module];
+        const active = (state?.workflow_mode || '') === kind;
+        const tip = slot && !active ? `마지막 워크플로 되살리기 - ${name}` : (config?.title || '');
+        button.setAttribute('data-module-tooltip', tip);
+        button.setAttribute('aria-label', tip);
+      }
+    });
   }
 
   function isVisibleInMode(moduleId) {
@@ -520,6 +552,18 @@ export function createModuleLauncher({
             <input type="checkbox" data-wire-flow-toggle aria-label="Wire-Flow 모드">
             <span>켜기</span>
           </label>
+        </div>
+      `;
+    }
+    if (WORKFLOW_SLOT_KIND[moduleId]) {
+      const kind = WORKFLOW_SLOT_KIND[moduleId];
+      const tooltip = tooltipAttr(config.title);
+      return `
+        <div class="module-workflow-slot-row" data-workflow-slot-row="${kind}">
+          <button type="button" class="module-btn module-menu-item module-workflow-slot-main" data-module="${moduleId}" aria-label="${tooltip}" data-module-tooltip="${tooltip}" data-module-static-disabled="0">
+            <span class="module-workflow-slot-text"><span>${config.label}</span><small class="module-workflow-slot-name hidden" data-workflow-slot-name></small></span>
+          </button>
+          <button type="button" class="module-workflow-new-file hidden" data-workflow-new-file="${kind}" data-module-tooltip="새 워크플로 파일 올리기 - 이 모드의 기억을 새 파일로 바꿉니다">새 파일</button>
         </div>
       `;
     }
@@ -619,6 +663,8 @@ export function createModuleLauncher({
     closeMenus(categoryId);
     category.classList.toggle('menu-open', willOpen);
     updateState();
+    // 프리셋 적용은 서버에서 기억 칸을 바꾼다 - 메뉴를 열 때 "마지막: …" 을 새로 받는다.
+    if (willOpen && categoryId === 'comfyui_tools') refreshComfyUiWorkflowSlots?.();
   }
 
   function launchModule(moduleId) {
@@ -640,9 +686,11 @@ export function createModuleLauncher({
     } else if (config.action === 'comfyui_workflow_default') {
       switchComfyUiWorkflowDefault?.();
     } else if (config.action === 'comfyui_workflow_upload') {
-      uploadComfyUiWorkflow?.();
+      if (selectComfyUiWorkflowMode) selectComfyUiWorkflowMode('custom');
+      else uploadComfyUiWorkflow?.();
     } else if (config.action === 'comfyui_workflow_free_upload') {
-      uploadComfyUiFreeWorkflow?.();
+      if (selectComfyUiWorkflowMode) selectComfyUiWorkflowMode('bypass');
+      else uploadComfyUiFreeWorkflow?.();
     } else if (config.action === 'comfyui_open_web') {
       openComfyUiWeb?.();
     } else if (config.action === 'webui_lora') {
@@ -768,6 +816,7 @@ export function createModuleLauncher({
       button.disabled = blocked;
       button.classList.toggle('active', visible && moduleIsActive(moduleId));
     });
+    updateWorkflowSlotRows();
     const wireFlowOn = Boolean(isWireFlowOn());
     const wfBadge = document.getElementById('badgeWireFlow');
     if (wfBadge) {
@@ -862,6 +911,14 @@ export function createModuleLauncher({
         const anchorRect = extItem.getBoundingClientRect();
         closeMenus();
         onExtensionItemClick?.(extItem.dataset.extItem, anchorRect);
+        return;
+      }
+      const newFile = event.target.closest('[data-workflow-new-file]');
+      if (newFile && root.contains(newFile)) {
+        event.preventDefault();
+        closeMenus();
+        if (newFile.dataset.workflowNewFile === 'bypass') uploadComfyUiFreeWorkflow?.();
+        else uploadComfyUiWorkflow?.();
         return;
       }
       const moduleButton = event.target.closest('.module-btn[data-module]');

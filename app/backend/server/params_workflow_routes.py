@@ -15,6 +15,7 @@ from app.backend.server.search_runtime import (
     normalize_custom_parquet_frame,
     pool_provenance,
 )
+from core import comfyui_workflow_slots
 from core.custom_parquet_library import merge_recipe
 from core.web_session_context import WebSessionContext
 
@@ -151,7 +152,21 @@ def _comfyui_workflow_state_payload(context: WebSessionContext) -> dict[str, Any
         "model_compat": context.remote_params.get("comfyui_workflow_model_compat"),
         "locked_loader_class": context.remote_params.get("comfyui_workflow_locked_loader_class"),
         "locked_model_display": context.remote_params.get("comfyui_workflow_locked_model_display"),
+        # 모드(Custom · Bypass)마다 마지막으로 쓴 워크플로 - 화면이 [되살리기] 를 그린다(core/comfyui_workflow_slots.py).
+        "workflow_mode": "bypass" if (has_custom and is_bypass) else ("custom" if has_custom else "basic"),
+        "slots": comfyui_workflow_slots.slots_summary(context),
     }
+
+
+def _workflow_file_name(req: Request) -> str | None:
+    """업로드한 파일 이름(기억 칸 표시용) - 화면이 X-NAIA-Workflow-Name 에 encodeURIComponent 로 싣는다."""
+    from urllib.parse import unquote
+
+    raw = str(req.headers.get("x-naia-workflow-name") or "").strip()
+    if not raw:
+        return None
+    name = Path(unquote(raw)).name.strip()
+    return name[:200] or None
 
 
 def _extract_comfyui_workflow_metadata_from_image(image_bytes: bytes) -> dict[str, Any]:
@@ -185,6 +200,7 @@ def _apply_comfyui_workflow_metadata(
     metadata: dict[str, Any] | None,
     *,
     workflow_mode: str = "custom",
+    file_name: str | None = None,
 ) -> dict[str, Any]:
     from core.comfyui_workflow_manager import ComfyUIWorkflowManager
 
@@ -206,6 +222,8 @@ def _apply_comfyui_workflow_metadata(
         raise ValueError("ComfyUI workflow metadata is invalid")
     workflow_type = node_map.get("workflow_type")
     is_bypass = str(workflow_type or "").strip().lower() in {"bypass", "free"}
+    # 덮어쓰기 전에 지금 것을 그 모드 칸에 - Custom 을 쓰다 Bypass 를 올려도 Custom 이 남는다.
+    comfyui_workflow_slots.remember(context)
     context.remote_params["comfyui_workflow"] = workflow
     context.remote_params["_comfyui_workflow_ui"] = manager.user_workflow_ui
     context.remote_params["comfyui_workflow_has_custom"] = True
@@ -215,6 +233,16 @@ def _apply_comfyui_workflow_metadata(
     context.remote_params["comfyui_workflow_node_map"] = dict(node_map)
     context.remote_params["comfyui_workflow_locked_loader_class"] = node_map.get("locked_loader_class")
     context.remote_params["comfyui_workflow_locked_model_display"] = node_map.get("locked_model_display")
+    comfyui_workflow_slots.remember(context, file_name=file_name)
+    return _comfyui_workflow_changed_response(context)
+
+
+def _comfyui_workflow_changed_response(context: WebSessionContext) -> dict[str, Any]:
+    # 재시작 뒤에도 지금 모드가 남게 바로 저장한다(전엔 다음 이미지 저장 때까지 디스크에 없었다).
+    try:
+        context.save_remote_ui_state()
+    except Exception as exc:  # noqa: BLE001 - 저장 실패가 전환을 되돌리면 안 된다
+        print(f"[warn] remote ui state save failed after workflow switch: {exc}", flush=True)
     context.publish("comfyui_workflow_changed", _comfyui_workflow_state_payload(context))
     return {
         "ok": True,
@@ -223,7 +251,24 @@ def _apply_comfyui_workflow_metadata(
     }
 
 
+def _restore_comfyui_workflow(context: WebSessionContext, kind: str) -> dict[str, Any]:
+    """그 모드(custom · bypass)에서 마지막으로 쓴 워크플로를 지금 자리에 되살린다."""
+    kind = str(kind or "").strip().lower()
+    if kind == "free":
+        kind = "bypass"
+    if kind not in comfyui_workflow_slots.SLOT_KINDS:
+        raise ValueError(f"Unknown workflow mode: {kind}")
+    entry = comfyui_workflow_slots.load_slots(context).get(kind)
+    if entry is None:
+        raise LookupError(f"No remembered {kind} workflow")
+    comfyui_workflow_slots.remember(context)
+    comfyui_workflow_slots.apply_entry(context.remote_params, entry)
+    return _comfyui_workflow_changed_response(context)
+
+
 def _clear_comfyui_workflow(context: WebSessionContext) -> dict[str, Any]:
+    # 지우기 전에 지금 것을 그 모드 칸에 - 기본으로 갔다 돌아와도 되살릴 수 있다.
+    comfyui_workflow_slots.remember(context)
     for key in (
         "comfyui_workflow",
         "_comfyui_workflow_ui",
@@ -236,12 +281,7 @@ def _clear_comfyui_workflow(context: WebSessionContext) -> dict[str, Any]:
         "comfyui_workflow_locked_model_display",
     ):
         context.remote_params.pop(key, None)
-    context.publish("comfyui_workflow_changed", _comfyui_workflow_state_payload(context))
-    return {
-        "ok": True,
-        "workflow": _comfyui_workflow_state_payload(context),
-        "params": context.generation_param_schema_payload(),
-    }
+    return _comfyui_workflow_changed_response(context)
 
 
 def _uploaded_recipe(content: bytes, filename: str) -> dict[str, Any]:
@@ -373,7 +413,10 @@ def register_params_workflow_routes(
         image_bytes = await req.body()
         try:
             metadata = await run_in_thread(_extract_comfyui_workflow_metadata_from_image, image_bytes)
-            result = await run_in_thread(_apply_comfyui_workflow_metadata, session_context, metadata, workflow_mode="custom")
+            result = await run_in_thread(
+                _apply_comfyui_workflow_metadata, session_context, metadata,
+                workflow_mode="custom", file_name=_workflow_file_name(req),
+            )
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         await broadcast_json(clients, result["workflow"])
@@ -385,7 +428,10 @@ def register_params_workflow_routes(
         image_bytes = await req.body()
         try:
             metadata = await run_in_thread(_extract_comfyui_workflow_metadata_from_image, image_bytes)
-            result = await run_in_thread(_apply_comfyui_workflow_metadata, session_context, metadata, workflow_mode="bypass")
+            result = await run_in_thread(
+                _apply_comfyui_workflow_metadata, session_context, metadata,
+                workflow_mode="bypass", file_name=_workflow_file_name(req),
+            )
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         await broadcast_json(clients, result["workflow"])
@@ -399,6 +445,23 @@ def register_params_workflow_routes(
     @app.post("/api/comfyui/workflow/default")
     async def api_comfyui_workflow_default():
         result = await run_in_thread(_clear_comfyui_workflow, session_context)
+        await broadcast_json(clients, result["workflow"])
+        await broadcast_json(clients, result["params"])
+        return result
+
+    @app.post("/api/comfyui/workflow/restore")
+    async def api_comfyui_workflow_restore(req: Request):
+        try:
+            body = await req.json()
+        except Exception:
+            body = {}
+        kind = body.get("mode") if isinstance(body, dict) else None
+        try:
+            result = await run_in_thread(_restore_comfyui_workflow, session_context, str(kind or ""))
+        except LookupError as exc:
+            return JSONResponse({"ok": False, "code": "NO_SLOT", "error": str(exc)}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         await broadcast_json(clients, result["workflow"])
         await broadcast_json(clients, result["params"])
         return result

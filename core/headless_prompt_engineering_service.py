@@ -1300,6 +1300,11 @@ class HeadlessPromptEngineeringService:
             context = self.context
             prompt_dirty = False
             draft_saved = None
+            # 프리셋이 ComfyUI 워크플로를 바꾸면 지금 것을 그 모드(Custom · Bypass) 칸에 먼저 넣는다 -
+            # 안 그러면 기본 · 다른 모드로 갔다 돌아올 때 되살릴 것이 없다(core/comfyui_workflow_slots.py).
+            from core import comfyui_workflow_slots
+            if comfyui_workflow_slots.touches_active(main_settings):
+                comfyui_workflow_slots.remember(context)
             # Strip per-preset runtime-state keys (random_resolution/auto_fit_resolution)
             # so preset application never clobbers those session flags (future01 parity).
             for key, value in normalize_preset_main_settings(dict(main_settings or {})).items():

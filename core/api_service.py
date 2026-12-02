@@ -2900,6 +2900,9 @@ class APIService:
             # URL 정규화 (http:// 프로토콜 추가)
             if not comfyui_url.startswith("http"):
                 comfyui_url = f"http://{comfyui_url}"
+            # 끝의 '/' 는 ComfyUIService 가 떼어 보관한다 - 떼지 않고 비교하면 매 장 다른 주소로 보여 새 객체(새 연결)를
+            # 만든다(Codex 리뷰 12-02 #2).
+            comfyui_url = comfyui_url.rstrip('/')
 
             # 2. ComfyUI 서비스 초기화
             if not self.comfyui_service or self.comfyui_service.server_url != comfyui_url:

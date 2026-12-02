@@ -1,6 +1,8 @@
 # core/comfyui_service.py
 import uuid
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import time
 from typing import Dict, Any, Optional, Callable, List
 from PIL import Image
@@ -39,6 +41,14 @@ class ComfyUIService:
         # cloudflared 터널 너머에서 요청당 0.3~0.9초가 들었다 - 한 장에 요청이 6번이라 2~3초가 여기서 샜다(12-02 실측:
         # 클릭→화면 3.8~4.1초 -> 1.2~1.4초). APIService 가 서버 URL 이 같으면 이 객체를 다시 쓰므로 연결도 이어진다.
         self._http = requests.Session()
+        # 이어 쓰던 연결을 서버가 막 닫은 순간에 요청이 실리면 'Connection aborted' 로 끝난다(연결 검사는 이미 통과한 뒤).
+        # GET 은 새 연결로 한 번 더 읽는다 - 안 그러면 완료된 작업의 결과 조회가 실패로 끝나 APIService 가 /prompt 부터 다시
+        # 보내 같은 그림을 한 번 더 만든다(Codex 리뷰 12-02 #1). POST(/prompt · /interrupt · /queue)는 다시 보내지 않는다 -
+        # 서버가 이미 받았을 수 있다.
+        get_retry = Retry(total=2, connect=2, read=1, status=0, other=0, redirect=0,
+                          allowed_methods=frozenset({"GET"}), raise_on_status=False, backoff_factor=0)
+        for scheme in ("http://", "https://"):
+            self._http.mount(scheme, HTTPAdapter(max_retries=get_retry))
 
     POLL_INTERVAL_SECONDS = 0.5
 

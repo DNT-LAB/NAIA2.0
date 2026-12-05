@@ -40,6 +40,7 @@ from app.backend.server.webui_routes import register_webui_routes
 from app.backend.server.character_instant_routes import register_character_instant_routes
 from app.backend.server.boost_v2_routes import register_boost_v2_routes
 from app.backend.server.anima_engine_routes import register_anima_engine_routes
+from app.backend.server.lora_trainer_routes import register_lora_trainer_routes
 from app.backend.server.comfyui_server_log_routes import register_comfyui_server_log_routes
 from app.backend.server.assist_v2_routes import register_assist_v2_routes
 from app.backend.server.tagger_routes import register_tagger_routes
@@ -226,6 +227,7 @@ def register_headless_routes(
     register_extension_install_routes(app, context, run_in_thread=run_in_thread)
     register_boost_v2_routes(app, context, run_in_thread=run_in_thread)
     register_anima_engine_routes(app, context, run_in_thread=run_in_thread)
+    register_lora_trainer_routes(app, context, run_in_thread=run_in_thread)
     register_webui_routes(app, context, run_in_thread=run_in_thread)
     register_comfyui_server_log_routes(app, context, run_in_thread=run_in_thread)
     register_assist_v2_routes(app, context, run_in_thread=run_in_thread,

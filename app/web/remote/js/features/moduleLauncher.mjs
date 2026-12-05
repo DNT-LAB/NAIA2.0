@@ -218,6 +218,14 @@ const MODULE_REGISTRY = {
     category: 'assistant_tools',
     action: 'artist_tags',
   },
+  // LoRA 학습 준비(사용자 결정 2026-12-05 = 최소 진입로) - 학습 요구사항을 보여 주고 ComfyUI 주소를 점검하는 떠 있는 창
+  // (loraTrainCheckPanel). 학습 노드는 사용자가 자기 ComfyUI 에 설치한다.
+  lora_train: {
+    label: 'LoRA 학습 준비',
+    title: 'LoRA 학습 준비 - 학습 요구사항을 보고 ComfyUI 주소를 점검합니다',
+    category: 'assistant_tools',
+    action: 'lora_train',
+  },
   // 프리셋 벤치(사용자 지시 2026-11-19) - 의상 · 자세 · 표정 · 배경 세트를 골라 비교 생성하는 떠 있는 창(presetBenchWindow).
   // Fn › Preset 탭을 대치할 창이다 - 지금은 여기서 연다(탭 정리는 따로).
   preset_bench: {
@@ -294,7 +302,7 @@ const CATEGORY_REGISTRY = [
     id: 'assistant_tools',
     label: '자동화 / 고급 기능',
     title: '자동화 / 고급 기능',
-    moduleIds: ['automation', 'artist_tags'],
+    moduleIds: ['automation', 'artist_tags', 'lora_train'],
   },
 ];
 
@@ -313,6 +321,8 @@ export function createModuleLauncher({
   // 아티스트 태그 관리 창 열기(다시 누르면 닫힌다) · 열려 있나.
   openArtistTags = null,
   isArtistTagsOpen = () => false,
+  openLoraTrain = null,
+  isLoraTrainOpen = () => false,
   // 프리셋 벤치 창 열기(다시 누르면 닫힌다) · 열려 있나.
   openPresetBench = null,
   isPresetBenchOpen = () => false,
@@ -679,6 +689,8 @@ export function createModuleLauncher({
       openViewpointControl?.();
     } else if (config.action === 'artist_tags') {
       openArtistTags?.();
+    } else if (config.action === 'lora_train') {
+      openLoraTrain?.();
     } else if (config.action === 'preset_bench') {
       openPresetBench?.();
     } else if (config.action === 'wire_flow') {
@@ -786,6 +798,7 @@ export function createModuleLauncher({
     if (MODULE_REGISTRY[moduleId]?.action === 'danbooru_browser') return false;
     if (MODULE_REGISTRY[moduleId]?.action === 'viewpoint_control') return Boolean(isViewpointControlOpen());
     if (MODULE_REGISTRY[moduleId]?.action === 'artist_tags') return Boolean(isArtistTagsOpen());
+    if (MODULE_REGISTRY[moduleId]?.action === 'lora_train') return Boolean(isLoraTrainOpen());
     if (MODULE_REGISTRY[moduleId]?.action === 'preset_bench') return Boolean(isPresetBenchOpen());
     if (MODULE_REGISTRY[moduleId]?.action === 'wire_flow') return Boolean(isWireFlowOpen());
     if (MODULE_REGISTRY[moduleId]?.action === 'webui_lora') return Boolean(isWebuiLoraOpen());

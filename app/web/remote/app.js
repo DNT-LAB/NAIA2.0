@@ -13304,6 +13304,32 @@ async function peReweightArtist({artist, weight = 1, sources = []} = {}) {
   return `${changed.join(' · ')} 의 ${name} 가중치를 ${shown} 로 바꿨습니다 - 다음 Random 부터 나갑니다`;
 }
 
+// [자동화 / 고급 기능] > [LoRA 학습 준비](사용자 결정 2026-12-05) - 요구사항 + ComfyUI 주소 점검 창. 처음 누를 때 불러온다.
+let loraTrainPanel = null;
+let loraTrainPanelLoading = null;
+function openLoraTrainTool() {
+  if (loraTrainPanel) {
+    loraTrainPanel.toggle();
+    return;
+  }
+  if (loraTrainPanelLoading) return;
+  loraTrainPanelLoading = import('./js/features/loraTrainCheckPanel.mjs?v=20261205-entry')
+    .then(({createLoraTrainCheckPanel}) => {
+      loraTrainPanel = createLoraTrainCheckPanel({
+        document,
+        window,
+        showToast: (msg, type) => showToast(msg, type),
+        onStateChange: () => { if (moduleLauncherControl) moduleLauncherControl.updateState(); },
+      });
+      return loraTrainPanel.open();
+    })
+    .catch(error => {
+      console.error('Failed to open LoRA train check panel', error);
+      showToast('LoRA 학습 준비 창을 열지 못했습니다', 'error');
+    })
+    .finally(() => { loraTrainPanelLoading = null; });
+}
+
 // [자동화 / 고급 기능] > [아티스트 태그 관리](사용자 지시 2026-11-11) - 메인 프롬프트의 작가를 부른 그때 한 번 타일로 보여 준다.
 let artistTagWindow = null;
 let artistTagWindowLoading = null;
@@ -13442,7 +13468,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261202-noturbo')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261205-loratrain')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,
@@ -13458,6 +13484,8 @@ const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261202-
       isViewpointControlOpen: () => Boolean(viewpointControl && viewpointControl.isOpen()),
       openArtistTags: openArtistTagTool,
       isArtistTagsOpen: () => Boolean(artistTagWindow && artistTagWindow.isOpen()),
+      openLoraTrain: openLoraTrainTool,
+      isLoraTrainOpen: () => Boolean(loraTrainPanel && loraTrainPanel.isOpen()),
       openPresetBench: openPresetBenchTool,
       isPresetBenchOpen: () => document.body.classList.contains('preset-bench-mode'),
       openWireFlow: () => { wireFlowReady.then(() => wireFlowControl?.toggle()); },

@@ -33,6 +33,7 @@
     "app/backend/server/prompt_engineering_filter_routes.py",
     "app/backend/server/prompt_tools_routes.py",
     "app/backend/server/preset_batch_thumb_routes.py",
+    "app/backend/server/lora_trainer_routes.py",
     "app/backend/server/output_index_routes.py",
     "app/backend/server/result_display_routes.py",
     "app/backend/server/state_routes.py",
@@ -1347,6 +1348,30 @@
         {"method": "GET", "path": "/api/interactive-advice", "smoke": "non_destructive"},
         {"method": "GET", "path": "/api/interactive-advice/batch", "smoke": "non_destructive"},
         {"method": "GET", "path": "/api/interactive-advice/conflicts", "smoke": "non_destructive"}
+      ]
+    },
+    {
+      "id": "lora_train_entry",
+      "name": "LoRA training entry - requirement list, ComfyUI address check, user-installed training node",
+      "legacy_dependency": "needs_live_smoke",
+      "source_files": [
+        "core/lora_trainer/__init__.py",
+        "core/lora_trainer/contract.py",
+        "core/lora_trainer/entry_check.py",
+        "app/backend/server/lora_trainer_routes.py",
+        "app/web/remote/js/features/loraTrainCheckPanel.mjs",
+        "core/lora_trainer/comfyui_node/naia_lora_trainer/__init__.py",
+        "core/lora_trainer/comfyui_node/naia_lora_trainer/health.py",
+        "core/lora_trainer/comfyui_node/naia_lora_trainer/install.py",
+        "core/lora_trainer/comfyui_node/naia_lora_trainer/launch.py",
+        "core/lora_trainer/comfyui_node/naia_lora_trainer/node_contract.py",
+        "core/lora_trainer/comfyui_node/naia_lora_trainer/requirements_lock.txt"
+      ],
+      "routes": [
+        {"method": "GET", "path": "/api/lora-train/requirements", "smoke": "non_destructive"},
+        {"method": "POST", "path": "/api/lora-train/check", "smoke": "external_live"},
+        {"method": "GET", "path": "/api/lora-train/node.zip", "smoke": "non_destructive"},
+        {"method": "POST", "path": "/api/lora-train/open-node-folder", "smoke": "state_mutation"}
       ]
     }
   ],

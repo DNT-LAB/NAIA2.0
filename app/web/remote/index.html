@@ -6,7 +6,7 @@
 <title>NAIA Remote</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500&family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261202-noturbo">
+<link rel="stylesheet" href="style.css?v=20261207-dawdesign">
 <script>
 // 텍스트 입력창 폰트(--font-editor) 를 첫 페인트 전에 복원한다. 이 스크립트가 없으면
 // 저장된 폰트가 모듈 로드 후에야 적용돼 화면이 한 번 튄다.
@@ -402,7 +402,10 @@
   <div class="module-popup-header">
     <span class="module-popup-titlewrap">
       <span class="module-popup-title">Danbooru Auto-Weight</span>
-      <button type="button" class="header-guide-btn" data-naia-guide="Danbooru Auto-Weight — 태그마다 Danbooru 에서 얼마나 드문지로 가중치를 붙입니다. 드물수록 세게, 흔할수록 약하게.\n\n강도 — 가중치가 퍼지는 폭(10단계).\n상황 반영 — 지금 프롬프트의 등급(G/S/Q/E)과 인원 구성(여 · 남 · 남녀)에서 얼마나 드문지를 섞습니다.\n\nVibration — 생성마다 확률에 따라 몇 개 태그를 뾰족하게 올립니다. 대상 갈래에서만 고릅니다. 무엇이 튀었는지는 미리보기와 기록에 남습니다.\n\n단위로 묶기 — 0.57 · 0.59 같은 자잘한 값을 0.05 · 0.1 단위로 맞춥니다. 같은 값이 이웃하면 한 괄호로 묶습니다(순서는 그대로). Vibration 뒤에 적용됩니다.\n\n미리보기 — 지금 메인 프롬프트에 실제로 어떻게 붙는지 보여 줍니다. 줄 그은 태그는 색인 밖, 주황은 이번에 튄 태그입니다.">ⓘ 가이드</button>
+      <button type="button" class="header-guide-btn" data-naia-guide="Danbooru Auto-Weight — 태그마다 Danbooru 에서 얼마나 드문지로 가중치를 붙입니다. 드물수록 세게, 흔할수록 약하게.\n\n강도 — 가중치가 퍼지는 폭(10단계).\n상황 반영 — 지금 프롬프트의 등급(G/S/Q/E)과 인원 구성(여 · 남 · 남녀)에서 얼마나 드문지를 섞습니다.\n\nVibration — 생성마다 확률에 따라 몇 개 태그를 뾰족하게 올립니다. 대상 갈래에서만 고릅니다. 무엇이 튀었는지는 미리보기와 기록에 남습니다.\n\n단위로 묶기 — 0.57 · 0.59 같은 자잘한 값을 0.05 · 0.1 단위로 맞춥니다. 같은 값이 이웃하면 한 괄호로 묶습니다(순서는 그대로). Vibration 뒤에 적용됩니다.\n\n미리보기 — 지금 메인 프롬프트에 실제로 어떻게 붙는지 보여 줍니다. 줄 그은 태그는 색인 밖, 주황은 이번에 튄 태그입니다.\n\n새 디자인 · 기존 디자인 — 기존 디자인은 예전 창 그대로입니다. 기존 디자인으로 저장하면 생성도 예전 방식(등급만 반영 · Vibration · 단위로 묶기 꺼짐)으로 돕니다. 새 디자인에서 고른 값은 지워지지 않고, 다시 새 디자인으로 저장하면 돌아옵니다.">ⓘ 가이드</button>
+    </span>
+    <span class="daw-design" data-pe-aux-head role="radiogroup" aria-label="창 디자인">
+      <button type="button" role="radio" data-daw-design="new" aria-checked="true" class="is-on">새 디자인</button><button type="button" role="radio" data-daw-design="classic" aria-checked="false">기존 디자인</button>
     </span>
     <button class="history-close" onclick="closePeDanbooruPanel()">&times;</button>
   </div>
@@ -1684,6 +1687,6 @@ function openInSystemBrowser() {
   <button type="button" class="mobile-remote-item" data-mobile-remote="artists" data-label="Artists"><span class="mobile-remote-icon" aria-hidden="true">&#127912;</span>Artists</button>
   <button type="button" class="mobile-remote-item is-pending" hidden data-mobile-remote="metadata" data-label="Metadata"><span class="mobile-remote-icon" aria-hidden="true">&#128221;</span>Metadata<span class="mobile-remote-note">준비 중</span></button>
 </div>
-<script src="app.js?v=20261202-xmode2"></script>
+<script src="app.js?v=20261207-dawdesign"></script>
 </body>
 </html>

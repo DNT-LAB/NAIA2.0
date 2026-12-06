@@ -147,12 +147,25 @@ def sanitize_settings(raw) -> dict:
         elif key == "rating_override":
             if value in ("g", "s", "q", "e"):
                 out[key] = value
+        elif key == "design":
+            if value in ("new", "classic"):
+                out[key] = value
         elif key == "vibration_pools":
             if isinstance(value, list):
                 out[key] = list(dict.fromkeys(p for p in value if p in _POOL_NAMES))
         else:
             out[key] = value
     return out
+
+
+def effective_settings(raw) -> dict:
+    """What the engine runs with. The window's [기존 디자인] (user choice 2026-12-07) means the old behaviour
+    too: rating-only context, no Vibration, no step grouping. The new-design values stay in the saved settings
+    (sanitize_settings keeps them) so switching back restores them - only the run ignores them."""
+    settings = sanitize_settings(raw)
+    if settings.get("design") == "classic":
+        settings.update(context_mode="rating", vibration_on=False, step=0)
+    return settings
 
 
 @lru_cache(maxsize=1)
@@ -210,7 +223,7 @@ def finalize(context, settings: dict, rng=None) -> None:
     if meta.get("_danbooru_weight_finalized") or "danbooru_weight_report" not in meta:
         return
     meta["_danbooru_weight_finalized"] = True
-    settings = sanitize_settings(settings)
+    settings = effective_settings(settings)
     rng = rng or random
     report = meta["danbooru_weight_report"]
     step = settings.get("step", DEFAULTS["step"])

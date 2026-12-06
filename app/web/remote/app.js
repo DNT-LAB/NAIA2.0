@@ -4023,7 +4023,7 @@ const chunkPanelReady = import('./js/features/chunkPanel.mjs?v=20260903-tochunkw
   .catch(error => {
     console.error('Failed to initialize chunk panel module', error);
   });
-const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261206-dbw2')
+const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261207-design')
   .then(({createDanbooruFeedbackController}) => {
     // Auto-Weight 창(2026-12-06 개편) - 미리보기는 지금 메인 프롬프트를 서버 엔진에 돌려 본다.
     danbooruFeedbackControl = createDanbooruFeedbackController({
@@ -13590,7 +13590,7 @@ function syncPeDebugToggles(on) {
 // 다른 화면 아홉 파일이 그 id 로 칸을 읽는다.
 const promptEngineeringHost = document.createElement('div');
 const promptEngineeringWindowReady = peUsesWindow
-  ? import('./js/features/promptEngineeringWindow.mjs?v=20261017-auxfoot1')
+  ? import('./js/features/promptEngineeringWindow.mjs?v=20261207-auxhead1')
     .then(({createPromptEngineeringWindow}) => {
       promptEngineeringWindow = createPromptEngineeringWindow({
         document,

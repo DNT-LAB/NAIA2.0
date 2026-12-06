@@ -34411,3 +34411,15 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
 .daw-adv > summary:hover { color: var(--text-primary); }
 .daw-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
 .daw-grid3 label { display: flex; flex-direction: column; gap: 3px; color: var(--text-dim); font-size: 11px; }
+
+/* Danbooru Auto-Weight 창 머리의 [새 디자인 | 기존 디자인] (2026-12-07) */
+.daw-design { display: inline-flex; flex: 0 0 auto; margin-left: auto; margin-right: 8px; border: 1px solid var(--border, #333); border-radius: 6px; overflow: hidden; }
+.daw-design button { background: transparent; border: 0; color: var(--text-dim, #9aa0a6); font-size: 11px; padding: 3px 9px; cursor: pointer; }
+.daw-design button + button { border-left: 1px solid var(--border, #333); }
+.daw-design button.is-on { background: var(--accent-soft, rgba(124, 108, 255, 0.18)); color: var(--text, #e8e8e8); }
+.daw-design button:hover:not(.is-on) { color: var(--text, #e8e8e8); }
+.dragpanel-slot .daw-design { margin: 0 4px 0 0; }
+/* 창이 좁을 때(최소 300) 제목이 줄어든다 - 단추와 겹치지 않게 */
+.dragpanel-head:has(> .dragpanel-slot .daw-design) > .dragpanel-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dragpanel-head > .dragpanel-slot:has(> .daw-design) { flex: 1 0 auto; }
+.dragpanel-slot .daw-design button { font-size: 10px; padding: 0 7px; line-height: 16px; height: 18px; }

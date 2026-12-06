@@ -17,7 +17,7 @@ from typing import Any
 from core.prompt_context import PromptContext
 from core import danbooru_weight_stats as weight_stats
 from core.danbooru_weight_post import (
-    DEFAULTS, finalize, format_weight, group_indices, sanitize_settings, split_prompt,
+    DEFAULTS, effective_settings, finalize, format_weight, group_indices, split_prompt,
 )
 from core.prompt_engineering_settings import (
     load_danbooru_weight_settings,
@@ -176,7 +176,8 @@ class HeadlessPromptBoostService:
             self._refresh_danbooru_settings()
             settings = self._danbooru_weight_settings
         # 저장 파일의 잘못된 값(예: "step": "0.1")은 기본값으로 - 생성을 깨뜨리지 않는다.
-        settings = sanitize_settings(settings)
+        # 기존 디자인으로 저장했으면 예전 방식(등급만 · Vibration · 단위 꺼짐)으로 돈다.
+        settings = effective_settings(settings)
         context.metadata["_danbooru_weight_settings"] = dict(settings)
         rng = rng or random
         table = weight_stats.get_stats()
@@ -238,7 +239,7 @@ class HeadlessPromptBoostService:
         report = context.metadata.get("danbooru_weight_report")
         if not records or not isinstance(report, dict):
             return
-        settings = sanitize_settings(context.metadata.get("_danbooru_weight_settings") or {})
+        settings = effective_settings(context.metadata.get("_danbooru_weight_settings") or {})
         wctx = self._weight_context(context, settings)
         report["context"] = self._report_context(wctx)
         now = [wctx["ri"], wctx["person"]]

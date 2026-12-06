@@ -151,6 +151,10 @@ export function createPromptEngineeringWindow({
       });
       const guide = popupEl.querySelector('.module-popup-header .header-guide-btn');
       if (guide) aux.slot.appendChild(guide);
+      // 머리에 얹는 조작(예: Danbooru 창의 [새 디자인 | 기존 디자인])도 가이드 앞으로 옮긴다 - 원래 머리는 숨는다.
+      popupEl.querySelectorAll('.module-popup-header [data-pe-aux-head]').forEach(el => {
+        aux.slot.insertBefore(el, guide && guide.parentNode === aux.slot ? guide : null);
+      });
       // 붙는 팝업 시절에 positionFloatingPanel 이 박아 둔 자리 · 크기를 걷는다 - 이제 창이 정한다.
       ['left', 'top', 'right', 'bottom', 'width', 'maxWidth', 'maxHeight'].forEach(prop => { popupEl.style[prop] = ''; });
       popupEl.classList.add('pe-popup--in-window');

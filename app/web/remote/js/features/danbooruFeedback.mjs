@@ -1,4 +1,7 @@
 // Danbooru Auto-Weight 창(2026-12-06 개편) - 강도 · 상황 반영 · Vibration · 단위로 묶기 · 미리보기.
+// 머리의 [새 디자인 | 기존 디자인](사용자 지정 2026-12-07): 기존 디자인은 예전 창 그대로이고, 저장하면 엔진도
+// 예전 방식(등급만 반영 · Vibration · 단위 묶기 꺼짐 - core.danbooru_weight_post.effective_settings)으로 돈다.
+// 고른 판은 설정의 `design` 으로 저장된다(생성 결과를 바꾸므로 브라우저가 아니라 설정에 둔다).
 // 미리보기는 지금 메인 프롬프트를 서버 엔진(`POST /api/danbooru-weight/preview`)에 그대로 돌려 본다 -
 // 화면이 가중치를 따로 흉내 내지 않는다(흉내는 서버와 갈린다).
 const DANBOORU_MAGNITUDE_TABLE = {
@@ -34,6 +37,12 @@ const POOL_OPTIONS = [
   ['composition', '구도'], ['objects', '사물'], ['place', '장소·배경'],
 ];
 const PERSON_LABEL = { girls: '여', boys: '남', mixed: '남녀', other: '그 외' };
+const RATING_LABEL_MAP = { g: 'General', s: 'Sensitive', q: 'Questionable', e: 'Explicit' };
+// 기존 디자인의 조작 칸 - 바뀌면 효과 곡선 카드를 다시 그린다.
+const CLASSIC_CONTROL_IDS = [
+  'modDanMagnitude', 'modDanBlend', 'modDanOverrideOn', 'modDanOverrideScale', 'modDanOverrideMin',
+  'modDanOverrideMax', 'modDanRatingOverrideOn', 'modDanRatingOverride', 'modDanInvertWeight',
+];
 const PREVIEW_ENDPOINT = '/api/danbooru-weight/preview';
 
 function esc(value) {
@@ -58,6 +67,10 @@ export function createDanbooruFeedbackController({
 }) {
   const byId = id => document.getElementById(id);
   let root = null;
+  let host = null;            // 창 몸통(.pe-popup-body) - 판을 바꿀 때 다시 그린다
+  let lastSettings = {};      // 마지막으로 그린 설정 + 판을 바꾸며 넘긴 지금 값(저장 안 된 값도 잃지 않는다)
+  let design = 'new';
+  let classicBlendTouched = false;   // 기존 디자인의 Rating 반영 슬라이더(단계 0.1)를 사용자가 움직였나
   let seed = Math.floor(Math.random() * 1e9);
   let previewTimer = null;
   let previewSeq = 0;
@@ -72,8 +85,43 @@ export function createDanbooruFeedbackController({
     return on ? on.dataset.value : fallback;
   }
 
-  /** 지금 화면 값 - 저장 · 미리보기가 같은 것을 보낸다. */
+  /** 지금 화면 값 - 저장 · 미리보기가 같은 것을 보낸다. 기존 디자인은 예전 칸만 읽고, 새 판의 설정
+   *  (Vibration · 단위 · 상황 반영)은 마지막 값 그대로 실어 보낸다 - 저장이 그것들을 지우지 않게. */
   function collect() {
+    if (design === 'classic') return collectClassic();
+    return { ...collectNew(), design: 'new' };
+  }
+
+  /** 기존 디자인의 Rating 반영 - 슬라이더는 0.1 단계라 0.45 를 0.5 로 보여 준다. 사용자가 움직이기 전에는
+   *  저장된 값 그대로 쓴다(판만 바꿨는데 값이 바뀌지 않게 - Codex 리뷰 1차). */
+  function classicBlend(fallback = 0.3) {
+    const stored = Number(lastSettings.rating_blend);
+    if (!classicBlendTouched && Number.isFinite(stored)) return stored;
+    return numberValue('modDanBlend', fallback);
+  }
+
+  function blendText(value) {
+    const rounded = Math.round(value * 100) / 100;
+    return rounded.toFixed(Math.abs(rounded * 10 - Math.round(rounded * 10)) < 1e-9 ? 1 : 2);
+  }
+
+  function collectClassic() {
+    return {
+      ...lastSettings,
+      magnitude: Math.max(1, Math.min(10, parseInt(byId('modDanMagnitude')?.value ?? '3', 10) || 3)),
+      rating_blend: classicBlend(0.3),
+      override_on: !!byId('modDanOverrideOn')?.checked,
+      override_scale: numberValue('modDanOverrideScale', 0.35),
+      override_min: numberValue('modDanOverrideMin', 0.8),
+      override_max: numberValue('modDanOverrideMax', 1.35),
+      rating_override_on: !!byId('modDanRatingOverrideOn')?.checked,
+      rating_override: byId('modDanRatingOverride')?.value || 's',
+      invert_weight: !!byId('modDanInvertWeight')?.checked,
+      design: 'classic',
+    };
+  }
+
+  function collectNew() {
     const magnitude = Math.max(1, Math.min(10, parseInt(byId('modDanMagnitude')?.value ?? '3', 10) || 3));
     const pools = [...(root?.querySelectorAll('[data-daw-pool].is-on') || [])].map(el => el.dataset.dawPool);
     return {
@@ -179,7 +227,153 @@ export function createDanbooruFeedbackController({
     </div>`;
   }
 
+  function classicMarkup(danbooru) {
+    const mag = Number(danbooru.magnitude ?? 3);
+    const blend = Number(danbooru.rating_blend ?? 0.3);
+    const advOpen = danbooru.override_on || danbooru.rating_override_on || danbooru.invert_weight;
+    const ratingOpt = (v, label) => `<option value="${v}"${(danbooru.rating_override || 's') === v ? ' selected' : ''}>${label}</option>`;
+    return `
+    <div class="daw-classic">
+    <div class="mod-boost-block">
+      <div class="mod-boost-head">
+        <span class="mod-boost-name">강조 강도 <span class="mod-boost-chip" id="modDanMagLabel">추천</span></span>
+        <span class="mod-boost-val" id="modDanMagValue">${mag} / 10</span>
+      </div>
+      <input type="range" class="mod-boost-slider" id="modDanMagnitude" min="1" max="10" step="1" value="${esc(mag)}">
+      <div class="mod-boost-scale"><span>약한</span><span>추천</span><span>극한++</span></div>
+      <div class="mod-boost-caption">적용 범위 <span id="modDanRange">0.80 ~ 1.35</span></div>
+    </div>
+    <div class="mod-boost-block">
+      <div class="mod-boost-head">
+        <span class="mod-boost-name">Rating 반영</span>
+        <span class="mod-boost-val" id="modDanBlendValue">${blendText(blend)}</span>
+      </div>
+      <input type="range" class="mod-boost-slider" id="modDanBlend" min="0" max="1" step="0.1" value="${esc(blend)}">
+      <div class="mod-boost-scale"><span>전역 IDF</span><span>Rating IDF</span></div>
+    </div>
+    <div id="modDanFeedback"></div>
+    <details class="mod-boost-adv"${advOpen ? ' open' : ''}>
+      <summary>고급 — 오버라이드 · Rating 강제 · 반전</summary>
+      <label class="mod-checkbox-item">
+        <input type="checkbox" id="modDanOverrideOn" ${danbooru.override_on ? 'checked' : ''}>
+        <span class="mod-checkbox-label">커스텀 오버라이드 (프리셋 곡선 대체)</span>
+      </label>
+      <div class="mod-grid-3">
+        <label class="mod-field">
+          <span class="mod-field-label">Scale</span>
+          <input class="mod-input" id="modDanOverrideScale" type="number" min="0" max="5" step="0.05" value="${esc(danbooru.override_scale ?? 0.35)}">
+        </label>
+        <label class="mod-field">
+          <span class="mod-field-label">Min</span>
+          <input class="mod-input" id="modDanOverrideMin" type="number" min="0" max="5" step="0.05" value="${esc(danbooru.override_min ?? 0.8)}">
+        </label>
+        <label class="mod-field">
+          <span class="mod-field-label">Max</span>
+          <input class="mod-input" id="modDanOverrideMax" type="number" min="0" max="10" step="0.05" value="${esc(danbooru.override_max ?? 1.35)}">
+        </label>
+      </div>
+      <label class="mod-checkbox-item">
+        <input type="checkbox" id="modDanRatingOverrideOn" ${danbooru.rating_override_on ? 'checked' : ''}>
+        <span class="mod-checkbox-label">Rating 강제 (모든 태그에 고정 등급 적용)</span>
+      </label>
+      <div class="mod-inline-row">
+        <select class="mod-select" id="modDanRatingOverride">${ratingOpt('g', 'General')}${ratingOpt('s', 'Sensitive')}${ratingOpt('q', 'Questionable')}${ratingOpt('e', 'Explicit')}</select>
+      </div>
+      <label class="mod-checkbox-item">
+        <input type="checkbox" id="modDanInvertWeight" ${danbooru.invert_weight ? 'checked' : ''}>
+        <span class="mod-checkbox-label">가중치 반전 (흔한 태그를 강조)</span>
+      </label>
+    </details>
+    <div class="pe-aux-foot">
+      <button type="button" class="pe-aux-save" onclick="savePromptEngineeringDanbooruSettings()">저장</button>
+    </div>
+    </div>`;
+  }
+
+  /** 예전 곡선 카드의 값(예전 danbooruFeedback.getPreviewState 그대로). */
+  function classicState(baseSettings = {}) {
+    const magnitude = Math.max(1, Math.min(10, parseInt(byId('modDanMagnitude')?.value ?? '', 10)
+      || Number(baseSettings.magnitude ?? 3)));
+    const preset = DANBOORU_MAGNITUDE_TABLE[magnitude] || DANBOORU_MAGNITUDE_TABLE[3];
+    const overrideOn = !!byId('modDanOverrideOn')?.checked;
+    const ratingOverrideOn = !!byId('modDanRatingOverrideOn')?.checked;
+    return {
+      magnitude,
+      label: preset.label,
+      overrideOn,
+      ratingOverrideOn,
+      ratingOverride: byId('modDanRatingOverride')?.value || baseSettings.rating_override || 's',
+      invertWeight: !!byId('modDanInvertWeight')?.checked,
+      minWeight: overrideOn ? numberValue('modDanOverrideMin', Number(baseSettings.override_min ?? preset.min_weight)) : preset.min_weight,
+      maxWeight: overrideOn ? numberValue('modDanOverrideMax', Number(baseSettings.override_max ?? preset.max_weight)) : preset.max_weight,
+      scale: overrideOn ? numberValue('modDanOverrideScale', Number(baseSettings.override_scale ?? preset.scale)) : preset.scale,
+      blend: classicBlend(Number(baseSettings.rating_blend ?? 0.3)),
+    };
+  }
+
+  function classicCard(state) {
+    const spread = Math.max(0, state.maxWeight - state.minWeight);
+    const chipTone = spread >= 0.9 ? 'danger' : spread >= 0.55 ? 'accent' : 'muted';
+    const samples = [
+      { label: 'Common', value: state.invertWeight ? state.maxWeight : state.minWeight, tone: state.invertWeight ? 'high' : 'low' },
+      { label: 'Neutral', value: 1.0, tone: 'mid' },
+      { label: 'Rare', value: state.invertWeight ? state.minWeight : state.maxWeight, tone: state.invertWeight ? 'low' : 'high' },
+    ];
+    const maxVisual = Math.max(2.0, state.maxWeight, state.minWeight, 1.0);
+    const directionText = state.invertWeight ? 'High-frequency tags gain weight' : 'Rare tags gain weight';
+    const sampleRows = samples.map(item => {
+      const pct = Math.max(6, Math.min(100, (item.value / maxVisual) * 100));
+      return `
+      <div class="mod-dan-sample-row">
+        <span class="mod-dan-sample-label">${item.label}</span>
+        <div class="mod-dan-sample-bar">
+          <span class="mod-dan-sample-fill ${item.tone}" style="width:${pct}%"></span>
+        </div>
+        <strong>${item.value.toFixed(2)}</strong>
+      </div>`;
+    }).join('');
+    return `
+    <div class="mod-dan-feedback-card">
+      <div class="mod-dan-feedback-head">
+        <div>
+          <div class="mod-dan-feedback-title">${state.magnitude}단계 · ${state.label}</div>
+          <div class="mod-dan-feedback-subtitle">${state.overrideOn ? 'Custom curve active' : 'Preset curve active'} · ${directionText}</div>
+        </div>
+        <span class="mod-dan-pill ${chipTone}">spread ${spread.toFixed(2)}</span>
+      </div>
+      <div class="mod-dan-pill-row">
+        <span class="mod-dan-pill muted">scale ${state.scale.toFixed(2)}</span>
+        <span class="mod-dan-pill muted">blend ${(state.blend * 100).toFixed(0)}%</span>
+        <span class="mod-dan-pill ${state.ratingOverrideOn ? 'accent' : 'muted'}">${state.ratingOverrideOn ? `IDF ${RATING_LABEL_MAP[state.ratingOverride] || state.ratingOverride}` : 'IDF auto'}</span>
+        <span class="mod-dan-pill ${state.invertWeight ? 'danger' : 'muted'}">${state.invertWeight ? 'inverted' : 'normal'}</span>
+      </div>
+      <div class="mod-dan-range-caption">Effective weight curve</div>
+      <div class="mod-dan-sample-list">${sampleRows}</div>
+    </div>`;
+  }
+
+  function classicSync() {
+    const state = classicState(lastSettings);
+    const feedback = byId('modDanFeedback');
+    if (feedback) feedback.innerHTML = classicCard(state);
+    const set = (id, text) => { const el = byId(id); if (el) el.textContent = text; };
+    set('modDanMagLabel', state.label);
+    set('modDanMagValue', `${state.magnitude} / 10`);
+    set('modDanRange', `${state.minWeight.toFixed(2)} ~ ${state.maxWeight.toFixed(2)}`);
+    set('modDanBlendValue', blendText(state.blend));
+    ['modDanOverrideScale', 'modDanOverrideMin', 'modDanOverrideMax'].forEach(id => {
+      const el = byId(id);
+      if (el) el.disabled = !state.overrideOn;
+    });
+    const ratingSelect = byId('modDanRatingOverride');
+    if (ratingSelect) ratingSelect.disabled = !state.ratingOverrideOn;
+  }
+
   function syncLabels() {
+    if (design === 'classic') {
+      classicSync();
+      return;
+    }
     const state = collect();
     const preset = DANBOORU_MAGNITUDE_TABLE[state.magnitude] || DANBOORU_MAGNITUDE_TABLE[3];
     const min = state.override_on ? state.override_min : preset.min_weight;
@@ -274,11 +468,35 @@ export function createDanbooruFeedbackController({
     schedulePreview();
   }
 
-  /** 창 몸통을 그리고 묶는다(promptEngineeringPopupRenderers.renderDanbooru 가 부른다). */
-  function render(body, settings = {}) {
-    if (!body) return;
-    body.innerHTML = markup(settings || {});
-    root = body.querySelector('.daw');
+  /** 머리의 판 단추를 지금 판에 맞춘다(단추는 index.html 의 창 머리에 있다). */
+  function syncDesignSwitch() {
+    document.querySelectorAll?.('[data-daw-design]').forEach(btn => {
+      const on = btn.dataset.dawDesign === design;
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-checked', String(on));
+    });
+  }
+
+  function draw() {
+    if (!host) return;
+    previewSeq += 1;                       // 다른 판의 늦은 미리보기 답은 버린다
+    if (previewTimer) { clearTimer(previewTimer); previewTimer = null; }
+    if (design === 'classic') {
+      host.innerHTML = classicMarkup(lastSettings);
+      root = host.querySelector('.daw-classic');
+      classicBlendTouched = false;
+      byId('modDanBlend')?.addEventListener('input', () => { classicBlendTouched = true; });
+      CLASSIC_CONTROL_IDS.forEach(id => {
+        const el = byId(id);
+        if (!el) return;
+        el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', classicSync);
+      });
+      classicSync();
+      syncDesignSwitch();
+      return;
+    }
+    host.innerHTML = markup(lastSettings);
+    root = host.querySelector('.daw');
     root.addEventListener('input', onChange);
     root.addEventListener('change', onChange);
     root.addEventListener('click', event => {
@@ -306,14 +524,39 @@ export function createDanbooruFeedbackController({
       }
     });
     syncLabels();
+    syncDesignSwitch();
     schedulePreview(0);
   }
 
-  // 옛 이름(app.js 의 bindDanbooruFeedback · syncDanbooruFeedback) - 지금 창에서는 라벨 · 미리보기 갱신이다.
-  function sync() { if (root?.isConnected) onChange(); }
-  function bind() { if (root?.isConnected) onChange(); }
-  function getPreviewState() { return root?.isConnected ? collect() : {}; }
-  function renderVisualFeedback() { return ''; }
+  /** 창 몸통을 그리고 묶는다(promptEngineeringPopupRenderers.renderDanbooru 가 부른다). */
+  function render(body, settings = {}) {
+    if (!body) return;
+    host = body;
+    lastSettings = { ...(settings || {}) };
+    design = lastSettings.design === 'classic' ? 'classic' : 'new';
+    draw();
+  }
 
-  return { render, collect, refreshPreview, sync, bind, getPreviewState, renderVisualFeedback };
+  /** 머리의 [새 디자인 | 기존 디자인] - 지금 칸의 값을 넘겨 다른 판으로 다시 그린다(저장은 [저장] 이 한다). */
+  function switchDesign(next) {
+    if (next !== 'new' && next !== 'classic') return;
+    if (next === design || !host?.isConnected) { syncDesignSwitch(); return; }
+    lastSettings = { ...lastSettings, ...collect(), design: next };
+    design = next;
+    draw();
+  }
+
+  document.addEventListener?.('click', event => {
+    const btn = event.target?.closest?.('[data-daw-design]');
+    if (btn) switchDesign(btn.dataset.dawDesign);
+  });
+
+  // 옛 이름(app.js 의 bindDanbooruFeedback · syncDanbooruFeedback) - 지금 창에서는 라벨 · 미리보기 갱신이다.
+  function sync() { if (root?.isConnected) syncLabels(); if (design === 'new' && root?.isConnected) schedulePreview(); }
+  function bind() { sync(); }
+  function getPreviewState(baseSettings = {}) { return design === 'classic' ? classicState(baseSettings) : (root?.isConnected ? collect() : {}); }
+  function renderVisualFeedback(state) { return design === 'classic' && state ? classicCard(state) : ''; }
+
+  return { render, collect, refreshPreview, sync, bind, getPreviewState, renderVisualFeedback, switchDesign,
+    getDesign: () => design };
 }

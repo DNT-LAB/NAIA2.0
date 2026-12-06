@@ -34380,7 +34380,17 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
 .daw-check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); margin-top: 8px; cursor: pointer; }
 .daw-check input { margin: 0; }
 .daw-row .daw-check { margin-top: 0; }
-#dawVibSec.is-off .daw-body, #dawChaosSec.is-off .daw-body { opacity: 0.45; }
+#dawVibSec.is-off .daw-body, #dawChaosSec.is-off .daw-body, #dawStepSec.is-off .daw-body { opacity: 0.45; }
+/* 칸마다 [☑ 제목] / 설명 한 줄 / 조작 - 설명과 조작은 체크 상자만큼 들여 제목 글자에 맞춘다 */
+.daw-desc { font-size: 11px; color: var(--text-dim); font-weight: 400; line-height: 1.45; margin: -2px 0 2px 19px; }
+.daw-body { padding-left: 19px; }
+.daw-body .daw-key { width: 34px; }
+.daw-body > .daw-check { margin-top: 8px; }
+.daw-row-top { align-items: flex-start; }
+.daw-row-top .daw-key { padding-top: 3px; }
+.daw-ctl { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
+.daw-ex { margin: 4px 0 0 42px; }
+#dawCtxNow { white-space: nowrap; }
 .daw-btn {
   background: transparent; border: 1px solid var(--border-glow); border-radius: 6px; color: var(--text-muted);
   padding: 2px 9px; font-size: 11px; font-weight: 400; cursor: pointer; font-family: inherit;

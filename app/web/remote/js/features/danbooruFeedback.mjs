@@ -35,7 +35,8 @@ export const DANBOORU_WEIGHT_DEFAULTS = {
 };
 
 const CONTEXT_OPTIONS = [['off', '끔'], ['rating', '등급'], ['rating_person', '등급 + 인원']];
-const STEP_OPTIONS = [[0, '끔'], [0.05, '0.05'], [0.1, '0.1'], [0.25, '0.25']];
+// 단위는 제목 체크 상자로 켜고 끈다(끄면 step 0). 꺼져 있을 때 단추는 0.05 를 가리킨다.
+const STEP_OPTIONS = [[0.05, '0.05'], [0.1, '0.1'], [0.25, '0.25']];
 const RATIO_OPTIONS = [[5, '5%'], [10, '10%'], [15, '15%']];
 const POOL_OPTIONS = [
   ['body', '신체'], ['face', '얼굴·표정'], ['clothes', '의상·장신구'],
@@ -147,7 +148,7 @@ export function createDanbooruFeedbackController({
       vibration_chance: numberValue('dawVibChance', DANBOORU_WEIGHT_DEFAULTS.vibration_chance),
       vibration_pools: pools,
       vibration_prefer_weak: !!byId('dawVibWeak')?.checked,
-      step: Number(segValue('step', '0')) || 0,
+      step: byId('dawStepOn')?.checked ? (Number(segValue('step', '0.05')) || 0.05) : 0,
       group_equal: !!byId('dawGroup')?.checked,
       chaos_on: !!byId('dawChaosOn')?.checked,
       chaos_width: Math.max(2, Math.min(50, Math.round(numberValue('dawChaosWidth', 10) / 2) * 2)),
@@ -167,66 +168,68 @@ export function createDanbooruFeedbackController({
       <section class="daw-sec">
         <div class="daw-head"><span>강도</span><span class="daw-val" id="dawMagText"></span></div>
         <input type="range" class="daw-range" id="modDanMagnitude" min="1" max="10" step="1" value="${esc(mag)}">
-        <div class="daw-row">
+        <div class="daw-row daw-wrap">
           <span class="daw-key">상황 반영</span>
           ${seg('context', CONTEXT_OPTIONS, s.context_mode)}
           <span class="daw-hint" id="dawCtxNow"></span>
         </div>
       </section>
-      <section class="daw-sec" id="dawChaosSec">
-        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawChaosOn"${s.chaos_on ? ' checked' : ''}> Chaos Mode</span>
-          <span class="daw-hint">모든 태그에 무작위 가중치 범위를 부여합니다</span></label>
-        <div class="daw-body">
-          <div class="daw-row">
-            <span class="daw-key">폭</span>
-            <input type="range" class="daw-range" id="dawChaosWidth" min="2" max="50" step="2" value="${esc(s.chaos_width)}">
-            <span class="daw-val" id="dawChaosWidthText"></span>
-          </div>
-          <div class="daw-hint" id="dawChaosEx"></div>
-        </div>
-      </section>
       <section class="daw-sec" id="dawVibSec">
-        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawVibOn"${s.vibration_on ? ' checked' : ''}> Vibration</span>
-          <span class="daw-hint">생성마다 일부 프롬프트를 강하게 강조합니다</span></label>
+        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawVibOn"${s.vibration_on ? ' checked' : ''}> Vibration</span></label>
+        <div class="daw-desc" title="강조된 태그는 단위로 묶기와 Chaos 를 받지 않습니다">생성마다 일부 프롬프트를 강하게 강조합니다</div>
         <div class="daw-body">
-          <div class="daw-row">
+          <div class="daw-row" title="가중치가 붙는 태그 중에서 고릅니다. 적어도 1개는 고릅니다">
             <span class="daw-key">개수</span>${seg('ratio', RATIO_OPTIONS, s.vibration_ratio)}
-            <span class="daw-hint">가중치 붙는 태그 중 · 최소 1개</span>
           </div>
           <div class="daw-row">
-            <span class="daw-key">세기</span>
-            <span class="daw-hint">+</span>
+            <span class="daw-key">최소</span>
             <input type="range" class="daw-range" id="dawVibAddMin" min="0" max="1" step="0.05" value="${esc(s.vibration_add_min)}">
-            <span class="daw-hint">~ +</span>
+            <span class="daw-val" id="dawVibAddMinText"></span>
+          </div>
+          <div class="daw-row">
+            <span class="daw-key">최대</span>
             <input type="range" class="daw-range" id="dawVibAddMax" min="0" max="1" step="0.05" value="${esc(s.vibration_add_max)}">
-            <span class="daw-val" id="dawVibAddText"></span>
+            <span class="daw-val" id="dawVibAddMaxText"></span>
           </div>
           <div class="daw-row">
             <span class="daw-key">확률</span>
             <input type="range" class="daw-range" id="dawVibChance" min="0" max="100" step="10" value="${esc(s.vibration_chance)}">
             <span class="daw-val" id="dawVibChanceText"></span>
           </div>
-          <div class="daw-row daw-wrap">
+          <div class="daw-row daw-row-top">
             <span class="daw-key">대상</span>
-            ${POOL_OPTIONS.map(([key, label]) => `<button type="button" class="daw-chip${pools.has(key) ? ' is-on' : ''}"
-              data-daw-pool="${key}" aria-pressed="${pools.has(key)}">${label}</button>`).join('')}
+            <div class="daw-ctl">${POOL_OPTIONS.map(([key, label]) => `<button type="button" class="daw-chip${pools.has(key) ? ' is-on' : ''}"
+              data-daw-pool="${key}" aria-pressed="${pools.has(key)}">${label}</button>`).join('')}</div>
           </div>
           <label class="daw-check"><input type="checkbox" id="dawVibWeak"${s.vibration_prefer_weak ? ' checked' : ''}>
-            평소 약하게 나오는 태그를 먼저 고름</label>
-          <div class="daw-hint">튀는 태그는 Chaos · 묶기에서 빠져 혼자 나갑니다</div>
+            평소 약하게 나오는 태그를 먼저 고릅니다</label>
+        </div>
+      </section>
+      <section class="daw-sec" id="dawStepSec">
+        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawStepOn"${Number(s.step) > 0 ? ' checked' : ''}> 단위로 묶기</span></label>
+        <div class="daw-desc">가중치를 정한 단위로 맞춥니다</div>
+        <div class="daw-body">
+          <div class="daw-row">
+            <span class="daw-key">단위</span>${seg('step', STEP_OPTIONS, Number(s.step) > 0 ? s.step : 0.05)}
+          </div>
+          <label class="daw-check"><input type="checkbox" id="dawGroup"${s.group_equal ? ' checked' : ''}> 같은 값이 이웃하면 한 괄호로 묶습니다</label>
+        </div>
+      </section>
+      <section class="daw-sec" id="dawChaosSec">
+        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawChaosOn"${s.chaos_on ? ' checked' : ''}> Chaos Mode</span></label>
+        <div class="daw-desc">모든 태그에 무작위 가중치 범위를 부여합니다</div>
+        <div class="daw-body">
+          <div class="daw-row">
+            <span class="daw-key">폭</span>
+            <input type="range" class="daw-range" id="dawChaosWidth" min="2" max="50" step="2" value="${esc(s.chaos_width)}">
+            <span class="daw-val" id="dawChaosWidthText"></span>
+          </div>
+          <div class="daw-hint daw-ex" id="dawChaosEx"></div>
         </div>
       </section>
       <section class="daw-sec">
-        <div class="daw-head"><span>단위로 묶기</span><span class="daw-hint">Vibration 뒤에 적용</span></div>
-        <div class="daw-row daw-wrap">
-          ${seg('step', STEP_OPTIONS, s.step)}
-          <label class="daw-check"><input type="checkbox" id="dawGroup"${s.group_equal ? ' checked' : ''}> 같은 값이 이웃하면 한 괄호로</label>
-        </div>
-      </section>
-      <section class="daw-sec">
-        <label class="daw-check daw-head"><span><input type="checkbox" id="dawReroll"${s.reroll_on_generate ? ' checked' : ''}>
-          생성 버튼을 누르면 가중치 재배정</span></label>
-        <div class="daw-hint">랜덤 프롬프트 구간만 다시 굴립니다 · 그 구간을 손으로 고쳤으면 그대로 둡니다</div>
+        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawReroll"${s.reroll_on_generate ? ' checked' : ''}> 생성 버튼을 누르면 가중치 재배정</span></label>
+        <div class="daw-desc">[생성]을 누를 때마다 랜덤 프롬프트의 가중치를 새로 정합니다. 직접 고친 부분이 있으면 그대로 둡니다</div>
       </section>
       <section class="daw-sec">
         <div class="daw-head"><span>미리보기 <span class="daw-hint">지금 프롬프트</span></span>
@@ -413,13 +416,14 @@ export function createDanbooruFeedbackController({
     const max = state.override_on ? state.override_max : preset.max_weight;
     const set = (id, text) => { const el = byId(id); if (el) el.textContent = text; };
     set('dawMagText', `${state.magnitude} · ${state.override_on ? '직접 곡선' : preset.label} · ${min.toFixed(2)} ~ ${max.toFixed(2)}`);
-    const addLo = Math.min(state.vibration_add_min, state.vibration_add_max);
-    const addHi = Math.max(state.vibration_add_min, state.vibration_add_max);
-    set('dawVibAddText', `+${addLo.toFixed(2)} ~ +${addHi.toFixed(2)}`);
+    set('dawVibAddMinText', `+${state.vibration_add_min.toFixed(2)}`);
+    set('dawVibAddMaxText', `+${state.vibration_add_max.toFixed(2)}`);
     set('dawChaosWidthText', `${state.chaos_width}%`);
-    set('dawChaosEx', `예: 1.00 → ${(1 - state.chaos_width / 200).toFixed(2)} ~ ${(1 + state.chaos_width / 200).toFixed(2)}`
-      + ` · 묶음은 함께 흔들림 · 강도 범위(${min.toFixed(2)} ~ ${max.toFixed(2)}) 안으로`);
+    set('dawChaosEx', `예: 1.00 → ${(1 - state.chaos_width / 200).toFixed(2)} ~ ${(1 + state.chaos_width / 200).toFixed(2)}`);
+    const chaosEx = byId('dawChaosEx');
+    if (chaosEx) chaosEx.title = `한 괄호로 묶인 태그는 함께 흔들립니다. 결과는 강도 범위(${min.toFixed(2)} ~ ${max.toFixed(2)}) 안으로 맞춥니다`;
     root?.querySelector('#dawChaosSec')?.classList.toggle('is-off', !state.chaos_on);
+    root?.querySelector('#dawStepSec')?.classList.toggle('is-off', !state.step);
     set('dawVibChanceText', `${Math.round(state.vibration_chance)}%`);
     set('dawBlendText', state.rating_blend.toFixed(2));
     root?.querySelector('#dawVibSec')?.classList.toggle('is-off', !state.vibration_on);
@@ -451,7 +455,7 @@ export function createDanbooruFeedbackController({
         : reason === 'quality' ? '품질 · 등급 토큰 - 손대지 않음'
           : reason === 'person' ? '인원 태그 - 손대지 않음'
             : reason === 'artist' ? '작가 태그 - 손대지 않음'
-              : reason === 'user' ? '직접 붙인 가중치 - 그대로' : spike ? 'Vibration 으로 튐' : '';
+              : reason === 'user' ? '직접 붙인 가중치 - 그대로' : spike ? 'Vibration 으로 강조됨' : '';
       return `<span class="daw-tok ${cls}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(row.tag)}${shown ? ` <b>${weight.toFixed(2)}</b>` : ''}</span>`;
     }).join('');
     out.textContent = data?.output || '';
@@ -462,7 +466,7 @@ export function createDanbooruFeedbackController({
     if (c.missing) parts.push(`색인 밖 ${Number(c.missing)}: ${(c.missing_tags || []).slice(0, 6).join(', ')}`);
     const vib = Array.isArray(report.vibration) ? report.vibration : [];
     if (report.chaos?.on) parts.push(`Chaos ${Number(report.chaos.width) || 0}%`);
-    if (collect().vibration_on) parts.push(vib.length ? `이번에 튐: ${vib.map(v => v.tag).join(', ')}` : '이번에는 안 튐');
+    if (collect().vibration_on) parts.push(vib.length ? `이번에 강조됨: ${vib.map(v => v.tag).join(', ')}` : '이번에는 강조 없음');
     if (data?.table?.source === 'legacy_json') parts.push('옛 표 사용 중(인원 반영 없음)');
     cov.textContent = parts.join(' · ');
     if (ctx) {
@@ -503,7 +507,18 @@ export function createDanbooruFeedbackController({
     previewTimer = setTimer(() => { previewTimer = null; void refreshPreview(); }, delay);
   }
 
-  function onChange() {
+  /** 세기 최소 · 최대 - 하나를 다른 쪽 너머로 끌면 다른 쪽이 따라간다(범위가 뒤집히지 않게). */
+  function keepAddRangeOrdered(target) {
+    const lo = byId('dawVibAddMin');
+    const hi = byId('dawVibAddMax');
+    if (!lo || !hi || (target !== lo && target !== hi)) return;
+    if (parseFloat(lo.value) <= parseFloat(hi.value)) return;
+    if (target === lo) hi.value = lo.value;
+    else lo.value = hi.value;
+  }
+
+  function onChange(event) {
+    keepAddRangeOrdered(event?.target);
     syncLabels();
     schedulePreview();
   }

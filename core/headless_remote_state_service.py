@@ -58,7 +58,29 @@ SESSION_OPTION_DEFAULTS = {
     # 메인 프롬프트 칸에서 Enter = Generate, Shift+Enter = 줄넘김(사용자 지시 2026-12-07). 키 처리는 화면이 한다
     # (app.js 의 전역 단축키 리스너) - 서버는 값만 쥐고 모든 화면에 맞춘다.
     "enter_to_generate": False,
+    # 메인 프롬프트 칸에서 Enter = Random(+ 한 장 생성), Shift+Enter = 줄넘김(사용자 지시 2026-12-07).
+    # `generate_on_random` 이 켜져 있을 때만 켤 수 있고, `enter_to_generate` 와 함께 켤 수 없다
+    # (`enforce_extension_option_rules`).
+    "enter_random_generate": False,
 }
+
+
+def enforce_extension_option_rules(options: dict, changed: str | None = None) -> dict:
+    """확장 기능 옵션끼리의 규칙 - **서버 한 곳**에서 지킨다(모든 화면이 이 결과를 받는다).
+
+    · Enter 두 줄(`enter_to_generate` · `enter_random_generate`)은 함께 켤 수 없다 - 방금 켠 쪽이 이긴다.
+      누가 켰는지 모르면(저장 파일) 'Enter로 생성' 이 이긴다.
+    · 'Enter로 랜덤+생성' 은 '랜덤을 누를 때 생성합니다' 가 켜져 있을 때만 켜진다 - 그것이 꺼지면 같이 꺼진다.
+    """
+    # 의존부터 본다 - 거절될 켜기가 먼저 'Enter로 생성' 을 꺼 버리면 둘 다 꺼진다(Codex 리뷰 2026-12-07).
+    if not options.get("generate_on_random"):
+        options["enter_random_generate"] = False
+    if options.get("enter_to_generate") and options.get("enter_random_generate"):
+        if changed == "enter_random_generate":
+            options["enter_to_generate"] = False
+        else:
+            options["enter_random_generate"] = False
+    return options
 REMOTE_BOOLEAN_PARAMS = {
     "seed_fixed",
     "random_resolution",
@@ -200,7 +222,9 @@ class HeadlessRemoteStateService:
             exit_for_owner(self.context, "WC Solo")
         if key in SESSION_OPTION_DEFAULTS:
             # 확장 기능 옵션 - remote_options 에 섞지 않고 따로 둔 채 저장한다(remote_web 의 `extension_options`).
-            self._session_options()[key] = self.coerce_bool(value)
+            options = self._session_options()
+            options[key] = self.coerce_bool(value)
+            enforce_extension_option_rules(options, changed=key)
             self.context.save_remote_ui_state()
             self.context.publish("remote_options_changed", self.get_options())
             return

@@ -11,6 +11,7 @@ from core.headless_remote_state_service import (
     RUNTIME_REMOTE_PARAM_KEYS,
     SESSION_OPTION_DEFAULTS,
     HeadlessRemoteStateService,
+    enforce_extension_option_rules,
     SUPPORTED_API_MODES,
 )
 from core import local_generation_timeout
@@ -73,7 +74,7 @@ def _normalize_extension_options(raw: Any) -> dict[str, bool]:
         for key in options:
             if key in raw:
                 options[key] = HeadlessRemoteStateService.coerce_bool(raw.get(key))
-    return options
+    return enforce_extension_option_rules(options)
 
 
 def _normalize_mapping(raw: Any) -> dict[str, Any]:

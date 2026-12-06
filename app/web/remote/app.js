@@ -5291,7 +5291,7 @@ const optBoxes = {
 // 하단 옵션 줄의 톱니 > 확장 기능. 체크 줄을 **옵션 통로에 그대로 물린다**(`optBoxes` 에 등록) - 켜고 끄기 ·
 // 서버 동기 · 다른 창과의 맞춤이 세 단추와 같은 길로 간다. 줄은 팝업이 만들어 돌려준다.
 let optionExtras = null;
-import('./js/features/optionExtras.mjs?v=20261207-enter-gen')
+import('./js/features/optionExtras.mjs?v=20261207-enter-rnd')
   .then(({createOptionExtras}) => {
     optionExtras = createOptionExtras({
       document, window,
@@ -17433,7 +17433,7 @@ document.addEventListener('keydown', async e => {
   }
 });
 
-// 확장 기능 'Enter로 생성 / Shift+Enter 줄넘김'(사용자 지시 2026-12-07)이 듣는 칸 - **메인 프롬프트 칸들만**
+// 확장 기능 'Enter로 생성' · 'Enter로 랜덤+생성'(사용자 지시 2026-12-07)이 듣는 칸 - **메인 프롬프트 칸들만**
 // (프롬프트 · 네거티브 · 인페인트 세션 네거티브). 다른 창 · 팝업의 textarea(캐릭터 프롬프트 · 번역기 · Custom Payload
 // JSON 등)는 줄넘김이 제 일이고, 그 창들 가운데 여럿은 제 [생성] 이 따로 있다 - 넓히지 않는다.
 function isEnterToGenerateField(el) {
@@ -17448,9 +17448,18 @@ document.addEventListener('compositionend', e => {
   if (isEnterToGenerateField(e.target)) lastMainFieldCompositionEndAt = performance.now();
 }, true);
 
+// Enter 가 할 일: 'generate'(Enter로 생성) · 'random'(Enter로 랜덤+생성 - 랜덤 시 생성이 켜져 있을 때만) · ''(평소).
+// 두 줄은 서버가 함께 켜지 못하게 한다(core/headless_remote_state_service.enforce_extension_option_rules).
+function enterShortcutAction() {
+  if (getOptionChecked('enter_to_generate')) return 'generate';
+  if (getOptionChecked('enter_random_generate') && getOptionChecked('generate_on_random')) return 'random';
+  return '';
+}
+
 document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey
-      && isEnterToGenerateField(e.target) && getOptionChecked('enter_to_generate')) {
+  const enterAction = (e.key === 'Enter' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey
+    && isEnterToGenerateField(e.target)) ? enterShortcutAction() : '';
+  if (enterAction) {
     // 조합 중 Enter 는 입력기의 것 - 손대지 않는다(막으면 확정이 꼬인다).
     if (e.isComposing || e.keyCode === 229) return;
     // 자동완성이 이 Enter 로 후보를 골랐다(그쪽이 먼저 받고 막는다) - 그대로 둔다.
@@ -17459,6 +17468,13 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     if (performance.now() - lastMainFieldCompositionEndAt < ENTER_AFTER_COMPOSITION_MS) return;
     if (e.repeat) return;
+    if (enterAction === 'random') {
+      // Random 단추와 **같은 입구**(Alt+Enter 와 같다) - 랜덤 시 생성이 켜져 있으니 굴린 뒤 한 장 생성까지 간다.
+      // 단추가 막혀 있으면(Prompt Fixed · 굴리는 중 · 잠금) Enter 도 보내지 않는다.
+      if (!btnRnd || btnRnd.disabled) return;
+      send('random');
+      return;
+    }
     // 생성 단추가 막혀 있으면(생성 중 쌓을 수 없는 상태 · 프리셋 모드 등) Enter 도 생성하지 않는다.
     if (!btnGen || btnGen.disabled) return;
     // 단추와 **같은 입구**(Ctrl+Enter 와 같다).

@@ -710,6 +710,9 @@ class HeadlessPromptEngineeringService:
             settings = json.loads(text_value or "{}")
             if not isinstance(settings, dict):
                 return context._toast("Invalid Danbooru settings", level="error")
+            from core.danbooru_weight_post import sanitize_settings
+
+            settings = sanitize_settings(settings)   # 잘못된 값은 기본값으로 - 저장 파일이 생성을 깨뜨리지 않게
             store.save_danbooru_weight_settings(settings)
             store.apply_settings({"danbooru_weight_settings": settings})
         elif key == "boost_v2_settings":

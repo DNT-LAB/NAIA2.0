@@ -475,6 +475,8 @@ class PromptEngineeringHeadlessPostHook:
         if not skip_preprocessing and checkbox_options.get("danbooru_auto_weight"):
             module = self._advanced.module()
             if module and hasattr(module, "_apply_danbooru_auto_weight"):
+                # Auto-Weight's person context includes the PE prefix assembled in this hook.
+                context.prefix_tags = prefix_tags
                 pre_weight_tags = {tag.strip() for tag in main_tags}
                 module._apply_danbooru_auto_weight(main_tags, context)
                 context.metadata["_danbooru_weight_applied_tags"] = pre_weight_tags

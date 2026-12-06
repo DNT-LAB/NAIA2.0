@@ -79,7 +79,8 @@
     ],
     "prompt_boost_static": [
       "data/e621_boost_static.py",
-      "data/danbooru_tag_counts_by_rating.json"
+      "data/danbooru_tag_counts_by_rating.json",
+      "data/danbooru_tag_weight_stats.npz"
     ]
   },
   "exclude": {

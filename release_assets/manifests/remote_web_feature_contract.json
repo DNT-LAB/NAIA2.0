@@ -16,6 +16,7 @@
     "app/backend/server/comfyui_server_log_routes.py",
     "app/backend/server/data_migration_routes.py",
     "app/backend/server/danbooru_routes.py",
+    "app/backend/server/danbooru_weight_routes.py",
     "app/backend/server/event_compress_routes.py",
     "app/backend/server/event_map_routes.py",
     "app/backend/server/event_preset_routes.py",
@@ -1308,6 +1309,21 @@
       "routes": [
         {"method": "GET", "path": "/api/prompt-engineering/category-tags", "smoke": "non_destructive"},
         {"method": "GET", "path": "/api/prompt-engineering/classify-tag", "smoke": "non_destructive"}
+      ]
+    },
+    {
+      "id": "danbooru_auto_weight",
+      "name": "Danbooru Auto-Weight (rating x person weights, Vibration, step grouping, live preview)",
+      "source_files": [
+        "app/backend/server/danbooru_weight_routes.py",
+        "core/danbooru_weight_stats.py",
+        "core/danbooru_weight_post.py",
+        "core/headless_prompt_boost_service.py",
+        "app/web/remote/js/features/danbooruFeedback.mjs"
+      ],
+      "legacy_dependency": "none",
+      "routes": [
+        {"method": "POST", "path": "/api/danbooru-weight/preview", "smoke": "non_destructive"}
       ]
     },
     {

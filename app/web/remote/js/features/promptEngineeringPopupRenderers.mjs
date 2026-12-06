@@ -20,6 +20,8 @@ export function createPromptEngineeringPopupRenderers({
   bindTagHoverInfo,
   panels,
   renderBoostV2 = null,
+  // Auto-Weight 창(2026-12-06 개편) - (body, settings) => true 면 새 창이 그렸다.
+  renderDanbooruPanel = null,
   showToast = () => {},
   // Manage Preset 의 Prefix · Postfix 색칠(12-02 사용자 지시) - PE 창과 같은 하이라이터.
   attachPromptHighlight = null,
@@ -864,6 +866,7 @@ export function createPromptEngineeringPopupRenderers({
     const body = getBody(panels.danbooru);
     if (!body) return;
     const danbooru = m.danbooru_settings || {};
+    if (typeof renderDanbooruPanel === 'function' && renderDanbooruPanel(body, danbooru)) return;
     const mag = Number(danbooru.magnitude ?? 3);
     const blend = Number(danbooru.rating_blend ?? 0.3);
     const advOpen = danbooru.override_on || danbooru.rating_override_on || danbooru.invert_weight;

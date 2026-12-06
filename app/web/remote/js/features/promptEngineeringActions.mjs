@@ -10,6 +10,7 @@ export function createPromptEngineeringActions({
   closePresetManagePanel,
   getLastPromptEngineeringState,
   isComfyUiAnimaMode,
+  collectDanbooruSettings = null,   // Auto-Weight 창(12-06 개편)의 지금 값 - 없으면 옛 칸을 읽는다
   onPresetCreated = null,
 }) {
   function flushPresetSaveState() {
@@ -196,7 +197,8 @@ export function createPromptEngineeringActions({
       const parsed = parseInt(document.getElementById(id)?.value ?? '', 10);
       return Number.isFinite(parsed) ? parsed : fallback;
     };
-    const payload = {
+    const collected = typeof collectDanbooruSettings === 'function' ? collectDanbooruSettings() : null;
+    const payload = collected || {
       magnitude: intValue('modDanMagnitude', 3),
       rating_blend: numberValue('modDanBlend', 0.3),
       override_on: !!document.getElementById('modDanOverrideOn')?.checked,

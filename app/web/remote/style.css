@@ -34349,3 +34349,65 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
   background: rgba(75,64,150,0.34);
   color: #fff;
 }
+
+/* ===== Danbooru Auto-Weight 창(2026-12-06 개편) - 평평한 칸 · 미리보기 중심 · 그라데이션 · 빛 번짐 없음 ===== */
+.daw { display: flex; flex-direction: column; font-size: 12px; color: var(--text-primary); }
+.daw-sec { padding: 10px 2px 12px; border-bottom: 1px solid var(--border-dim); }
+.daw-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-weight: 600; }
+.daw-toggle { cursor: pointer; }
+.daw-toggle input { margin: 0 6px 0 0; vertical-align: -2px; }
+.daw-val { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); font-weight: 400; min-width: 40px; text-align: right; }
+.daw-hint { font-size: 11px; color: var(--text-dim); font-weight: 400; }
+.daw-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.daw-wrap { flex-wrap: wrap; }
+.daw-key { width: 60px; flex: none; color: var(--text-dim); }
+.daw-key-gap { width: auto; margin-left: 10px; }
+.daw-range { flex: 1; min-width: 80px; accent-color: var(--accent); height: 18px; margin: 0; }
+.daw-seg { display: inline-flex; border: 1px solid var(--border-glow); border-radius: 6px; overflow: hidden; flex: none; }
+.daw-seg button {
+  background: transparent; border: 0; border-right: 1px solid var(--border-dim); color: var(--text-dim);
+  padding: 3px 10px; font-size: 12px; cursor: pointer; font-family: inherit;
+}
+.daw-seg button:last-child { border-right: 0; }
+.daw-seg button:hover { color: var(--text-primary); background: var(--bg-hover); }
+.daw-seg button.is-on { background: var(--bg-elevated); color: var(--text-primary); }
+.daw-chip {
+  background: transparent; border: 1px solid var(--border-glow); border-radius: 6px; color: var(--text-dim);
+  padding: 2px 9px; font-size: 12px; cursor: pointer; font-family: inherit;
+}
+.daw-chip:hover { color: var(--text-primary); }
+.daw-chip.is-on { border-color: var(--accent); color: var(--text-primary); background: rgba(124,106,239,0.14); }
+.daw-check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); margin-top: 8px; cursor: pointer; }
+.daw-check input { margin: 0; }
+.daw-row .daw-check { margin-top: 0; }
+#dawVibSec.is-off .daw-body { opacity: 0.45; }
+.daw-btn {
+  background: transparent; border: 1px solid var(--border-glow); border-radius: 6px; color: var(--text-muted);
+  padding: 2px 9px; font-size: 11px; font-weight: 400; cursor: pointer; font-family: inherit;
+}
+.daw-btn:hover { color: var(--text-primary); border-color: var(--accent); }
+.daw-tokens { display: flex; flex-wrap: wrap; gap: 4px; }
+.daw-tok {
+  font-family: var(--font-mono); font-size: 11px; padding: 1px 7px; border-radius: 5px;
+  border: 1px solid var(--border-dim); color: var(--text-primary);
+}
+.daw-tok b { font-weight: 400; color: var(--text-dim); }
+.daw-tok.is-plain { color: var(--text-dim); }
+.daw-tok.is-missing { color: var(--text-dim); text-decoration: line-through; border-style: dashed; }
+.daw-tok.is-spike { border-color: var(--generating-pulse); color: var(--generating-pulse); }
+.daw-tok.is-spike b { color: var(--generating-pulse); }
+.daw-out {
+  margin-top: 8px; padding: 7px 9px; background: var(--bg-deep); border: 1px solid var(--border-dim); border-radius: 6px;
+  font-family: var(--font-mono); font-size: 11px; line-height: 1.55; color: var(--text-muted);
+  word-break: break-word; max-height: 120px; overflow: auto; user-select: text;
+}
+.daw-out:empty { display: none; }
+#dawCov { margin-top: 6px; }
+.daw-adv { padding: 8px 2px 4px; }
+.daw-adv > summary { cursor: pointer; color: var(--text-dim); list-style: none; }
+.daw-adv > summary::-webkit-details-marker { display: none; }
+.daw-adv > summary::before { content: '▸ '; }
+.daw-adv[open] > summary::before { content: '▾ '; }
+.daw-adv > summary:hover { color: var(--text-primary); }
+.daw-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+.daw-grid3 label { display: flex; flex-direction: column; gap: 3px; color: var(--text-dim); font-size: 11px; }

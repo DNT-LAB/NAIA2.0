@@ -4023,9 +4023,14 @@ const chunkPanelReady = import('./js/features/chunkPanel.mjs?v=20260903-tochunkw
   .catch(error => {
     console.error('Failed to initialize chunk panel module', error);
   });
-const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20260829-mark0')
+const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261206-dbw2')
   .then(({createDanbooruFeedbackController}) => {
-    danbooruFeedbackControl = createDanbooruFeedbackController({document});
+    // Auto-Weight 창(2026-12-06 개편) - 미리보기는 지금 메인 프롬프트를 서버 엔진에 돌려 본다.
+    danbooruFeedbackControl = createDanbooruFeedbackController({
+      document,
+      getPrompt: () => $('promptEdit')?.value || '',
+      getApiMode: () => modeSelect.value,
+    });
   })
   .catch(error => {
     console.error('Failed to initialize Danbooru feedback module', error);
@@ -13635,7 +13640,7 @@ const promptEngineeringPanelReady = import('./js/features/promptEngineeringPanel
   .catch(error => {
     console.error('Failed to initialize Prompt Engineering panel module', error);
   });
-const promptEngineeringActionsReady = import('./js/features/promptEngineeringActions.mjs?v=20261017-rename')
+const promptEngineeringActionsReady = import('./js/features/promptEngineeringActions.mjs?v=20261206-dbw2')
   .then(({createPromptEngineeringActions}) => {
     promptEngineeringActions = createPromptEngineeringActions({
       document,
@@ -13650,6 +13655,7 @@ const promptEngineeringActionsReady = import('./js/features/promptEngineeringAct
       getLastPromptEngineeringState: () => lastPromptEngineeringState,
       isComfyUiAnimaMode,
       onPresetCreated: flushPendingModelForNewPreset,
+      collectDanbooruSettings: () => danbooruFeedbackControl?.collect?.() || null,
     });
   })
   .catch(error => {
@@ -14298,10 +14304,15 @@ const boostV2PanelReady = import('./js/features/boostV2Panel.mjs?v=20261017-auxf
   .catch(error => {
     console.error('Failed to initialize Boost v2 panel module', error);
   });
-const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261202-pm10')
+const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261206-dbw2')
   .then(({createPromptEngineeringPopupRenderers}) => {
     promptEngineeringPopupRenderers = createPromptEngineeringPopupRenderers({
       renderBoostV2: (host, m) => { if (boostV2Panel) boostV2Panel.render(host, m); },
+      renderDanbooruPanel: (body, settings) => {
+        if (!danbooruFeedbackControl?.render) return false;
+        danbooruFeedbackControl.render(body, settings);
+        return true;
+      },
       document,
       requestAnimationFrame: window.requestAnimationFrame.bind(window),
       escHtml,

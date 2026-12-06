@@ -225,29 +225,18 @@ def _find_weighted_indices(tags: list, start: int) -> set:
         if _WEIGHT_WEBUI_RE.match(tag) or _WEIGHT_NAI_RE.match(tag):
             weighted.add(i)
 
-    # 2) e621 그룹 감지: 뒤에서부터 스캔
+    # 2) e621 / Danbooru groups: collect every group, not just the final one.
     group_end = None
     for i in range(len(tags) - 1, start - 1, -1):
         tag = tags[i].strip()
         if i in weighted:
+            group_end = None
             continue
         if _E621_GROUP_CLOSE_RE.search(tag) and not _WEIGHT_WEBUI_RE.match(tag):
             group_end = i
-            break
-
-    if group_end is not None:
-        group_start = None
-        for i in range(group_end, start - 1, -1):
-            tag = tags[i].strip()
-            if i in weighted:
-                break
-            if tag.startswith('(') and not _WEIGHT_WEBUI_RE.match(tag):
-                group_start = i
-                break
-
-        if group_start is not None:
-            for i in range(group_start, group_end + 1):
-                weighted.add(i)
+        if group_end is not None and tag.startswith('('):
+            weighted.update(range(i, group_end + 1))
+            group_end = None
 
     return weighted
 

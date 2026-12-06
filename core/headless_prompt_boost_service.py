@@ -1,57 +1,28 @@
-"""Headless port of e621 Auto-Boost + Danbooru Auto-Weight algorithms.
+"""Qt-free e621 Auto-Boost and Danbooru Auto-Weight service.
 
-future01's desktop ``modules/prompt_engineering_module.py`` implemented these two
-prompt-preprocessing features as PyQt-bound methods, reachable from the headless
-pipeline only via ``MiddleSectionController.get_module_instance(...)``. future02
-removed Qt and sets ``middle_section_controller = None``
-(``core/headless_context_bootstrap.py``), so the advanced-module bridge in
-``core/prompt_engineering_runtime.py`` always resolved to ``None`` and BOTH
-features were silent no-ops (dead code) — the checkboxes/settings/UI/debug
-scaffolding existed but the algorithms never ran.
-
-This service ports the algorithm bodies **verbatim** from the desktop module
-(Dev0714 ≡ future01, byte-identical) into a Qt-free, headless-reachable form.
-``_PromptEngineeringAdvancedModuleBridge.module()`` returns an instance of this
-service when the desktop controller is absent, so the existing post_processing
-and after_wildcard hook wiring drives it unchanged (method names mirror the
-desktop contract: ``_apply_danbooru_auto_weight`` / ``_run_e621_boost`` /
-``_execute_e621_after_wildcard`` / ``_execute_danbooru_weight_after_wildcard``).
-
-Reused as-is (byte-identical to the desktop branch, do not modify):
-  - ``data/danbooru_tag_counts_by_rating.json`` (rating-conditional tag counts)
-  - ``data/e621_boost_static.py`` (``recommend_detailed`` lookup table)
-Weight syntax is preserved exactly — NAI ``'{w:.2f}::tag ::'`` / e621 group
-``'{w}::tag1, ..., tagN ::'``, WEBUI ``'(tag:{w:.2f})'`` / e621 ``'(t1, ..., tN:{w})'``
-— this is a downstream prompt-parser contract.
-
-Adaptations from the desktop original (only what Qt removal requires):
-  - settings come from ``prompt_engineering_settings`` JSON store (loaded per call)
-    instead of ``self._*_settings`` synced from Qt widgets;
-  - the Qt ``_update_debug_window`` call is dropped (headless debug renders from
-    ``context.metadata['e621_debug_info']`` via the existing renderer);
-  - the highlighter side-effect is a guarded no-op (``main_window`` is None
-    headless).
+The existing post_processing / after_wildcard hooks call this service through
+the advanced-module bridge. e621 retains its static recommendation algorithm;
+Danbooru uses the rating/person stats loader with a legacy JSON fallback.
+Vibration, discretization and grouping run once at the end of after_wildcard.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import math
 import random
-import re
 from pathlib import Path
 from typing import Any
 
 from core.prompt_context import PromptContext
+from core import danbooru_weight_stats as weight_stats
+from core.danbooru_weight_post import (
+    DEFAULTS, finalize, format_weight, group_indices, sanitize_settings, split_prompt,
+)
 from core.prompt_engineering_settings import (
     load_danbooru_weight_settings,
     load_e621_settings,
 )
-
-# 가중치 포맷 감지 패턴 (NAI: '1.05::tag ::', WEBUI: '(tag:1.05)') — 데스크톱 모듈과 동일.
-_WEIGHT_NAI_DETECT = re.compile(r'^[\d.]+::.*::$')
-_WEIGHT_WEBUI_DETECT = re.compile(r'^\(.*:[\d.]+\)$')
 
 # 인원 수 태그 — 가중치/부스트 대상에서 제외 (prompt_engineering_runtime._PERSON_TAGS 와 동일 집합).
 _PERSON_TAGS = frozenset({
@@ -116,219 +87,184 @@ class HeadlessPromptBoostService:
             save_root=self._settings_save_root()
         )
 
-    # ── Danbooru 데이터 로더 (verbatim) ──
     def _get_danbooru_tag_counts(self) -> dict:
-        """Rating 조건부 태그 빈도 데이터 로드 + 전역 IDF 범위 사전 계산 (lazy, 1회만)"""
-        if self._danbooru_tag_counts is not None:
-            return self._danbooru_tag_counts
-        path = _DATA_DIR / "danbooru_tag_counts_by_rating.json"
-        with open(path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        meta = data.pop("_meta")
-        self._danbooru_rating_totals = meta["total_posts"]  # [g, s, q, e]
-        self._danbooru_tag_counts = data  # {tag: [g, s, q, e]}
-
-        # 전역 IDF 범위 사전 계산 (정규화 기준)
-        global_total = sum(self._danbooru_rating_totals)
-        global_idfs = {}
-        for tag, counts in data.items():
-            gc = sum(counts)
-            if gc > 0:
-                global_idfs[tag] = -math.log2(gc / global_total)
-        self._danbooru_global_idfs = global_idfs
-        # 정규화 범위: 실용 태그 대역 (IDF 1~10) 으로 클리핑
-        self._danbooru_norm_low = self._danbooru_norm_low_default
-        self._danbooru_norm_high = self._danbooru_norm_high_default
-        self._danbooru_global_total = global_total
-        print(f"[Danbooru Auto-Weight] loaded {len(data):,} tags, "
-              f"norm range: {self._danbooru_norm_low}~{self._danbooru_norm_high}")
+        """Compatibility view for rating inference and existing callers."""
+        if self._danbooru_tag_counts is None:
+            table = weight_stats.get_stats()
+            self._danbooru_tag_counts = dict(zip(table.tags, table.rating_counts.tolist()))
+            self._danbooru_rating_totals = table.rating_totals.tolist()
+            self._danbooru_global_idfs = dict(zip(table.tags, table.global_idfs.tolist()))
         return self._danbooru_tag_counts
 
-    @staticmethod
-    def _strip_weight_syntax(tag: str) -> str:
-        """태그에서 가중치 래핑 구문을 제거하여 순수 태그명만 반환.
-        NAI: '1.20::tag ::' → 'tag'
-        A1111/ComfyUI: '(tag:1.20)' → 'tag'
-        """
-        s = tag.strip()
-        if '::' in s:
-            if s.endswith('::'):
-                s = s[:-2].strip()
-            if '::' in s:
-                parts = s.split('::', 1)
-                try:
-                    float(parts[0].strip())
-                    s = parts[1].strip()
-                except ValueError:
-                    pass
-        if s.startswith('(') and s.endswith(')'):
-            inner = s[1:-1]
-            colon_idx = inner.rfind(':')
-            if colon_idx > 0:
-                try:
-                    float(inner[colon_idx + 1:])
-                    s = inner[:colon_idx].strip()
-                except ValueError:
-                    pass
-        return s
+    _strip_weight_syntax = staticmethod(weight_stats.strip_weight_syntax)
 
     def _infer_rating_from_tags(self, tags: list) -> str:
-        """태그 분포 기반 rating 추론 (와일드카드 단독 모드 전용). Naive Bayes."""
-        if not tags:
-            return 's'
-
-        tag_counts = self._get_danbooru_tag_counts()
-        totals = self._danbooru_rating_totals  # [g, s, q, e]
-        vocab_size = len(tag_counts)
-
-        log_scores = [0.0, 0.0, 0.0, 0.0]  # g, s, q, e
-
-        matched = 0
+        table = weight_stats.get_stats()
+        scores, matched = [0.0] * 4, 0
         for tag in tags:
-            clean = self._strip_weight_syntax(tag)
-            if clean in _PERSON_TAGS or clean not in tag_counts:
+            if table.reason(tag) != "ok":
                 continue
-            counts = tag_counts[clean]
+            counts = table.rating_counts[table.index[table.normalize_tag(tag)]]
             matched += 1
             for ri in range(4):
-                prob = (counts[ri] + 1) / (totals[ri] + vocab_size)
-                log_scores[ri] += math.log(prob)
+                scores[ri] += math.log((int(counts[ri]) + 1) / (int(table.rating_totals[ri]) + len(table.tags)))
+        return weight_stats.RATINGS[scores.index(max(scores))] if matched >= 3 else "s"
 
-        if matched < 3:
-            return 's'  # 데이터 부족 — 보수적 기본값
+    def _weight_context(self, context: PromptContext, settings: dict, extra_tags=()) -> dict:
+        """The rating / person context weights are read in - shared by the engine and the post-wildcard recheck."""
+        table = weight_stats.get_stats()
+        mode = settings.get("context_mode", DEFAULTS["context_mode"])
+        if mode not in ("off", "rating", "rating_person"):
+            mode = DEFAULTS["context_mode"]
+        effective_mode = "rating" if mode == "rating_person" and not table.persons else mode
+        alpha = settings.get("rating_blend", DEFAULTS["rating_blend"][effective_mode])
+        whole_tags = (list(context.prefix_tags) + list(context.main_tags) + list(extra_tags)
+                      + list(getattr(context, "postfix_tags", []) or [])
+                      + list(getattr(context, "global_append_tags", []) or []))
+        whole_tags = [tag for chunk in whole_tags for tag in split_prompt(chunk)]
+        for prompt in context.settings.get("characters", []) or []:
+            if isinstance(prompt, str):
+                whole_tags.extend(split_prompt(prompt))
+            elif isinstance(prompt, dict):
+                whole_tags.extend(split_prompt(str(prompt.get("prompt", prompt.get("positive", "")))))
+        person = weight_stats.person_group(whole_tags)
+        rating = None
+        if settings.get("rating_override_on", DEFAULTS["rating_override_on"]):
+            rating = settings.get("rating_override", DEFAULTS["rating_override"])
+        if rating not in self._RATING_INDEX:
+            raw = context.source_row.get("rating") if context.source_row is not None else None
+            rating = str(raw).strip().lower()
+        if rating not in self._RATING_INDEX:
+            rating = (self._infer_rating_from_tags(whole_tags)
+                      if context.settings.get("wildcard_standalone", False) else "s")
+        return {"mode": mode, "effective_mode": effective_mode, "alpha": alpha, "rating": rating,
+                "ri": self._RATING_INDEX[rating], "person": person}
 
-        max_score = max(log_scores)
-        rating_labels = ['g', 's', 'q', 'e']
-        best_ri = log_scores.index(max_score)
-        best_rating = rating_labels[best_ri]
+    def _weight_params(self, settings: dict) -> tuple:
+        mag = settings.get("magnitude", DEFAULTS["magnitude"])
+        params = self._DANBOORU_MAGNITUDE_TABLE.get(mag, self._DANBOORU_MAGNITUDE_TABLE[3])
+        scale, min_w, max_w = params["scale"], params["min_weight"], params["max_weight"]
+        if settings.get("override_on", DEFAULTS["override_on"]):
+            scale = settings.get("override_scale", DEFAULTS["override_scale"])
+            min_w = settings.get("override_min", DEFAULTS["override_min"])
+            max_w = settings.get("override_max", DEFAULTS["override_max"])
+            scale = params["scale"] if scale is None else scale
+            min_w = params["min_weight"] if min_w is None else min_w
+            max_w = params["max_weight"] if max_w is None else max_w
+        return scale, min_w, max_w
 
-        print(f"[Danbooru Auto-Weight] inferred rating='{best_rating}' "
-              f"from {matched} tags (scores: "
-              f"g={log_scores[0]-max_score:.1f}, s={log_scores[1]-max_score:.1f}, "
-              f"q={log_scores[2]-max_score:.1f}, e={log_scores[3]-max_score:.1f})")
-        return best_rating
+    def _rarity_weight(self, table, key: str, wctx: dict, params: tuple, settings: dict) -> float:
+        """Weight before jitter (1.0 when it rounds to no change)."""
+        scale, min_w, max_w = params
+        blended = table.idf(key, wctx["ri"], wctx["person"], wctx["effective_mode"], wctx["alpha"])
+        norm = max(0.0, min(1.0, (blended - 1.0) / 9.0))
+        if settings.get("invert_weight", DEFAULTS["invert_weight"]):
+            norm = 1.0 - norm
+        weight = max(min_w, min(max_w, 1.0 + scale * (2 * norm - 1)))
+        return 1.0 if abs(weight - 1.0) < 0.01 else weight
 
-    # ── Danbooru Auto-Weight 코어 (verbatim, in-place) ──
-    def _apply_danbooru_auto_weight(self, main_tags: list, context: PromptContext, *, min_valid_count: int = 3):
-        """전역 IDF + Rating 조건부 보정 블렌딩, 전역 범위 정규화 (main_tags in-place 수정)
+    @staticmethod
+    def _report_context(wctx: dict) -> dict:
+        return {"rating": wctx["rating"], "person": weight_stats.PERSONS[wctx["person"]], "mode": wctx["mode"]}
 
-        blended_idf = global_idf + α * (rating_idf - global_idf)
-        norm = (blended_idf - n_low) / (n_high - n_low)
-        weight = 1.0 + scale * (2*norm - 1)
-        """
-        self._refresh_danbooru_settings()
-        try:
-            tag_counts = self._get_danbooru_tag_counts()
-        except Exception as e:
-            print(f"⚠️ Danbooru Auto-Weight: 태그 데이터 로드 실패 — {e}")
+    def _apply_danbooru_auto_weight(
+        self, main_tags: list, context: PromptContext, *, min_valid_count: int = 3,
+        settings: dict | None = None, rng=None, target_list: str | None = None, target_indices=None,
+    ):
+        """Shared generation/preview engine. Only this generation's emitted tokens are tracked."""
+        if settings is None:
+            self._refresh_danbooru_settings()
+            settings = self._danbooru_weight_settings
+        # 저장 파일의 잘못된 값(예: "step": "0.1")은 기본값으로 - 생성을 깨뜨리지 않는다.
+        settings = sanitize_settings(settings)
+        context.metadata["_danbooru_weight_settings"] = dict(settings)
+        rng = rng or random
+        table = weight_stats.get_stats()
+        extra = (main_tags if main_tags is not context.main_tags and main_tags is not context.prefix_tags
+                 and target_indices is None else ())
+        wctx = self._weight_context(context, settings, extra)
+        report = context.metadata.setdefault("danbooru_weight_report", {
+            "context": {}, "tags": [], "vibration": [], "step": 0, "grouped": False,
+        })
+        report["context"] = self._report_context(wctx)
+        report["step"] = settings.get("step", DEFAULTS["step"])
+        report["grouped"] = bool(report["step"] and settings.get("group_equal", DEFAULTS["group_equal"]))
+        params = self._weight_params(settings)
+        min_w, max_w = params[1], params[2]
+        protected = group_indices(main_tags)
+        e621 = {table.normalize_tag(item["tag"]) for item in context.metadata.get("e621_boost_tags", [])}
+        # 사용자가 직접 단 가중치(`1.2::x ::` · `(x:1.2)` · `{x}` · `[x]`)는 그대로 둔다 - 예전부터의 약속이다
+        # (그때는 표에 안 맞아 건너뛰었다). 찾기만 정규화하고 덮어쓰지 않는다.
+        # 여러 태그를 감싼 사용자 묶음(`0.4::a, b ::`)의 조각도 직접 붙인 가중치다 - 조각만 보면 색인 밖처럼 보인다.
+        reasons = ["user" if i in protected or (weight_stats.strip_weight_syntax(tag) != tag.strip()
+                                                and table.reason(tag) in ("ok", "missing"))
+                   else table.reason(tag) for i, tag in enumerate(main_tags)]
+        valid_count = sum(reason == "ok" and i not in protected and table.normalize_tag(main_tags[i]) not in e621
+                          for i, reason in enumerate(reasons))
+        target_list = target_list or ("prefix_tags" if main_tags is context.prefix_tags else "main_tags")
+        tracked = context.metadata.setdefault("_danbooru_weighted", [])
+        for i, raw in enumerate(main_tags):
+            key, reason = table.normalize_tag(raw), reasons[i]
+            entry = {"tag": raw, "key": key if key in table.index else None, "reason": reason,
+                     "base": None, "final": None, "spike": False}
+            report_index = len(report["tags"])
+            report["tags"].append(entry)
+            if reason != "ok" or i in protected or key in e621 or not table.tags:
+                continue
+            tag = self._strip_weight_syntax(raw)
+            weight, raw_weight = 1.0, None
+            if valid_count >= min_valid_count:
+                weight = raw_weight = self._rarity_weight(table, key, wctx, params, settings)
+                if weight != 1.0 and not report["step"]:
+                    roll = rng.random()
+                    low, span = ((0, .02) if roll < .85 else (.02, .03) if roll < .95
+                                 else (.05, .03) if roll < .99 else (.08, .02))
+                    jitter = (low + rng.betavariate(1, 3) * span) * rng.choice((-1, 1))
+                    weight = max(min_w, min(max_w, weight * (1.0 + jitter)))
+            # Preserve user weights if the minimum-count gate left the token untouched.
+            if valid_count < min_valid_count and tag != raw.strip():
+                continue
+            main_tags[i] = format_weight(tag, weight, context.settings.get("api_mode", "NAI"))
+            entry.update(base=float(weight), final=round(float(weight), 2))
+            # raw = 지터 전 값(문턱에 걸려 손대지 않은 토큰은 None - 다시 읽지 않는다) · ctx = 읽은 문맥.
+            tracked.append({"list": target_list, "index": i if target_indices is None else target_indices[i],
+                            "tag": tag, "key": key, "base": float(weight), "rendered": main_tags[i],
+                            "report_index": report_index, "raw": raw_weight, "ctx": [wctx["ri"], wctx["person"]]})
+
+    def _recontext_tracked(self, context) -> None:
+        """메인 태그는 와일드카드 전개 **전에** 가중치를 받는다. 전개가 인원 · 등급을 바꿨으면(prefix 의
+        `__wc__` 가 1boy 로 펼쳐지는 등) 이번에 붙인 토큰을 최종 문맥으로 다시 읽는다. 지터 비율은 지킨다."""
+        records = context.metadata.get("_danbooru_weighted") or []
+        report = context.metadata.get("danbooru_weight_report")
+        if not records or not isinstance(report, dict):
             return
-
-        settings = self._danbooru_weight_settings
-        mag = settings.get("magnitude", 3)
-        mag_params = self._DANBOORU_MAGNITUDE_TABLE.get(mag, self._DANBOORU_MAGNITUDE_TABLE[3])
-        scale = mag_params["scale"]
-        min_w = mag_params["min_weight"]
-        max_w = mag_params["max_weight"]
-        # 커스텀 오버라이드 적용
-        if settings.get("override_on"):
-            scale = settings.get("override_scale", scale)
-            min_w = settings.get("override_min", min_w)
-            max_w = settings.get("override_max", max_w)
-        invert = settings.get("invert_weight", False)
-        is_nai = context.settings.get('api_mode') == 'NAI'
-        alpha = settings.get("rating_blend", self._RATING_BLEND)
-
-        # Rating 조건부: 오버라이드 > source_row > 추론 > fallback
-        if settings.get("rating_override_on") and settings.get("rating_override") in self._RATING_INDEX:
-            rating = settings["rating_override"]
-        else:
-            _raw_rating = context.source_row.get('rating', None)
-            # NaN/None/NaT 등 pandas missing 타입 모두 처리
-            rating = str(_raw_rating).strip().lower() if _raw_rating is not None and _raw_rating == _raw_rating else None
-            if rating not in self._RATING_INDEX:
-                # 와일드카드 단독 모드: 태그에서 추론
-                if context.settings.get('wildcard_standalone', False):
-                    rating = self._infer_rating_from_tags(main_tags)
-                else:
-                    rating = 's'  # fallback
-        ri = self._RATING_INDEX[rating]
-        rating_total = max(self._danbooru_rating_totals[ri], 1)
-
-        # 실용 대역 클리핑 정규화 범위 (IDF 1~10)
-        n_low = self._danbooru_norm_low
-        n_high = self._danbooru_norm_high
-        n_range = n_high - n_low
-
-        global_idfs = self._danbooru_global_idfs
-
-        # 1단계: 각 태그의 블렌딩 IDF 계산
-        blended_values = []
-        valid_count = 0
-        for tag in main_tags:
-            clean = tag.strip()
-            if clean in _PERSON_TAGS or clean not in tag_counts:
-                blended_values.append(None)
+        settings = sanitize_settings(context.metadata.get("_danbooru_weight_settings") or {})
+        wctx = self._weight_context(context, settings)
+        report["context"] = self._report_context(wctx)
+        now = [wctx["ri"], wctx["person"]]
+        table = weight_stats.get_stats()
+        params = self._weight_params(settings)
+        api_mode = context.settings.get("api_mode", "NAI")
+        occupied = set()
+        for record in records:
+            if record.get("raw") is None or record.get("ctx") == now or record.get("key") not in table.index:
                 continue
-            # 전역 IDF
-            g_idf = global_idfs.get(clean)
-            if g_idf is None:
-                blended_values.append(None)
+            tags = getattr(context, record["list"], None)
+            if tags is None:
                 continue
-            # Rating 조건부 IDF
-            r_count = tag_counts[clean][ri]
-            if r_count > 0:
-                r_idf = -math.log2(r_count / rating_total)
-                blended = g_idf + alpha * (r_idf - g_idf)
-            else:
-                # 해당 rating에서 미출현 → 전역 IDF만 사용
-                blended = g_idf
-            blended_values.append(blended)
-            valid_count += 1
-
-        if valid_count < min_valid_count:
-            print(f"[Danbooru Auto-Weight] skipped (valid tags={valid_count} < {min_valid_count})")
-            return
-
-        # 2단계: 전역 범위 정규화 → 가중치 계산 → 미세 섭동 → 래핑
-        weighted_count = 0
-        for idx, tag in enumerate(main_tags):
-            bv = blended_values[idx]
-            if bv is None:
+            index = record["index"]
+            if index >= len(tags) or tags[index] != record["rendered"] or (record["list"], index) in occupied:
+                index = next((i for i, t in enumerate(tags) if t == record["rendered"]
+                              and (record["list"], i) not in occupied), -1)
+            if index < 0:
                 continue
-
-            norm = max(0.0, min(1.0, (bv - n_low) / n_range))
-            if invert:
-                norm = 1.0 - norm
-            weight = 1.0 + scale * (2 * norm - 1)
-            weight = max(min_w, min(max_w, weight))
-
-            if abs(weight - 1.0) < 0.01:
-                continue
-
-            # 미세 섭동: 85% 0~2%, 10% 2~5%, 4% 5~8%, 1% 8~10%
-            # 각 구간 내에서도 하한 쪽에 편향 (beta 분포 α=1, β=3)
-            r = random.random()
-            if r < 0.85:
-                jitter_mag = random.betavariate(1, 3) * 0.02
-            elif r < 0.95:
-                jitter_mag = 0.02 + random.betavariate(1, 3) * 0.03
-            elif r < 0.99:
-                jitter_mag = 0.05 + random.betavariate(1, 3) * 0.03
-            else:
-                jitter_mag = 0.08 + random.betavariate(1, 3) * 0.02
-            jitter = jitter_mag * random.choice((-1, 1))
-            weight = weight * (1.0 + jitter)
-            weight = max(min_w, min(max_w, weight))
-
-            clean = tag.strip()
-            if is_nai:
-                main_tags[idx] = f"{weight:.2f}::{clean} ::"
-            else:
-                main_tags[idx] = f"({clean}:{weight:.2f})"
-            weighted_count += 1
-
-        print(f"[Danbooru Auto-Weight] {weighted_count}/{valid_count} tags weighted "
-              f"(rating={rating}, mag={mag} [{mag_params['label']}], {min_w}~{max_w})")
+            occupied.add((record["list"], index))
+            raw_weight = self._rarity_weight(table, record["key"], wctx, params, settings)
+            factor = record["base"] / record["raw"] if record["raw"] else 1.0
+            base = 1.0 if raw_weight == 1.0 else max(params[1], min(params[2], raw_weight * factor))
+            tags[index] = format_weight(record["tag"], base, api_mode)
+            record.update(index=index, base=base, raw=raw_weight, ctx=now, rendered=tags[index])
+            report["tags"][record["report_index"]].update(base=base, final=round(base, 2))
 
     # ── e621 Auto-Boost 코어 (verbatim; Qt highlighter 는 headless 에서 no-op) ──
     def _run_e621_boost(self, context, input_tags: list, target_tags: list):
@@ -399,11 +335,15 @@ class HeadlessPromptBoostService:
         """after_wildcard hook (priority 15): 와일드카드 단독 + Danbooru Auto-Weight 동시 사용 시
         전개된 prefix_tags에 가중치를 in-place 적용. e621(priority 10) 이후에 실행.
         또한, 조건부 프롬프트 등이 main_tags에 추가한 미처리 태그에도 가중치 적용."""
+        if context.metadata.get("_danbooru_weight_finalized"):
+            return context
         if '_danbooru_weight_deferred' not in context.metadata:
             # deferred가 아니어도 main_tags 미처리 태그 처리는 수행
             applied = context.metadata.get('_danbooru_weight_applied_tags')
             if applied is not None and context.main_tags:
                 self._apply_weight_to_new_main_tags(context, applied)
+            self._recontext_tracked(context)
+            finalize(context, context.metadata.get("_danbooru_weight_settings", {}))
             return context
         context.metadata.pop('_danbooru_weight_deferred')
         if context.prefix_tags:
@@ -412,47 +352,36 @@ class HeadlessPromptBoostService:
             flat_tags = []
             for tag in context.prefix_tags:
                 if ',' in tag:
-                    flat_tags.extend(t.strip() for t in tag.split(',') if t.strip())
+                    flat_tags.extend(split_prompt(tag))
                 else:
                     flat_tags.append(tag)
             context.prefix_tags[:] = flat_tags
             print(f"[Danbooru Auto-Weight] after_wildcard: applying to {len(context.prefix_tags)} prefix_tags")
-            self._apply_danbooru_auto_weight(context.prefix_tags, context)
+            self._apply_danbooru_auto_weight(
+                context.prefix_tags, context, settings=context.metadata.get("_danbooru_weight_settings"),
+            )
         # main_tags 미처리 태그에도 가중치 적용
         applied = context.metadata.get('_danbooru_weight_applied_tags')
         if applied is not None and context.main_tags:
             self._apply_weight_to_new_main_tags(context, applied)
+        self._recontext_tracked(context)
+        finalize(context, context.metadata.get("_danbooru_weight_settings", {}))
         return context
 
     def _apply_weight_to_new_main_tags(self, context, applied_tags: set):
         """main_tags에서 Auto-Weight 미적용 raw 태그를 찾아 가중치 적용.
-        이미 가중치 포맷, e621 그룹 래핑 태그는 스킵."""
+        이번 생성에서 처리한 태그와 e621 그룹은 스킵."""
         # e621 부스트 태그 수집 — 그룹 래핑 간섭 방지
         e621_tags = set()
         for item in context.metadata.get('e621_boost_tags', []):
             e621_tags.add(item['tag'].replace('_', ' '))
 
+        protected = group_indices(context.main_tags)
+        tracked_tokens = {item["rendered"] for item in context.metadata.get("_danbooru_weighted", [])}
         new_tags = []
-        in_e621_group = False
         for i, tag in enumerate(context.main_tags):
             clean = tag.strip()
-            # 이미 가중치 포맷이면 스킵
-            if _WEIGHT_NAI_DETECT.match(clean) or _WEIGHT_WEBUI_DETECT.match(clean):
-                continue
-            # e621 그룹 래핑 감지: '1.05::tag' (opening) ~ 'tag ::' (closing)
-            if clean.endswith('::'):
-                in_e621_group = False  # 그룹 종료
-                continue
-            if re.match(r'^[\d.]+::', clean):
-                in_e621_group = True   # 그룹 시작
-                continue
-            if in_e621_group:
-                continue               # 그룹 중간 태그
-            # e621 부스트 태그면 스킵 (가중치 0인 경우 래핑 없이 추가됨)
-            if clean in e621_tags:
-                continue
-            # 이미 post_processing에서 처리된 태그면 스킵
-            if clean in applied_tags:
+            if i in protected or clean in tracked_tokens or clean in e621_tags or clean in applied_tags:
                 continue
             new_tags.append(i)
         if not new_tags:
@@ -460,7 +389,10 @@ class HeadlessPromptBoostService:
         # 미처리 태그만 추출하여 가중치 적용
         temp_tags = [context.main_tags[i] for i in new_tags]
         print(f"[Danbooru Auto-Weight] after_wildcard: applying to {len(temp_tags)} new main_tags")
-        self._apply_danbooru_auto_weight(temp_tags, context, min_valid_count=1)
+        self._apply_danbooru_auto_weight(
+            temp_tags, context, min_valid_count=1, target_list="main_tags", target_indices=new_tags,
+            settings=context.metadata.get("_danbooru_weight_settings"),
+        )
         # 결과를 원래 위치에 반영
         for j, idx in enumerate(new_tags):
             context.main_tags[idx] = temp_tags[j]

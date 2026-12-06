@@ -10,8 +10,10 @@ ANIMA 는 작가를 '@이름' 으로 알아본다. @ 없이 들어온 작가 태
 """
 from __future__ import annotations
 
+import json
 import re
 from functools import lru_cache
+from pathlib import Path
 
 # 조각 앞의 공백 · 여는 괄호 · NAI 가중치(1.2::) / 뒤의 공백 · :가중치 · 닫는 괄호(\) 는 이름의 일부) · NAI 닫기(::)
 _LEAD = re.compile(r"\s+|[(\[{]|[-+]?(?:\d+(?:\.\d+)?|\.\d+)::")
@@ -159,11 +161,32 @@ def comfyui_bypass_active(context, settings=None) -> bool:
     return is_bypass_request(settings)
 
 
+def _stored_bypass_anima(context) -> bool:
+    """작가 서비스가 아직 없을 때 - 서비스가 쓰는 `generate_options.json` 을 직접 읽는다(쓰지 않는다).
+
+    재시작한 뒤 작가 창 · Random 을 거치지 않고 바로 생성하면 서비스가 아직 없다(라우트가 처음 부를 때 만든다 -
+    Codex 리뷰 12-06). 경로는 그 라우트(`artist_thumbnail_routes.artist_thumbnail_service`)와 같다. 서비스를 여기서
+    만들지 않는 까닭: 생성자가 상태 폴더를 만든다(core.agent_setup 주석)."""
+    if context is None:
+        return False
+    ui_assets_dir = getattr(getattr(context, "runtime_paths", None), "ui_assets_dir", None)
+    base = ui_assets_dir or getattr(context, "repo_root", None)
+    if not base:
+        return False
+    root = Path(base) / "artist_thumb"
+    try:
+        data = json.loads((root / "generate_options.json").read_text(encoding="utf-8"))
+    except Exception:          # 파일이 없다 · 못 읽었다 - 꺼짐
+        return False
+    tools = data.get("random_tools") if isinstance(data, dict) else None
+    return bool(tools.get("bypass_anima")) if isinstance(tools, dict) else False
+
+
 def bypass_anima_enabled(context) -> bool:
-    """[바이패스 - 아니마] 토글. 작가 서비스가 아직 없으면(앱이 작가 길을 한 번도 안 열었다) 꺼짐으로 본다."""
+    """[바이패스 - 아니마] 토글. 작가 서비스가 아직 없으면 디스크에 저장된 값을 읽는다."""
     service = getattr(context, "artist_thumbnail_service", None) if context is not None else None
     if service is None:
-        return False
+        return _stored_bypass_anima(context)
     try:
         return bool(service.random_tools().get("bypass_anima"))
     except Exception:          # 설정 파일을 못 읽었다 - 붙이지 않는다

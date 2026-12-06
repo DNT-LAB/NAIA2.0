@@ -945,6 +945,9 @@ export function installArtistLinkPanel({
     /** 서버 알림(`artist_random_tools`) - 아티스트 창 · 다른 탭이 바꾼 고정 · 숨김도 따라간다. */
     receiveTools(next) {
       if (!next || typeof next !== 'object') return;
+      // 진행 중인 조회를 버린다 - 그 응답의 도구 값은 이 알림보다 옛것이다(바이패스 - 아니마가 되돌아갔다 · Codex 리뷰 12-06).
+      // 작가가 있으면 아래 scheduleRefresh 가 새로 받는다.
+      infoSeq += 1;
       tools = next;
       render();
       if (artist) scheduleRefresh();

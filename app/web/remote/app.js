@@ -1041,7 +1041,7 @@ const thumbTabReady = import('./js/features/thumbTab.mjs?v=20260829-mark0')
   .catch(error => {
     console.error('Failed to initialize Thumb tab module', error);
   });
-import('./js/features/artistLinkPanel.mjs?v=20261206-bypassanima')
+import('./js/features/artistLinkPanel.mjs?v=20261206-bypassanima2')
   .then(async ({installArtistLinkPanel}) => {
     artistLinkPanel = installArtistLinkPanel({
       document, fetch: window.fetch.bind(window), showToast, escHtml,
@@ -2240,7 +2240,7 @@ const imageActionPopupReady = import('./js/features/imageActionPopup.mjs?v=20260
   .catch(error => {
     console.error('Failed to initialize image action popup module', error);
   });
-const resultImageInputReady = import('./js/features/resultImageInput.mjs?v=20261206-dropslop')
+const resultImageInputReady = import('./js/features/resultImageInput.mjs?v=20261206-dropslop2')
   .then(({createResultImageInput}) => {
     resultImageInput = createResultImageInput({
       document,

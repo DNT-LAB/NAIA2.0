@@ -25,6 +25,14 @@ export function createResultImageInput({
   onPasteImageBlob = null,
 }) {
   const viewer = document.querySelector('.viewer');
+  // 이 문서에서 시작한 끌기인가 - 다른 창에서 가져온 그림은 누른 자리(press)가 그 창의 좌표라 견줄 수 없다(Codex 리뷰 12-06).
+  let localDragActive = false;
+  // 취소된 시작(인페인트 편집 중 preventDefault 등)은 dragend 가 안 온다 - 전파가 다 끝난 뒤 다시 본다(Codex 재리뷰 12-06).
+  document.addEventListener('dragstart', event => {
+    localDragActive = true;
+    setTimeout(() => { if (event.defaultPrevented) localDragActive = false; }, 0);
+  }, true);
+  document.addEventListener('dragend', () => { localDragActive = false; }, true);
   let localPreviewUrl = null;
   let fileInput = null;
   let pendingFileInputOptions = {};
@@ -392,7 +400,9 @@ export function createResultImageInput({
       setDragActive(target, false, activeClass);
       const internal = readInternalDragSource(event.dataTransfer);
       // 뷰어 그림을 살짝 끌었다 놓은 것 - 클릭으로 본다(메타데이터 뷰어 · 이미지 팝업 둘 다 안 연다).
-      if (internal && target === viewer && isShortInternalDrop(internal, event)) return;
+      const fromThisDocument = localDragActive;
+      localDragActive = false;                       // 끌던 요소가 다시 그려져 dragend 가 안 와도 남지 않게
+      if (internal && target === viewer && fromThisDocument && isShortInternalDrop(internal, event)) return;
       if (internal && typeof internalDropHandler === 'function') {
         try {
           if (internalDropHandler(internal) !== false) return;

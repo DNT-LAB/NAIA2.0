@@ -9,6 +9,7 @@ from typing import Any
 from core.headless_remote_state_service import (
     REMOTE_OPTION_DEFAULTS,
     RUNTIME_REMOTE_PARAM_KEYS,
+    SESSION_OPTION_DEFAULTS,
     HeadlessRemoteStateService,
     SUPPORTED_API_MODES,
 )
@@ -19,6 +20,9 @@ from core.safe_json_file import read_json_safely, write_json_safely
 
 REMOTE_WEB_STATE_KEY = "remote_web"
 STATE_VERSION = 2
+# 확장 기능 옵션(톱니 팝업)의 저장 키 - `remote_options` 와 따로 둔다(그 묶음은 생성 요청에 실린다).
+# 사용자 지시 2026-12-07: 다시 켜도 기억한다. 옛 파일에 없으면 전부 꺼짐(= 예전과 같다).
+EXTENSION_OPTIONS_STATE_KEY = "extension_options"
 
 # 세션마다 새로 시작하는 save_directory 키. 영속화 대상에서 제외한다.
 RUNTIME_SAVE_DIRECTORY_KEYS = frozenset({"save_counter"})
@@ -56,6 +60,15 @@ def _json_safe(value: Any) -> Any:
 
 def _normalize_options(raw: Any) -> dict[str, bool]:
     options = dict(REMOTE_OPTION_DEFAULTS)
+    if isinstance(raw, dict):
+        for key in options:
+            if key in raw:
+                options[key] = HeadlessRemoteStateService.coerce_bool(raw.get(key))
+    return options
+
+
+def _normalize_extension_options(raw: Any) -> dict[str, bool]:
+    options = dict(SESSION_OPTION_DEFAULTS)
     if isinstance(raw, dict):
         for key in options:
             if key in raw:
@@ -166,6 +179,7 @@ def _normalize_state(raw: Any) -> dict[str, Any]:
         "prompt": str(active_prompt_plane.get("prompt") or ""),
         "negative_prompt": str(active_prompt_plane.get("negative_prompt") or ""),
         "remote_options": _normalize_options(state.get("remote_options")),
+        EXTENSION_OPTIONS_STATE_KEY: _normalize_extension_options(state.get(EXTENSION_OPTIONS_STATE_KEY)),
         "remote_params": active_plane,
         "remote_param_planes": planes,
         "prompt_planes": prompt_planes,
@@ -208,6 +222,11 @@ def apply_remote_ui_state(context: Any) -> dict[str, Any]:
     }
     context.prompt_planes = prompt_planes
     context.remote_options.update(state["remote_options"])
+    session_options = getattr(context, "session_options", None)
+    if not isinstance(session_options, dict):
+        session_options = dict(SESSION_OPTION_DEFAULTS)
+        context.session_options = session_options
+    session_options.update(state[EXTENSION_OPTIONS_STATE_KEY])
     setattr(context, local_generation_timeout.OPTION_KEY, state[local_generation_timeout.OPTION_KEY])
     setattr(context, nai_inpaint_request_options.STATE_KEY,
             dict(state[nai_inpaint_request_options.STATE_KEY]))
@@ -329,7 +348,7 @@ def save_remote_ui_state(context: Any) -> dict[str, Any]:
         "prompt": saved_prompt(context),
         "negative_prompt": str(context.negative_prompt_text or ""),
         "remote_options": {
-            # ⚠️ `get_options()` 가 아니다 - 그것은 세션 옵션(저장 금지)까지 싣는다.
+            # ⚠️ `get_options()` 가 아니다 - 그것은 확장 기능 옵션까지 싣는다(그것은 아래 따로 된 키로).
             **context.persistent_options(),
             **({"stop_autogen_on_tag_exhaust": context._temporary_search.normal_stop_on_exhaust}
                if getattr(context, "_temporary_search", None) and context._temporary_search.active else {}),
@@ -344,6 +363,7 @@ def save_remote_ui_state(context: Any) -> dict[str, Any]:
             for plane_mode, values in prompt_planes.items()
             if plane_mode in SUPPORTED_API_MODES
         }),
+        EXTENSION_OPTIONS_STATE_KEY: _normalize_extension_options(getattr(context, "session_options", None)),
         "auto_save_state": _json_safe(dict(context.auto_save_state or {})),
         "save_directory_state": _json_safe(dict(context.save_directory_state or {})),
         local_generation_timeout.OPTION_KEY: local_generation_timeout.configured_seconds(context),

@@ -5291,7 +5291,7 @@ const optBoxes = {
 // 하단 옵션 줄의 톱니 > 확장 기능. 체크 줄을 **옵션 통로에 그대로 물린다**(`optBoxes` 에 등록) - 켜고 끄기 ·
 // 서버 동기 · 다른 창과의 맞춤이 세 단추와 같은 길로 간다. 줄은 팝업이 만들어 돌려준다.
 let optionExtras = null;
-import('./js/features/optionExtras.mjs?v=20261010-optextras')
+import('./js/features/optionExtras.mjs?v=20261207-enter-gen')
   .then(({createOptionExtras}) => {
     optionExtras = createOptionExtras({
       document, window,
@@ -17433,8 +17433,37 @@ document.addEventListener('keydown', async e => {
   }
 });
 
+// 확장 기능 'Enter로 생성 / Shift+Enter 줄넘김'(사용자 지시 2026-12-07)이 듣는 칸 - **메인 프롬프트 칸들만**
+// (프롬프트 · 네거티브 · 인페인트 세션 네거티브). 다른 창 · 팝업의 textarea(캐릭터 프롬프트 · 번역기 · Custom Payload
+// JSON 등)는 줄넘김이 제 일이고, 그 창들 가운데 여럿은 제 [생성] 이 따로 있다 - 넓히지 않는다.
+function isEnterToGenerateField(el) {
+  return !!el && (el === promptEdit || el === negEdit || el.id === 'sessionNegEdit');
+}
+// 한글 조합을 **확정하는** Enter 는 생성이 아니다. 조합 중 keydown(`isComposing` · 229)은 아래에서 그냥 넘기는데,
+// 크롬은 조합 확정 뒤 같은 Enter 의 keydown 을 한 번 더(조합 아님으로) 보내는 경우가 있다 - 확정 직후 잠깐 들어온
+// Enter 는 확정의 꼬리로 본다(줄넘김도 생성도 하지 않는다). 사람이 일부러 두 번 누르는 간격보다 훨씬 짧다.
+const ENTER_AFTER_COMPOSITION_MS = 60;
+let lastMainFieldCompositionEndAt = -Infinity;
+document.addEventListener('compositionend', e => {
+  if (isEnterToGenerateField(e.target)) lastMainFieldCompositionEndAt = performance.now();
+}, true);
+
 document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && e.ctrlKey && !e.shiftKey && !e.altKey) {
+  if (e.key === 'Enter' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey
+      && isEnterToGenerateField(e.target) && getOptionChecked('enter_to_generate')) {
+    // 조합 중 Enter 는 입력기의 것 - 손대지 않는다(막으면 확정이 꼬인다).
+    if (e.isComposing || e.keyCode === 229) return;
+    // 자동완성이 이 Enter 로 후보를 골랐다(그쪽이 먼저 받고 막는다) - 그대로 둔다.
+    if (e.defaultPrevented) return;
+    // 여기부터는 이 옵션의 Enter 다 - 줄은 넘기지 않는다(누르고 있거나 · 단추가 막혀 있어도).
+    e.preventDefault();
+    if (performance.now() - lastMainFieldCompositionEndAt < ENTER_AFTER_COMPOSITION_MS) return;
+    if (e.repeat) return;
+    // 생성 단추가 막혀 있으면(생성 중 쌓을 수 없는 상태 · 프리셋 모드 등) Enter 도 생성하지 않는다.
+    if (!btnGen || btnGen.disabled) return;
+    // 단추와 **같은 입구**(Ctrl+Enter 와 같다).
+    generateAction();
+  } else if (e.key === 'Enter' && e.ctrlKey && !e.shiftKey && !e.altKey) {
     e.preventDefault();
     // 누르고 있으면 keydown 이 반복된다 - 생성 중에도 쌓이게 된 뒤로는 반복 한 번이 한 장이다.
     if (e.repeat) return;

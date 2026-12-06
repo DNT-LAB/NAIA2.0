@@ -18,18 +18,25 @@
  *  ⚠️ 줄에 툴팁을 달지 않는다 - 설명은 아래 줄(`FOOT`)에 있고, 툴팁이 뜨면 바로 그 줄을 덮는다(실측).
  *  ⚠️ 여기 사는 옵션은 닫혀 있으면 안 보인다 - 하나라도 켜져 있으면 톱니 단추가 물든다(`paint`).
  *
- *  항목은 지금 하나다(사용자: "한 줄로 시작합니다"). 늘어나면 `ITEMS` 에 줄을 더한다 - 묶음 머리글은
- *  ALT 팝업의 `.ia-alt-group` 을 쓰면 된다.
+ *  항목마다 **체크 줄 + 바로 아래 설명 문단**(`foot`)이다. 늘어나면 `ITEMS` 에 줄을 더한다.
+ *  ⚠️ 값은 서버가 쥐고 **다시 켜도 기억한다**(사용자 지시 2026-12-07 - 예전에는 휘발성이었다).
+ *     저장은 remote_web 상태의 `extension_options`(core/headless_remote_ui_state_service.py) - 화면은 어디에도 적지 않는다.
  */
 
 const ITEMS = [
   {
     key: 'generate_on_random',
     label: '랜덤을 누를 때 생성합니다',
+    foot: 'Auto Gen 이 꺼져 있을 때, Random 을 누르면 프롬프트를 굴린 뒤 곧바로 <b>한 장</b> 생성합니다.',
+  },
+  {
+    // 키 처리는 app.js 의 전역 단축키 리스너(`isEnterToGenerateField`)가 한다.
+    key: 'enter_to_generate',
+    label: 'Enter로 생성 / Shift+Enter 줄넘김',
+    foot: '프롬프트 칸에서 <b>Enter</b> 를 누르면 곧바로 생성하고 줄을 넘기지 않습니다. '
+      + '줄넘김은 <b>Shift+Enter</b>, Ctrl+Enter 는 그대로입니다.',
   },
 ];
-const FOOT = 'Auto Gen 이 꺼져 있을 때, Random 을 누르면 프롬프트를 굴린 뒤 곧바로 <b>한 장</b> 생성합니다. '
-  + '프로그램을 다시 켜면 꺼집니다.';
 
 export function createOptionExtras({
   document: doc,
@@ -48,12 +55,11 @@ export function createOptionExtras({
   popup.setAttribute('role', 'dialog');
   popup.setAttribute('aria-label', '확장 기능');
   popup.innerHTML = '<div class="ia-alt-head">확장 기능</div>'
-    + '<div class="ia-alt-list">'
-    + ITEMS.map(item => `<button type="button" class="ia-alt-row" data-option="${item.key}" `
+    + ITEMS.map((item, index) => `<div class="ia-alt-list"${index ? ' style="margin-top:8px"' : ''}>`
+      + `<button type="button" class="ia-alt-row" data-option="${item.key}" `
       + 'data-checked="false" aria-pressed="false">'
-      + `<span class="ia-alt-box"></span><span class="ia-alt-label">${item.label}</span></button>`).join('')
-    + '</div>'
-    + `<div class="ia-alt-foot">${FOOT}</div>`;
+      + `<span class="ia-alt-box"></span><span class="ia-alt-label">${item.label}</span></button>`
+      + `</div><div class="ia-alt-foot">${item.foot}</div>`).join('');
   doc.body.appendChild(popup);
   ITEMS.forEach(item => registerOption(item.key, popup.querySelector(`[data-option="${item.key}"]`)));
 

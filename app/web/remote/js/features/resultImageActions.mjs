@@ -29,7 +29,7 @@ export function createResultImageActions({
   let dragSourceBound = false;
   const dragGhostSize = 50;
   let compactDragImage = null;
-  let lastDragPointer = {type: '', time: 0};
+  let lastDragPointer = {type: '', time: 0, x: NaN, y: NaN};
 
   function isMetadataActionObject(value) {
     return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -846,6 +846,9 @@ export function createResultImageActions({
     lastDragPointer = {
       type: String(event.pointerType || ''),
       time: Date.now(),
+      // 누른 자리 - 결과 뷰어에서 시작한 끌기가 같은 뷰어에 '살짝' 놓이면 끌기로 치지 않는다(resultImageInput).
+      x: Number(event.clientX),
+      y: Number(event.clientY),
     };
   }
 
@@ -915,6 +918,12 @@ export function createResultImageActions({
         };
       }
       if (!payload || !event.dataTransfer) return;
+      // 뷰어(결과 그림)에서 시작한 끌기 - 누른 자리를 싣는다(사용자 제보 2026-12-06: 살짝만 끌어도 뷰어에 떨어져
+      // 메타데이터 뷰어로 넘어갔다). 받는 쪽이 놓은 자리와 견준다. 끌기 자체에 실려 다른 끌기에 남지 않는다.
+      if (payload.type === 'preview' && Number.isFinite(lastDragPointer.x) && Number.isFinite(lastDragPointer.y)
+          && Date.now() - (lastDragPointer.time || 0) < 10000) {
+        payload.press = {x: lastDragPointer.x, y: lastDragPointer.y};
+      }
       setCompactDragPreview(event.dataTransfer, dragImageSource);
       applyOriginalImageDragData(event.dataTransfer, payload);
       try {

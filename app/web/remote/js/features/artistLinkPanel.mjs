@@ -25,6 +25,8 @@
  *   고정해 둔 작가를 제외하면 정책이 돌아온다.
  * - [추가 ▴] = 붙인 작가를 다른 작가 앞에 추가(기본) / [숨김 ▴] = 다른 작가 전부 숨김(사용자 지정 2026-11-06).
  *   서버 `main_exclusive`(이번 실행에만) - PE 훅이 프리픽스 · 포스트픽스 · 랜덤 행의 다른 작가를 걷는다. 숨김이면 노란 강조.
+ *   그 아래 [바이패스 - 아니마](사용자 지정 2026-12-06) = ComfyUI Bypass 를 ANIMA 로 보고 작가 태그에 '@' 를 붙인다.
+ *   서버 `bypass_anima`(다음 실행에도 남는다) - 프롬프트 조립 · 생성 직전(core.anima_artist_tags) · 작가 창 서식이 같이 읽는다.
  * - [삽입 ▴] = 이 작가를 지금 가중치로 PE Prefix 맨 앞 / Postfix 맨 뒤에(사용자 지정 2026-11-04). 이미 있으면 가중치만
  *   바꾼다. 넣은 작가는 위의 삽입 그룹 판(`artistInsertTray.mjs`)이 추적한다. 넣으면 [고정] 은 풀린다([기억] 도 같다).
  * - [그룹] = 관심 작가 + 저장된 그룹. 누르면 넣고 빼기.
@@ -84,6 +86,7 @@ export function installArtistLinkPanel({
   onInsert = null,                 // ({artist, weight}) => PE Prefix 맨 앞에 넣는다(있으면 가중치만)
   getThumbMode = null,             // () => 아티스트 창의 팩 계열(미리보기 그림을 찾을 팩 차례)
   onPendingWeight = null,          // ({artist, weight, isCurrent}) => '다음' 작가의 가중치를 지금 프롬프트에서도 바꾼다(실패 = 안내 글)
+  onBypassAnima = null,            // (on) => [바이패스 - 아니마] 값을 알았다 · 바뀌었다 - 작가 창이 '@' 서식을 다시 맞춘다
   storage = (() => { try { return window.localStorage; } catch (_) { return null; } })(),
 }) {
   const el = document.getElementById('artistLinkPanel');
@@ -329,7 +332,17 @@ export function installArtistLinkPanel({
     renderPreview();
   }
 
+  let bypassAnimaSeen = null;       // 마지막으로 알린 [바이패스 - 아니마] 값
+  function noteBypassAnima() {
+    if (!tools) return;
+    const on = Boolean(tools.bypass_anima);
+    if (on === bypassAnimaSeen) return;
+    bypassAnimaSeen = on;
+    try { onBypassAnima?.(on); } catch (_) { /* 알림이 패널을 멈추지 않는다 */ }
+  }
+
   function render() {
+    noteBypassAnima();
     const show = Boolean(tools?.main_link) && seedShown();
     el.hidden = !show;
     if (!show) {
@@ -406,7 +419,12 @@ export function installArtistLinkPanel({
       <button type="button" class="alp-menu-item" data-alp-mode="${value}" role="menuitemradio"
         aria-checked="${exclusive === (value === 'hide')}"><span class="alp-check" aria-hidden="true">${exclusive === (value === 'hide') ? '✓' : ''}</span>
         <span>${label}</span></button>`;
-    modeMenu.innerHTML = item('add', '다른 작가 앞에 추가 (기본)') + item('hide', '다른 작가 전부 숨김');
+    const anima = Boolean(tools?.bypass_anima);
+    modeMenu.innerHTML = item('add', '다른 작가 앞에 추가 (기본)') + item('hide', '다른 작가 전부 숨김') + `
+      <div class="alp-menu-sep" role="separator"></div>
+      <button type="button" class="alp-menu-item" data-alp-bypass-anima role="menuitemcheckbox" aria-checked="${anima}"
+        title="ComfyUI Bypass 워크플로를 ANIMA 로 보고 작가 태그 앞에 @ 를 붙입니다(Bypass 일 때만 · 켜 두면 기억합니다)"><span
+        class="alp-check" aria-hidden="true">${anima ? '✓' : ''}</span><span>바이패스 - 아니마</span></button>`;
   }
 
   function openMode(button) {
@@ -438,6 +456,22 @@ export function installArtistLinkPanel({
       if (data.random_tools) tools = data.random_tools;
       render();
       showToast?.(on ? '다른 작가를 전부 숨기고 붙인 작가만 넣습니다.' : '붙인 작가를 다른 작가 앞에 추가합니다.', 'info');
+    } catch (error) {
+      showToast?.(`바꾸지 못했습니다: ${error.message || error}`, 'error');
+    }
+  }
+
+  async function setBypassAnima(on) {
+    try {
+      const res = await fetch('/api/artist-thumb/options', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({random_tools: {bypass_anima: on}}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.random_tools) tools = data.random_tools;
+      render();
+      showToast?.(on ? 'Bypass 를 ANIMA 로 봅니다 - 작가 태그에 @ 를 붙입니다.' : 'Bypass 에서 작가 태그에 @ 를 붙이지 않습니다.', 'info');
     } catch (error) {
       showToast?.(`바꾸지 못했습니다: ${error.message || error}`, 'error');
     }
@@ -773,6 +807,11 @@ export function installArtistLinkPanel({
   });
 
   modeMenu.addEventListener('click', event => {
+    if (event.target.closest('[data-alp-bypass-anima]')) {   // 방식(추가 · 숨김)과 따로인 켜고 끄기 - 아래 갈래에 안 떨어지게
+      closeMode();
+      void setBypassAnima(!tools?.bypass_anima);
+      return;
+    }
     const item = event.target.closest('[data-alp-mode]');
     if (!item) return;
     closeMode();
@@ -911,5 +950,7 @@ export function installArtistLinkPanel({
       if (artist) scheduleRefresh();
     },
     refresh: () => loadInfo(),
+    /** [바이패스 - 아니마] - 서버 값을 아직 모르면 false. */
+    bypassAnima: () => Boolean(tools?.bypass_anima),
   };
 }

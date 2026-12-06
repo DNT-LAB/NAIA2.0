@@ -101,7 +101,7 @@ def apply_to_request(params, context=None):
     original = params.get("input")
     if original is not None and original == params.get("_anima_at_sent"):
         original = params.get("_anima_at_original", original)
-    sent = add_anima_artist_at(original, artist_names(context)) if is_anima_request(params) else original
+    sent = add_anima_artist_at(original, artist_names(context)) if wants_anima_artist_at(params, context) else original
     params["input"] = sent
     if sent != original:
         params["_anima_at_original"], params["_anima_at_sent"] = original, sent
@@ -119,3 +119,62 @@ def is_anima_request(params) -> bool:
     sampling = str(params.get("sampling_mode") or params.get("comfyui_sampling_mode") or "").strip().lower()
     workflow = str(params.get("workflow_type") or "").strip().lower()
     return sampling == "anima" or (not sampling and workflow == "unet")
+
+
+# ── Bypass 워크플로 - '바이패스 - 아니마'(사용자 지정 2026-12-06) ───────────────────────────────────────────
+#  Bypass 는 사용자가 올린 그래프 그대로 나간다 - NAIA 는 그 안의 모델이 ANIMA 인지 모른다. 결과 화면 작가 패널
+#  [추가 ▴] 메뉴의 토글(랜덤 도구 `bypass_anima` · 디스크에 남는다)이 켜져 있으면 ANIMA 로 본다. 꺼져 있으면 Bypass
+#  에서는 '@' 를 붙이지 않는다 - 숨은 샘플링 플래그(Bypass 전에 고른 ANIMA)가 정하지 않는다.
+_BYPASS_TYPES = frozenset({"bypass", "free"})
+
+
+def _is_bypass_type(value) -> bool:
+    return str(value or "").strip().lower() in _BYPASS_TYPES
+
+
+def is_bypass_request(params) -> bool:
+    """요청(또는 설정 · 세션 값)이 ComfyUI Bypass 워크플로로 가는가.
+
+    커스텀 워크플로 표식(`comfyui_workflow_has_custom`)이 실려 있으면 그것과 워크플로 종류만 본다 - 생성 단계
+    (api_service)가 Bypass 를 가르는 것과 같은 칸이다. 표식이 없는 설정(랜덤 프롬프트 settings)은 샘플링 · 워크플로
+    글자로 가린다."""
+    if not isinstance(params, dict):
+        return False
+    if "comfyui_workflow_has_custom" in params:
+        if not params.get("comfyui_workflow_has_custom"):
+            return False                                   # 기본 워크플로 - 남은 'bypass' 글자는 옛 값이다
+        node_map = params.get("comfyui_workflow_node_map")
+        kinds = (params.get("comfyui_workflow_type"), node_map.get("workflow_type") if isinstance(node_map, dict) else None)
+    else:
+        kinds = (params.get("comfyui_workflow_type"), params.get("workflow_type"),
+                 params.get("comfyui_sampling_mode"), params.get("sampling_mode"))
+    return any(_is_bypass_type(kind) for kind in kinds)
+
+
+def comfyui_bypass_active(context, settings=None) -> bool:
+    """지금 ComfyUI Bypass 인가 - 세션이 쥔 워크플로 상태(remote_params)가 먼저, 없으면 넘겨받은 설정."""
+    remote = getattr(context, "remote_params", None) if context is not None else None
+    if isinstance(remote, dict) and "comfyui_workflow_has_custom" in remote:
+        return is_bypass_request(remote)
+    return is_bypass_request(settings)
+
+
+def bypass_anima_enabled(context) -> bool:
+    """[바이패스 - 아니마] 토글. 작가 서비스가 아직 없으면(앱이 작가 길을 한 번도 안 열었다) 꺼짐으로 본다."""
+    service = getattr(context, "artist_thumbnail_service", None) if context is not None else None
+    if service is None:
+        return False
+    try:
+        return bool(service.random_tools().get("bypass_anima"))
+    except Exception:          # 설정 파일을 못 읽었다 - 붙이지 않는다
+        return False
+
+
+def wants_anima_artist_at(params, context=None) -> bool:
+    """생성 요청의 작가 태그에 '@' 를 붙이는가 - 관리형 엔진 · ANIMA 샘플링, Bypass 면 [바이패스 - 아니마] 토글."""
+    from core.anima_engine import integration
+    if isinstance(params, dict) and integration.is_managed_credential(params.get("credential")):
+        return True
+    if is_bypass_request(params):
+        return bypass_anima_enabled(context)
+    return is_anima_request(params)

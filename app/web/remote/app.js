@@ -915,6 +915,8 @@ let artistThumbControl = null;
 // 결과 화면 작가 패널(사용자 지정 2026-11-03) - [메인 랜덤 버튼 연결] 중 보이는 그림의 작가를 고정 · 임시 · 숨김 · 그룹.
 let artistLinkPanel = null;
 let artistLinkPendingEarly = null;   // 패널 모듈이 오기 전에 받은 '다음' 작가 - 패널이 서면 넘긴다
+// ComfyUI Bypass 를 ANIMA 로 보나(작가 패널 [추가 ▴] '바이패스 - 아니마' · 서버 랜덤 도구 `bypass_anima`).
+let bypassAnimaArtist = false;
 let artistInsertTray = null;      // 작가 패널 위의 삽입 그룹 판(js/features/artistInsertTray.mjs)
 let characterViewerControl = null;
 let studioTabControl = null;
@@ -1039,7 +1041,7 @@ const thumbTabReady = import('./js/features/thumbTab.mjs?v=20260829-mark0')
   .catch(error => {
     console.error('Failed to initialize Thumb tab module', error);
   });
-import('./js/features/artistLinkPanel.mjs?v=20261114-pause1')
+import('./js/features/artistLinkPanel.mjs?v=20261206-bypassanima')
   .then(async ({installArtistLinkPanel}) => {
     artistLinkPanel = installArtistLinkPanel({
       document, fetch: window.fetch.bind(window), showToast, escHtml,
@@ -1053,6 +1055,11 @@ import('./js/features/artistLinkPanel.mjs?v=20261114-pause1')
       getThumbMode: () => document.getElementById('artistThumbMode')?.value || '',
       // '다음' 작가의 [× 가중치] - 지금 프롬프트의 그 작가 가중치도 바꾼다(생성 없음 · 사용자 지정 2026-11-14).
       onPendingWeight: pendingLinkArtistReweight,
+      // [추가 ▴] 의 '바이패스 - 아니마'(사용자 지정 2026-12-06) - 작가 창 서식(@)도 같은 값을 따른다.
+      onBypassAnima: on => {
+        bypassAnimaArtist = Boolean(on);
+        void artistThumbReady.then(() => artistThumbControl?.syncPromptFormat?.());
+      },
     });
     artistLinkPanel?.setAsset(resultUnsavedActionAsset);
     if (artistLinkPendingEarly) artistLinkPanel?.setPending(artistLinkPendingEarly);
@@ -1963,7 +1970,7 @@ function callResultImageAction(methodName, ...args) {
   return method(...args);
 }
 
-const resultImageActionsReady = import('./js/features/resultImageActions.mjs?v=20261123-loadgate')
+const resultImageActionsReady = import('./js/features/resultImageActions.mjs?v=20261206-dropslop')
   .then(({createResultImageActions}) => {
     resultImageActions = createResultImageActions({
       document,
@@ -2233,7 +2240,7 @@ const imageActionPopupReady = import('./js/features/imageActionPopup.mjs?v=20260
   .catch(error => {
     console.error('Failed to initialize image action popup module', error);
   });
-const resultImageInputReady = import('./js/features/resultImageInput.mjs?v=20261003-paste-layer')
+const resultImageInputReady = import('./js/features/resultImageInput.mjs?v=20261206-dropslop')
   .then(({createResultImageInput}) => {
     resultImageInput = createResultImageInput({
       document,
@@ -13699,6 +13706,9 @@ function isWebUiAnimaModel(mode = currentMode || modeSelect.value || '', modelNa
 }
 
 function isAnimaArtistMode() {
+  // Bypass 는 그래프 속 모델을 모른다 - 토글이 정한다(서버 core.anima_artist_tags 와 같은 규칙). 숨은 ANIMA 플래그
+  // (Bypass 전에 고른 샘플링)는 보지 않는다.
+  if (isComfyUiFreeWorkflowActive()) return bypassAnimaArtist;
   return isComfyUiAnimaMode() || isWebUiAnimaModel();
 }
 

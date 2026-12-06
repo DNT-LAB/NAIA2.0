@@ -1,3 +1,17 @@
+/** 결과 뷰어에서 시작한 끌기가 누른 자리에서 이만큼(px)도 안 움직이고 뷰어에 놓이면 끌기가 아니다(사용자 제보 2026-12-06).
+ *  브라우저는 약 4px 에서 끌기를 시작한다 - 그 문턱으로는 클릭하다 손이 조금 밀린 것도 '떨어뜨림' 이 되어 메타데이터
+ *  뷰어로 넘어갔다. */
+export const VIEWER_DROP_MIN_DISTANCE = 12;
+
+/** 내부 끌기(`application/x-naia-source`)가 누른 자리(`press`) 근처에 놓였나. 누른 자리가 없으면(다른 곳에서 시작) false. */
+export function isShortInternalDrop(internal, event, minDistance = VIEWER_DROP_MIN_DISTANCE) {
+  const press = internal && typeof internal === 'object' ? internal.press : null;
+  if (!press || !event) return false;
+  const px = Number(press.x), py = Number(press.y), x = Number(event.clientX), y = Number(event.clientY);
+  if (![px, py, x, y].every(Number.isFinite)) return false;
+  return Math.hypot(x - px, y - py) < minDistance;
+}
+
 export function createResultImageInput({
   document,
   window,
@@ -377,6 +391,8 @@ export function createResultImageInput({
       resetDragDepth(target);
       setDragActive(target, false, activeClass);
       const internal = readInternalDragSource(event.dataTransfer);
+      // 뷰어 그림을 살짝 끌었다 놓은 것 - 클릭으로 본다(메타데이터 뷰어 · 이미지 팝업 둘 다 안 연다).
+      if (internal && target === viewer && isShortInternalDrop(internal, event)) return;
       if (internal && typeof internalDropHandler === 'function') {
         try {
           if (internalDropHandler(internal) !== false) return;

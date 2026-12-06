@@ -4,7 +4,7 @@ import pandas as pd
 import weakref
 from collections import Counter
 from typing import Dict, Any
-from core.anima_artist_tags import add_anima_artist_at, artist_names
+from core.anima_artist_tags import add_anima_artist_at, artist_names, bypass_anima_enabled, comfyui_bypass_active
 from core.prompt_category_annotation import build_annotated_main_tags
 from core.prompt_context import PromptContext
 from core.webui_prompt_tokens import WEBUI_NETWORK_TOKEN, protect_webui_tokens
@@ -307,6 +307,17 @@ def _is_comfyui_anima_mode(app_context, settings: Dict[str, Any]) -> bool:
     main_window = getattr(app_context, 'main_window', None)
     anima_radio = getattr(main_window, 'anima_radio', None)
     return bool(anima_radio is not None and anima_radio.isChecked())
+
+
+def _wants_anima_artist_at(app_context, settings: Dict[str, Any], is_anima_mode: bool) -> bool:
+    """작가 태그에 '@' 를 붙이는가 - 생성 단계(core.anima_artist_tags.wants_anima_artist_at)와 같은 규칙.
+    관리형 엔진 = 늘 · Bypass = [바이패스 - 아니마] 토글 · 그 밖 = ANIMA 샘플링."""
+    from core.anima_engine.integration import managed_anima
+    if managed_anima(app_context):
+        return True
+    if comfyui_bypass_active(app_context, settings):
+        return bypass_anima_enabled(app_context)
+    return bool(is_anima_mode)
 
 
 def _is_webui_weight_mode(app_context, settings: Dict[str, Any]) -> bool:
@@ -1075,7 +1086,8 @@ class PromptProcessor:
         # ANIMA 는 작가를 '@이름' 으로 알아본다 - @ 없이 들어온 작가 태그(손으로 친 프리픽스 · 와일드카드가 뱉은 이름 등)에
         # 조용히 붙인다. 가중치로 감싼 것도(사용자 지정 09-29, core/anima_artist_tags.py). 생성 단계도 같은 함수로 한 번 더
         # (api_service._call_comfyui_api - 손으로 친 프롬프트로 바로 Generate 하는 길).
-        if is_comfyui and is_anima_mode:
+        # Bypass 워크플로는 모델을 모른다 - 결과 화면 작가 패널 [추가 ▴] 의 '바이패스 - 아니마' 가 정한다(사용자 지정 12-06).
+        if is_comfyui and _wants_anima_artist_at(self.app_context, context.settings, is_anima_mode):
             final_string = add_anima_artist_at(final_string, artist_names(self.app_context))
 
         if draft_extra:

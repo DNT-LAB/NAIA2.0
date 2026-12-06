@@ -641,6 +641,9 @@ class ArtistThumbnailService:
             # 아티스트 탭 구간(게시물 많은 순 목록을 100칸으로 · 사용자 지정 2026-11-04) · 이번 세션 중복 스킵(모든 출처).
             "range": self._normalize_random_range(source.get("range")),
             "skip_seen": bool(source.get("skip_seen", False)),
+            # [바이패스 - 아니마](작가 패널 [추가 ▴] · 사용자 지정 2026-12-06) - ComfyUI Bypass 를 ANIMA 로 보고 작가 태그에
+            # '@' 를 붙인다(core.anima_artist_tags). 토글 묶음(RANDOM_TOOL_TOGGLES)이 아니다 - 다음 실행에도 남는다.
+            "bypass_anima": bool(source.get("bypass_anima", False)),
         }
 
     @staticmethod

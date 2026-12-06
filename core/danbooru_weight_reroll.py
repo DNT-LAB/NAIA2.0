@@ -18,6 +18,68 @@ PROMPT_COMMIT_LOCK = threading.RLock()
 _LINEAGE = 32   # regions one Random has produced - queued requests may still carry an older one
 _SOURCES = ("Web", "Auto Generate")   # the main Generate button and Auto Gen continuations
 _SEPARATOR = re.compile(r",\s*|[\r\n]+")
+_COMMA = re.compile(r",[^\S\r\n]*")   # the only gap that keeps neighbours in one run / one group
+
+
+def _wrap_runs(text: str, pieces: list, close: str, known: list) -> dict:
+    """Random Prompt Weight runs (WEBUI/COMFYUI): the final format wraps every run of plain main tags as
+    `(a, b, c:1.2)` - one piece per tag, `(` on the first and `close` (`:1.2)`) on the last.
+    Returns piece start -> (bare tag, run start, run end) for every piece inside such a run.
+    Only runs the final format recorded as wrapped (`known`) count - a group the user typed with the same
+    weight, `(a, b:1.2)`, is the user's weighted text and stays verbatim."""
+    known = [[str(tag).strip() for tag in run] for run in known if isinstance(run, (list, tuple))]
+    members, i = {}, 0
+    while i < len(pieces):
+        if not pieces[i][2].startswith("("):
+            i += 1
+            continue
+        j = i
+        # Inner tags are escaped - the first piece ending in a bare `)` closes this parenthesis.
+        while not (pieces[j][2].endswith(")") and not pieces[j][2].endswith("\\)")):
+            if j + 1 >= len(pieces) or not _COMMA.fullmatch(text[pieces[j][1]:pieces[j + 1][0]]):
+                j = None
+                break
+            j += 1
+        if j is None:
+            i += 1
+            continue
+        if pieces[j][2].endswith(close) and [p[2].strip() for p in pieces[i:j + 1]] in known:
+            for k in range(i, j + 1):
+                bare = pieces[k][2]
+                bare = bare[1:] if k == i else bare
+                bare = bare[:-len(close)] if k == j else bare
+                members[pieces[k][0]] = (bare, pieces[i][0], pieces[j][1])
+        i = j + 1
+    return members
+
+
+def _render_region(template: list, tokens: list, records: list, close: str | None) -> str:
+    """Join the region; with Random Prompt Weight on, wrap each comma-joined run of plain tags again."""
+    if not close:
+        return "".join(tokens[part] if isinstance(part, int) else part for part in template)
+    seq = []
+    for part in template:
+        if isinstance(part, int):
+            # Plain = weight 1.0. A middle tag of a weighted group also shows bare text, but it is weighted.
+            # The final format wraps main tags only - WC Solo prefix records stay bare at 1.0.
+            record = records[part]
+            seq.append([tokens[part], record["weight"] == 1 and record.get("list", "main_tags") == "main_tags"])
+        elif isinstance(part, dict):
+            seq.append([part["bare"], True])
+        else:
+            seq.append(part)
+    units = [k for k, item in enumerate(seq) if isinstance(item, list)]
+
+    def joined(a, b):
+        return (seq[a][1] and seq[b][1]
+                and bool(_COMMA.fullmatch("".join(seq[a + 1:b]))))
+
+    opens = [not (n and joined(units[n - 1], k)) for n, k in enumerate(units)]
+    closes = [not (n + 1 < len(units) and joined(k, units[n + 1])) for n, k in enumerate(units)]
+    for n, k in enumerate(units):
+        if seq[k][1]:
+            seq[k][0] = ("(" if opens[n] else "") + seq[k][0] + (close if closes[n] else "")
+    return "".join(item[0] if isinstance(item, list) else item for item in seq)
 
 
 def _tokens(text):
@@ -76,10 +138,21 @@ def remember(context, prompt_context, final_prompt: str) -> None:
         # in final-string order, never by a substring match inside a foreign/user token.
         main_start = find_main_block_start(final_prompt)
         pieces = list(_tokens(final_prompt))
+        close = meta.get("_random_prompt_weight_wrap")
+        close = close if isinstance(close, str) and close else None
+        runs = meta.get("_random_prompt_weight_runs")
+        wrapped = (_wrap_runs(final_prompt, [p for p in pieces if p[0] > main_start], close, runs)
+                   if close and isinstance(runs, list) else {})
 
         def matches(record, start, token):
             section = "main_tags" if start > main_start else "prefix_tags"
-            return record["emitted"] == token and (main_start < 0 or record["list"] == section)
+            if main_start >= 0 and record["list"] != section:
+                return False
+            if record["emitted"] == token:
+                return True
+            # A plain tag at either end of a Random Prompt Weight run carries `(` or `:1.2)`.
+            return (record.get("weight") == 1 and start in wrapped
+                    and wrapped[start][0] == record["emitted"])
 
         # An identical untracked token in the same section makes provenance ambiguous.
         # Disable this snapshot instead of accidentally rerolling foreign text.
@@ -98,19 +171,37 @@ def remember(context, prompt_context, final_prompt: str) -> None:
         if remaining:
             return
         start, end = located[0][0], located[-1][1]
+        # A run of the Random Prompt Weight wrap is rewritten whole - its `(` and `:1.2)` move with the tags.
+        if located[0][0] in wrapped:
+            start = wrapped[located[0][0]][1]
+        if located[-1][0] in wrapped:
+            end = wrapped[located[-1][0]][2]
         para_start, para_end = _paragraph(final_prompt, start, end)
-        template, ordered, cursor = [], [], start
-        for token_start, token_end, record in located:
+        template, ordered, cursor, previous = [], [], start, None
+        at_record = {token_start: record for token_start, _, record in located}
+        for token_start, token_end, _ in pieces:
+            if token_start < start or token_end > end:
+                continue
+            record = at_record.get(token_start)
+            if record is None and token_start not in wrapped:
+                continue   # foreign text - stays verbatim inside the next gap
             gap = final_prompt[cursor:token_start]
             if gap:
                 template.append(gap)
+            cursor = token_end
+            if record is None:   # a foreign plain tag inside a run: it keeps the run weight
+                template.append({"bare": wrapped[token_start][0]})
+                continue
             # Only a comma separator permits adjacency. Foreign tokens and comments
             # remain verbatim in the template and break runs, as do newline boundaries.
-            index = 0 if not ordered else ordered[-1]["index"] + (1 if re.fullmatch(r",[^\S\r\n]*", gap) else 2)
+            between = final_prompt[previous:token_start] if previous is not None else ""
+            index = 0 if not ordered else ordered[-1]["index"] + (1 if _COMMA.fullmatch(between) else 2)
             record["index"] = index
             template.append(len(ordered))
             ordered.append(record)
-            cursor = token_end
+            previous = token_end
+        if cursor < end:
+            template.append(final_prompt[cursor:end])
         setattr(context, _SLOT, {
             "prompt": final_prompt, "region": final_prompt[start:end], "template": template, "records": ordered,
             "regions": [final_prompt[start:end]],
@@ -121,6 +212,7 @@ def remember(context, prompt_context, final_prompt: str) -> None:
             "settings": deepcopy(effective_settings(meta.get("_danbooru_weight_settings", {}))),
             "weight_range": list(meta.get("_danbooru_weight_range", [0, 10])),
             "prompt_run_id": str(meta.get("prompt_run_id") or ""),
+            "wrap_close": close,
         })
     except Exception as exc:
         print(f"Danbooru weight remember failed: {ascii(str(exc))}", flush=True)
@@ -165,6 +257,25 @@ def _locate(original: str, saved: dict):
         if len(spots) == 1:
             return region, spots[0] + len(lead)
     return None
+
+
+def unweighted_prompt(context, prompt: str) -> str:
+    """The prompt with the remembered Random's weights taken off (its Auto-Weight weights and the Random
+    Prompt Weight wrap), so the preview weighs those tags afresh instead of reading them as hand-written.
+    A random paragraph the user edited is left as it is - its weights are the user's now."""
+    saved = getattr(context, _SLOT, None)
+    if not saved or not isinstance(prompt, str):
+        return prompt
+    try:
+        found = _locate(prompt, saved)
+        if found is None:
+            return prompt
+        region, at = found
+        plain = "".join(saved["records"][part]["display"] if isinstance(part, int)
+                        else part["bare"] if isinstance(part, dict) else part for part in saved["template"])
+        return prompt[:at] + plain + prompt[at + len(region):]
+    except Exception:
+        return prompt
 
 
 def eligible(params: dict, saved: dict, settings: dict | None = None) -> bool:
@@ -217,7 +328,7 @@ def reroll(context, params: dict, rng=None) -> bool:
                                  saved["weight_range"], load_pools())
         tokens = render_tokens(records, saved["api_mode"],
                                bool(settings.get("step", 0) and settings.get("group_equal", True)))
-        new_region = "".join(tokens[part] if isinstance(part, int) else part for part in saved["template"])
+        new_region = _render_region(saved["template"], tokens, records, saved.get("wrap_close"))
         output = original[:at] + new_region + original[at + len(region):]
         params["input"] = output
         with PROMPT_COMMIT_LOCK:

@@ -257,9 +257,9 @@ export function createDanbooruFeedbackController({
         </div>
         <label class="daw-check"><input type="checkbox" id="modDanInvertWeight"${s.invert_weight ? ' checked' : ''}> 반전(흔한 태그를 강조)</label>
       </details>
-      <div class="pe-aux-foot">
-        <button type="button" class="pe-aux-save" onclick="savePromptEngineeringDanbooruSettings()">저장</button>
-      </div>
+    </div>
+    <div class="pe-aux-foot">
+      <button type="button" class="pe-aux-save" onclick="savePromptEngineeringDanbooruSettings()">저장</button>
     </div>`;
   }
 
@@ -320,9 +320,9 @@ export function createDanbooruFeedbackController({
         <span class="mod-checkbox-label">가중치 반전 (흔한 태그를 강조)</span>
       </label>
     </details>
+    </div>
     <div class="pe-aux-foot">
       <button type="button" class="pe-aux-save" onclick="savePromptEngineeringDanbooruSettings()">저장</button>
-    </div>
     </div>`;
   }
 

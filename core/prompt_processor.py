@@ -455,7 +455,9 @@ def _apply_staging_extra(context: PromptContext, expand, *, webui=False) -> Prom
 _LORA_CONTROL_RE = re.compile(r"\s*lora:", re.IGNORECASE)
 
 
-def _wrap_unweighted_main_tag_runs(tags: list, first_non_hash: int, weighted_indices: set, weight: float) -> int:
+def _wrap_unweighted_main_tag_runs(tags: list, first_non_hash: int, weighted_indices: set, weight: float,
+                                   wrapped_out: list | None = None) -> int:
+    """wrapped_out: receives each wrapped run as its element list (Danbooru Auto-Weight reroll provenance)."""
     if not tags or first_non_hash >= len(tags):
         return 0
 
@@ -475,6 +477,8 @@ def _wrap_unweighted_main_tag_runs(tags: list, first_non_hash: int, weighted_ind
     for start, end in runs:
         tags[start] = f"({tags[start]}"
         tags[end] = f"{tags[end]}:{weight})"
+        if wrapped_out is not None:
+            wrapped_out.append(list(tags[start:end + 1]))
 
     return len(runs)
 
@@ -1007,12 +1011,19 @@ class PromptProcessor:
         if apply_prompt_weight and context.main_tags and first_non_hash < len(context.main_tags):
             label = "WEBUI" if is_webui_weight_mode else "COMFYUI"
             if not prompt_weight_skip:
+                wrapped_runs = []
                 run_count = _wrap_unweighted_main_tag_runs(
                     context.main_tags,
                     first_non_hash,
                     weighted_indices,
                     prompt_weight,
+                    wrapped_runs,
                 )
+                # Danbooru Auto-Weight [생성] 재배정이 이 구간 표식을 벗겨 맞추고 다시 감싼다. 감쌀 맨 태그가
+                # 하나도 없던 Random 도 남긴다 - 재배정에서 1.00 이 된 태그는 같은 가중치로 감싸야 한다.
+                # 감싼 구간도 남긴다 - 사용자가 같은 가중치로 쓴 묶음 (a, b:1.2) 은 래핑이 아니다.
+                context.metadata["_random_prompt_weight_wrap"] = f":{prompt_weight})"
+                context.metadata["_random_prompt_weight_runs"] = wrapped_runs
                 safe_print(f"🎨 {label} 모드: main_tags 가중치 {prompt_weight} 적용 — {run_count}개 구간, 가중치 태그 {len(weighted_indices)}개 제외")
             else:
                 safe_print(f"🎨 {label} 모드: main_tags 가중치 입력 {raw_prompt_weight} → 래핑 생략")

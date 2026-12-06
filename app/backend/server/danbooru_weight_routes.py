@@ -94,4 +94,8 @@ def register_danbooru_weight_routes(app, context, run_in_thread):
             _validate(body)
         except (ValueError, TypeError, OverflowError) as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        # The box still holds the last Random's Auto-Weight weights - preview those tags as fresh, not as 'user'.
+        from core.danbooru_weight_reroll import unweighted_prompt
+
+        body = {**body, "prompt": unweighted_prompt(context, body["prompt"])}
         return await run_in_thread(preview_danbooru_weight, body)

@@ -329,9 +329,13 @@ class HeadlessGenerationService:
         from core.headless_random_prompt_service import pipeline_swap_lock
 
         with pipeline_swap_lock(self.context):
+            params.pop("_danbooru_weight_direct_run", None)
             prompt_run_id = self._prompt_run_id_for_command(command, params)
             if not prompt_run_id:
                 prompt_run_id = self._create_direct_prompt_run(command, params, source_row)
+                # Editing only text outside the remembered region creates a fresh
+                # direct run. This is not a replay; never trust a carried marker.
+                params["_danbooru_weight_direct_run"] = prompt_run_id
             if prompt_run_id:
                 params["prompt_run_id"] = prompt_run_id
                 # 조건부 규칙(neg 타겟)이 이 프롬프트 런에 기록한 네거티브 조작을 병합한다.
@@ -663,6 +667,9 @@ class HeadlessGenerationService:
             from core.e621_prompt_composer import clean_prompt
             params["input"] = clean_prompt(params.get("input", ""))
         with pipeline_swap_lock(self.context):
+            from core.danbooru_weight_reroll import reroll
+
+            reroll(self.context, params)
             self._expand_input_wildcards(params)
         selected = params.get("_session_pool_character")
         temporary = params.get("_temporary_character")

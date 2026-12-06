@@ -34380,7 +34380,7 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
 .daw-check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); margin-top: 8px; cursor: pointer; }
 .daw-check input { margin: 0; }
 .daw-row .daw-check { margin-top: 0; }
-#dawVibSec.is-off .daw-body { opacity: 0.45; }
+#dawVibSec.is-off .daw-body, #dawChaosSec.is-off .daw-body { opacity: 0.45; }
 .daw-btn {
   background: transparent; border: 1px solid var(--border-glow); border-radius: 6px; color: var(--text-muted);
   padding: 2px 9px; font-size: 11px; font-weight: 400; cursor: pointer; font-family: inherit;

@@ -15,6 +15,7 @@ import pandas as pd
 from core.headless_search_state_service import DEFAULT_ACTIVE_RATINGS
 from core.prompt_generation_service import PromptGenerationService
 from core.safe_console import safe_print
+from core.danbooru_weight_reroll import install_random_prompt
 
 # 조건부 캐릭터 스킵 중 **경고를 띄우지 않는** 사유.
 #
@@ -467,7 +468,7 @@ class HeadlessRandomPromptService:
                 extra_messages=stream_messages,
             )
 
-        self.context.prompt_text = result.final_prompt or ""
+        install_random_prompt(self.context, result.context, result.final_prompt or "")
         self.context.negative_prompt_text = self._resolve_negative_prompt(settings)
         self.context.save_remote_ui_state()
         if result.context is not None and callable(publish):
@@ -621,7 +622,7 @@ class HeadlessRandomPromptService:
             )
 
         if update_context:
-            self.context.prompt_text = result.final_prompt or ""
+            install_random_prompt(self.context, result.context, result.final_prompt or "")
             self.context.negative_prompt_text = self._resolve_negative_prompt(settings)
             self.context.save_remote_ui_state()
             publish = getattr(self.context, "publish", None)

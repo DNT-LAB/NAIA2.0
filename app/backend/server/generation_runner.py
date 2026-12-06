@@ -422,7 +422,10 @@ def _install_prefetched_cut(context: WebSessionContext, result, holder, *,
     source_row = getattr(ctx, "source_row", None)
     context.current_source_row = source_row if source_row is not None else holder.get("source_row")
     context.current_prompt_context = ctx
-    context.prompt_text = str(getattr(result, "prompt", "") or "")
+    # Danbooru Auto-Weight [생성] 재배정이 이 컷의 가중치를 알아야 한다 - 동기 Random 과 같은 자리 · 같은 잠금.
+    from core.danbooru_weight_reroll import install_random_prompt
+
+    install_random_prompt(context, ctx, str(getattr(result, "prompt", "") or ""))
     # 네거티브는 소비 시점의 살아 있는 설정으로 푼다(미리 만든 뒤 바꿨을 수 있다).
     # ⚠️ 홀더의 overrides 에는 **앞 생성 요청의 네거티브**가 실려 있다. 사람이 누른 Random 은 그것 대신
     #    **그 명령의 overrides** 로 푼다 - 미리 만든 컷이 없을 때의 Random 과 같은 규칙이고, 보통은 네거티브가

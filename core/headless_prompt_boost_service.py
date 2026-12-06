@@ -192,6 +192,7 @@ class HeadlessPromptBoostService:
         report["grouped"] = bool(report["step"] and settings.get("group_equal", DEFAULTS["group_equal"]))
         params = self._weight_params(settings)
         min_w, max_w = params[1], params[2]
+        context.metadata["_danbooru_weight_range"] = [min_w, max_w]
         protected = group_indices(main_tags)
         e621 = {table.normalize_tag(item["tag"]) for item in context.metadata.get("e621_boost_tags", [])}
         # 사용자가 직접 단 가중치(`1.2::x ::` · `(x:1.2)` · `{x}` · `[x]`)는 그대로 둔다 - 예전부터의 약속이다
@@ -216,7 +217,7 @@ class HeadlessPromptBoostService:
             weight, raw_weight = 1.0, None
             if valid_count >= min_valid_count:
                 weight = raw_weight = self._rarity_weight(table, key, wctx, params, settings)
-                if weight != 1.0 and not report["step"]:
+                if weight != 1.0 and not report["step"] and not settings.get("chaos_on", False):
                     roll = rng.random()
                     low, span = ((0, .02) if roll < .85 else (.02, .03) if roll < .95
                                  else (.05, .03) if roll < .99 else (.08, .02))

@@ -144,6 +144,27 @@ def _register_extension_confirm_bridge(context: WebSessionContext, clients: set[
     context.extension_confirm_reach = lambda: len(clients)
 
 
+def _register_danbooru_weight_bridge(context: WebSessionContext, clients: set[WebSocket]) -> None:
+    """Forward the generation worker's successful prompt CAS to every connected client."""
+    import asyncio
+
+    async def send(payload: dict) -> None:
+        # A newer Random or edit may replace the prompt after the worker queued this one - also
+        # while one slow client is being sent to. Check right before EACH client: once stale,
+        # the newer prompt's own broadcast follows on every remaining socket, so stop here.
+        for client in list(clients):
+            if getattr(context, "prompt_text", None) != payload.get("prompt"):
+                return
+            await broadcast_json({client}, payload)
+
+    def on_sync(payload: dict) -> None:
+        loop = getattr(context, "headless_main_loop", None)
+        if loop is not None:
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(send(payload)))
+
+    context.subscribe("danbooru_weight_prompt_sync", on_sync)
+
+
 def _register_search_loading_bridge(context: WebSessionContext, clients: set[WebSocket]) -> None:
     """검색 풀 청크 로딩 진행률/완료 브릿지.
 
@@ -206,6 +227,7 @@ def register_headless_routes(
     register_guide_editor_routes(app, root_web_dir)
     _register_extension_toast_bridge(context, clients)
     _register_search_loading_bridge(context, clients)
+    _register_danbooru_weight_bridge(context, clients)
     _register_extension_queue_bridge(context, clients)
     _register_extension_confirm_bridge(context, clients)
     _register_anima_release_bridge(context, clients)

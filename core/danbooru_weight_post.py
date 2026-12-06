@@ -1,7 +1,7 @@
 """Generation-local vibration, quantization and adjacent grouping."""
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from functools import lru_cache
 import json
 import math
@@ -18,6 +18,8 @@ DEFAULTS = {
     "vibration_on": False, "vibration_count": 2, "vibration_strength": 1.6, "vibration_chance": 60,
     "vibration_pools": ["body", "face", "clothes"], "vibration_prefer_weak": True,
     "step": 0, "group_equal": True,
+    "chaos_on": False, "chaos_width": 10, "vibration_ratio": 10,
+    "vibration_add_min": 0.0, "vibration_add_max": 0.6, "reroll_on_generate": False,
 }
 TREE_PATH = Path(__file__).resolve().parent / "event_map" / "tree_3depth.json"
 
@@ -59,7 +61,7 @@ def _nai_delta(tag: str) -> int:
     return opens - closes
 _POOL_NAMES = ("body", "face", "clothes", "composition", "objects", "place")
 _BOOL_KEYS = ("override_on", "invert_weight", "rating_override_on", "vibration_on", "vibration_prefer_weak",
-              "group_equal")
+              "group_equal", "chaos_on", "reroll_on_generate")
 
 
 def _bracket_delta(tag: str) -> int:
@@ -119,6 +121,13 @@ def sanitize_settings(raw) -> dict:
         if key in _BOOL_KEYS:
             if isinstance(value, bool):
                 out[key] = value
+        elif key in ("chaos_width", "vibration_ratio"):
+            allowed = range(2, 51, 2) if key == "chaos_width" else (5, 10, 15)
+            if type(value) is int and value in allowed:
+                out[key] = value
+        elif key in ("vibration_add_min", "vibration_add_max"):
+            if number is not None and 0 <= number <= 1:
+                out[key] = number
         elif key in ("magnitude", "vibration_count"):
             high = 10 if key == "magnitude" else 3
             if number is not None and number == int(number) and 1 <= number <= high:
@@ -164,7 +173,7 @@ def effective_settings(raw) -> dict:
     (sanitize_settings keeps them) so switching back restores them - only the run ignores them."""
     settings = sanitize_settings(raw)
     if settings.get("design") == "classic":
-        settings.update(context_mode="rating", vibration_on=False, step=0)
+        settings.update(context_mode="rating", vibration_on=False, step=0, chaos_on=False, reroll_on_generate=False)
     return settings
 
 
@@ -206,7 +215,8 @@ def choose_spikes(records: list[dict], settings: dict, rng, pools: dict) -> list
     allowed = set().union(*(pools.get(p, ()) for p in settings.get("vibration_pools", DEFAULTS["vibration_pools"])))
     # Select distinct normalized tags, even if the same spelling occurs in prefix and main.
     candidates = list({r["key"]: r for r in records if r["key"] in allowed}.values())
-    count = max(1, min(3, settings.get("vibration_count", DEFAULTS["vibration_count"])))
+    ratio = settings.get("vibration_ratio", DEFAULTS["vibration_ratio"])
+    count = max(1, math.floor(len(records) * ratio / 100 + 0.5))
     selected = []
     for _ in range(min(count, len(candidates))):
         weights = ([max(0.05, 1.25 - r["base"]) ** 2 for r in candidates]
@@ -215,6 +225,87 @@ def choose_spikes(records: list[dict], settings: dict, rng, pools: dict) -> list
         selected.append(record)
         candidates.remove(record)
     return selected
+
+
+def _runs(records: list[dict], grouped: bool) -> list[list[dict]]:
+    """The same adjacency rule for chaos units and final rendering; spikes always stand alone."""
+    runs = []
+    for record in records:
+        previous = runs[-1][-1] if runs else None
+        joins = (grouped and previous is not None and record.get("groupable", True)
+                 and previous.get("groupable", True) and not record["spike"] and not previous["spike"]
+                 and record.get("list") == previous.get("list")
+                 and record["index"] == previous["index"] + 1 and record["weight"] == previous["weight"]
+                 and (record.get("raw") is None) == (previous.get("raw") is None))
+        if not joins:
+            runs.append([])
+        runs[-1].append(record)
+    return runs
+
+
+def stochastic_round(weight: float, step: float, rng) -> float:
+    units = Decimal(str(weight)) / Decimal(str(step))
+    lower = units.to_integral_value(rounding=ROUND_FLOOR)
+    upper = lower + (1 if rng.random() < float(units - lower) else 0)
+    return float(upper * Decimal(str(step)))
+
+
+def _bounded_grid(weight: float, low: float, high: float, step: float) -> float:
+    # At a non-grid boundary use the nearest in-range grid point. A range narrower
+    # than one grid cell has no such point, so its hard bounds take precedence.
+    if step:
+        unit = Decimal(str(step))
+        first = float((Decimal(str(low)) / unit).to_integral_value(rounding=ROUND_CEILING) * unit)
+        last = float((Decimal(str(high)) / unit).to_integral_value(rounding=ROUND_FLOOR) * unit)
+        if first <= last:
+            return max(first, min(last, weight))
+    return max(low, min(high, weight))
+
+
+def assign_weights(records: list[dict], settings: dict, rng, weight_range, pools: dict) -> list[dict]:
+    """Pure weight math: never mutate the records, settings, pools or session."""
+    settings = effective_settings(settings)
+    step = settings.get("step", DEFAULTS["step"])
+    chaos = settings.get("chaos_on", DEFAULTS["chaos_on"])
+    grouped = bool(step and settings.get("group_equal", DEFAULTS["group_equal"]))
+    result = [dict(record, weight=record["base"], spike=False) for record in records]
+    for record in choose_spikes(result, settings, rng, pools):
+        low, high = sorted(settings.get(k, DEFAULTS[k]) for k in ("vibration_add_min", "vibration_add_max"))
+        top = max(2.5, record["base"])   # additive: a base already above the cap stays, never drops
+        weight = min(top, record["base"] + rng.uniform(low, high))
+        weight = round_weight(weight, step) if step else round(weight, 2)
+        record.update(weight=_bounded_grid(weight, record["base"], top, step or .01), spike=True)
+    for record in result:
+        if not record["spike"]:
+            record["weight"] = round_weight(record["base"], step) if step else record["base"]
+    if chaos:
+        low, high = weight_range
+        half_span = settings.get("chaos_width", DEFAULTS["chaos_width"]) / 200
+        for run in _runs(result, grouped):
+            first = run[0]
+            if first["spike"] or first.get("raw") is None:
+                continue
+            weight = max(low, min(high, first["weight"] * rng.uniform(1 - half_span, 1 + half_span)))
+            weight = stochastic_round(weight, step, rng) if step else round(weight, 2)
+            weight = _bounded_grid(weight, low, high, step or .01)
+            for record in run:
+                record["weight"] = weight
+    return result
+
+
+def render_tokens(records: list[dict], mode: str, grouped: bool) -> list[str]:
+    """Render one piece per record, including opening/closing pieces of grouped runs."""
+    output = []
+    for run in _runs(records, grouped):
+        weight = run[0]["weight"]
+        tags = [record["display"] for record in run]
+        if len(run) > 1 and weight != 1:
+            tags[0] = f"{weight:.2f}::{tags[0]}" if mode == "NAI" else f"({tags[0]}"
+            tags[-1] += " ::" if mode == "NAI" else f":{weight:.2f})"
+            output.extend(tags)
+        else:
+            output.extend(format_weight(tag, weight, mode) for tag in tags)
+    return output
 
 
 def finalize(context, settings: dict, rng=None) -> None:
@@ -227,10 +318,15 @@ def finalize(context, settings: dict, rng=None) -> None:
     rng = rng or random
     report = meta["danbooru_weight_report"]
     step = settings.get("step", DEFAULTS["step"])
-    grouped = step > 0 and settings.get("group_equal", DEFAULTS["group_equal"])
-    report.update(step=step, grouped=bool(grouped))
+    grouped = bool(step > 0 and settings.get("group_equal", DEFAULTS["group_equal"]))
+    report.update(step=step, grouped=grouped,
+                  chaos={"on": settings.get("chaos_on", False), "width": settings.get("chaos_width", 10)})
     records, occupied = [], set()
     protected = {name: group_indices(getattr(context, name)) for name in ("prefix_tags", "main_tags")}
+    draft = context.source_row is not None and context.source_row.get("draft_protected") is not None
+    excluded = "category_annotation" if meta.get("category_annotation") else "draft" if draft else ""
+    if grouped and excluded:
+        report["grouping_excluded"] = excluded
     for record in meta.get("_danbooru_weighted", []):
         tags = getattr(context, record["list"])
         index = record["index"]
@@ -242,53 +338,20 @@ def finalize(context, settings: dict, rng=None) -> None:
             continue
         record["index"] = index
         occupied.add((record["list"], index))
-        records.append(record)
-    for record in records:
-        record["weight"] = record["base"]
-    for record in choose_spikes(records, settings, rng, load_pools()):
-        strength = max(1.3, min(2.0, settings.get("vibration_strength", DEFAULTS["vibration_strength"])))
-        record["weight"] = max(record["base"], min(2.5, max(1.0, strength * rng.uniform(0.95, 1.05))))
-        report["tags"][record["report_index"]]["spike"] = True
+        records.append(dict(record, groupable=not (record["list"] == "main_tags" and excluded)))
+    records.sort(key=lambda r: (r["list"] != "prefix_tags", r["index"]))
+    records = assign_weights(records, settings, rng, meta.get("_danbooru_weight_range", [0, 10]), load_pools())
     mode = context.settings.get("api_mode", "NAI")
     for record in records:
-        weight = round_weight(record["weight"], step) if step else round(record["weight"], 2)
-        record["weight"] = weight
         entry = report["tags"][record["report_index"]]
-        entry["final"] = weight
-        if entry["spike"]:
-            report["vibration"].append({"tag": entry["tag"], "weight": weight})
-        tags = getattr(context, record["list"])
-        # Escape content here as well: preview/prefix do not run the main-tag formatter.
+        entry.update(final=round(record["weight"], 2), spike=record["spike"])
+        if record["spike"]:
+            report["vibration"].append({"tag": entry["tag"], "weight": entry["final"]})
         tag = record["tag"]
         if mode != "NAI":
             tag = re.sub(r"(?<!\\)([()])", r"\\\1", tag)
         record["display"] = tag
-        # With discretization off retain the legacy wrapper even if formatting rounds it to 1.00.
-        render_weight = weight if step or entry["spike"] else record["base"]
-        tags[record["index"]] = format_weight(tag, render_weight, mode)
-    if not grouped:
-        return
-    for name in ("prefix_tags", "main_tags"):
-        # Annotation reorders tags and protected drafts deduplicate/restore them during final formatting.
-        if name == "main_tags":
-            draft = context.source_row is not None and context.source_row.get("draft_protected") is not None
-            if meta.get("category_annotation") or draft:
-                report["grouping_excluded"] = "category_annotation" if meta.get("category_annotation") else "draft"
-                continue
-        tags = getattr(context, name)
-        ordered = sorted((r for r in records if r["list"] == name), key=lambda r: r["index"])
-        runs = []
-        for record in ordered:
-            if (not runs or record["index"] != runs[-1][-1]["index"] + 1
-                    or record["weight"] != runs[-1][-1]["weight"]):
-                runs.append([])
-            runs[-1].append(record)
-        for run in runs:
-            weight = run[0]["weight"]
-            if len(run) < 2 or weight == 1.0:
-                continue
-            for record in run:
-                tags[record["index"]] = record["display"]
-            first, last = run[0]["index"], run[-1]["index"]
-            tags[first] = f"{weight:.2f}::{tags[first]}" if mode == "NAI" else f"({tags[first]}"
-            tags[last] += " ::" if mode == "NAI" else f":{weight:.2f})"
+    for record, token in zip(records, render_tokens(records, mode, grouped)):
+        getattr(context, record["list"])[record["index"]] = token
+        record["emitted"] = token
+    meta["_danbooru_weight_final_records"] = records

@@ -21,17 +21,22 @@ const DANBOORU_MAGNITUDE_TABLE = {
 export const DANBOORU_WEIGHT_DEFAULTS = {
   context_mode: 'rating_person',
   vibration_on: false,
-  vibration_count: 2,
-  vibration_strength: 1.6,
+  vibration_ratio: 10,
+  vibration_add_min: 0,
+  vibration_add_max: 0.6,
   vibration_chance: 60,
   vibration_pools: ['body', 'face', 'clothes'],
   vibration_prefer_weak: true,
   step: 0,
   group_equal: true,
+  chaos_on: false,
+  chaos_width: 10,
+  reroll_on_generate: false,
 };
 
 const CONTEXT_OPTIONS = [['off', '끔'], ['rating', '등급'], ['rating_person', '등급 + 인원']];
 const STEP_OPTIONS = [[0, '끔'], [0.05, '0.05'], [0.1, '0.1'], [0.25, '0.25']];
+const RATIO_OPTIONS = [[5, '5%'], [10, '10%'], [15, '15%']];
 const POOL_OPTIONS = [
   ['body', '신체'], ['face', '얼굴·표정'], ['clothes', '의상·장신구'],
   ['composition', '구도'], ['objects', '사물'], ['place', '장소·배경'],
@@ -136,13 +141,17 @@ export function createDanbooruFeedbackController({
       rating_override: byId('modDanRatingOverride')?.value || 's',
       invert_weight: !!byId('modDanInvertWeight')?.checked,
       vibration_on: !!byId('dawVibOn')?.checked,
-      vibration_count: Math.max(1, Math.min(3, parseInt(segValue('count', '2'), 10) || 2)),
-      vibration_strength: numberValue('dawVibStrength', DANBOORU_WEIGHT_DEFAULTS.vibration_strength),
+      vibration_ratio: parseInt(segValue('ratio', '10'), 10) || 10,
+      vibration_add_min: numberValue('dawVibAddMin', DANBOORU_WEIGHT_DEFAULTS.vibration_add_min),
+      vibration_add_max: numberValue('dawVibAddMax', DANBOORU_WEIGHT_DEFAULTS.vibration_add_max),
       vibration_chance: numberValue('dawVibChance', DANBOORU_WEIGHT_DEFAULTS.vibration_chance),
       vibration_pools: pools,
       vibration_prefer_weak: !!byId('dawVibWeak')?.checked,
       step: Number(segValue('step', '0')) || 0,
       group_equal: !!byId('dawGroup')?.checked,
+      chaos_on: !!byId('dawChaosOn')?.checked,
+      chaos_width: Math.max(2, Math.min(50, Math.round(numberValue('dawChaosWidth', 10) / 2) * 2)),
+      reroll_on_generate: !!byId('dawReroll')?.checked,
     };
   }
 
@@ -164,15 +173,33 @@ export function createDanbooruFeedbackController({
           <span class="daw-hint" id="dawCtxNow"></span>
         </div>
       </section>
-      <section class="daw-sec" id="dawVibSec">
-        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawVibOn"${s.vibration_on ? ' checked' : ''}> Vibration</span>
-          <span class="daw-hint">생성마다 몇 개를 튀게</span></label>
+      <section class="daw-sec" id="dawChaosSec">
+        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawChaosOn"${s.chaos_on ? ' checked' : ''}> Chaos Mode</span>
+          <span class="daw-hint">모든 태그에 무작위 가중치 범위를 부여합니다</span></label>
         <div class="daw-body">
           <div class="daw-row">
-            <span class="daw-key">개수</span>${seg('count', [[1, '1'], [2, '2'], [3, '3']], s.vibration_count)}
-            <span class="daw-key daw-key-gap">세기</span>
-            <input type="range" class="daw-range" id="dawVibStrength" min="1.3" max="2" step="0.05" value="${esc(s.vibration_strength)}">
-            <span class="daw-val" id="dawVibStrengthText"></span>
+            <span class="daw-key">폭</span>
+            <input type="range" class="daw-range" id="dawChaosWidth" min="2" max="50" step="2" value="${esc(s.chaos_width)}">
+            <span class="daw-val" id="dawChaosWidthText"></span>
+          </div>
+          <div class="daw-hint" id="dawChaosEx"></div>
+        </div>
+      </section>
+      <section class="daw-sec" id="dawVibSec">
+        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawVibOn"${s.vibration_on ? ' checked' : ''}> Vibration</span>
+          <span class="daw-hint">생성마다 일부 프롬프트를 강하게 강조합니다</span></label>
+        <div class="daw-body">
+          <div class="daw-row">
+            <span class="daw-key">개수</span>${seg('ratio', RATIO_OPTIONS, s.vibration_ratio)}
+            <span class="daw-hint">가중치 붙는 태그 중 · 최소 1개</span>
+          </div>
+          <div class="daw-row">
+            <span class="daw-key">세기</span>
+            <span class="daw-hint">+</span>
+            <input type="range" class="daw-range" id="dawVibAddMin" min="0" max="1" step="0.05" value="${esc(s.vibration_add_min)}">
+            <span class="daw-hint">~ +</span>
+            <input type="range" class="daw-range" id="dawVibAddMax" min="0" max="1" step="0.05" value="${esc(s.vibration_add_max)}">
+            <span class="daw-val" id="dawVibAddText"></span>
           </div>
           <div class="daw-row">
             <span class="daw-key">확률</span>
@@ -186,6 +213,7 @@ export function createDanbooruFeedbackController({
           </div>
           <label class="daw-check"><input type="checkbox" id="dawVibWeak"${s.vibration_prefer_weak ? ' checked' : ''}>
             평소 약하게 나오는 태그를 먼저 고름</label>
+          <div class="daw-hint">튀는 태그는 Chaos · 묶기에서 빠져 혼자 나갑니다</div>
         </div>
       </section>
       <section class="daw-sec">
@@ -196,8 +224,13 @@ export function createDanbooruFeedbackController({
         </div>
       </section>
       <section class="daw-sec">
+        <label class="daw-check daw-head"><span><input type="checkbox" id="dawReroll"${s.reroll_on_generate ? ' checked' : ''}>
+          생성 버튼을 누르면 가중치 재배정</span></label>
+        <div class="daw-hint">랜덤 프롬프트 구간만 다시 굴립니다 · 그 구간을 손으로 고쳤으면 그대로 둡니다</div>
+      </section>
+      <section class="daw-sec">
         <div class="daw-head"><span>미리보기 <span class="daw-hint">지금 프롬프트</span></span>
-          <button type="button" class="daw-btn" id="dawRoll" data-naia-guide="Vibration 을 다시 굴립니다(저장 안 함)">다시 굴리기</button></div>
+          <button type="button" class="daw-btn" id="dawRoll" data-naia-guide="Vibration · Chaos 를 다시 굴립니다(저장 안 함)">다시 굴리기</button></div>
         <div class="daw-tokens" id="dawTokens"></div>
         <div class="daw-out" id="dawOut"></div>
         <div class="daw-hint" id="dawCov"></div>
@@ -380,7 +413,13 @@ export function createDanbooruFeedbackController({
     const max = state.override_on ? state.override_max : preset.max_weight;
     const set = (id, text) => { const el = byId(id); if (el) el.textContent = text; };
     set('dawMagText', `${state.magnitude} · ${state.override_on ? '직접 곡선' : preset.label} · ${min.toFixed(2)} ~ ${max.toFixed(2)}`);
-    set('dawVibStrengthText', state.vibration_strength.toFixed(2));
+    const addLo = Math.min(state.vibration_add_min, state.vibration_add_max);
+    const addHi = Math.max(state.vibration_add_min, state.vibration_add_max);
+    set('dawVibAddText', `+${addLo.toFixed(2)} ~ +${addHi.toFixed(2)}`);
+    set('dawChaosWidthText', `${state.chaos_width}%`);
+    set('dawChaosEx', `예: 1.00 → ${(1 - state.chaos_width / 200).toFixed(2)} ~ ${(1 + state.chaos_width / 200).toFixed(2)}`
+      + ` · 묶음은 함께 흔들림 · 강도 범위(${min.toFixed(2)} ~ ${max.toFixed(2)}) 안으로`);
+    root?.querySelector('#dawChaosSec')?.classList.toggle('is-off', !state.chaos_on);
     set('dawVibChanceText', `${Math.round(state.vibration_chance)}%`);
     set('dawBlendText', state.rating_blend.toFixed(2));
     root?.querySelector('#dawVibSec')?.classList.toggle('is-off', !state.vibration_on);
@@ -422,6 +461,7 @@ export function createDanbooruFeedbackController({
     if (c.user) parts.push(`직접 ${Number(c.user)}`);
     if (c.missing) parts.push(`색인 밖 ${Number(c.missing)}: ${(c.missing_tags || []).slice(0, 6).join(', ')}`);
     const vib = Array.isArray(report.vibration) ? report.vibration : [];
+    if (report.chaos?.on) parts.push(`Chaos ${Number(report.chaos.width) || 0}%`);
     if (collect().vibration_on) parts.push(vib.length ? `이번에 튐: ${vib.map(v => v.tag).join(', ')}` : '이번에는 안 튐');
     if (data?.table?.source === 'legacy_json') parts.push('옛 표 사용 중(인원 반영 없음)');
     cov.textContent = parts.join(' · ');

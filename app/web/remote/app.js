@@ -4023,7 +4023,7 @@ const chunkPanelReady = import('./js/features/chunkPanel.mjs?v=20260903-tochunkw
   .catch(error => {
     console.error('Failed to initialize chunk panel module', error);
   });
-const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261207-design')
+const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261207-chaos')
   .then(({createDanbooruFeedbackController}) => {
     // Auto-Weight 창(2026-12-06 개편) - 미리보기는 지금 메인 프롬프트를 서버 엔진에 돌려 본다.
     danbooruFeedbackControl = createDanbooruFeedbackController({
@@ -8342,6 +8342,21 @@ function syncPrompts(m) {
   // ⚠️ 네거티브는 보낸 뒤에 더 친 글이 있어도 **덮는다**(메인 칸과 다르다). 그 칸의 글은 통째로 앞 프리셋의
   //    네거티브라, 남겨 두면 다음 송신이 그것을 지금 프리셋에 써 넣는다 - 표식으로 막으려던 바로 그 일이다.
   if (m.stale_correction) refreshPresetStamp();
+
+  // [생성] 때 가중치 재배정(Danbooru Auto-Weight): 서버가 '굴리기 전 상자' 를 함께 보낸다. 이 칸이 그 글
+  // 그대로면 포커스가 있어도 바꾼다 - Ctrl+Enter 는 칸에 커서를 둔 채 누른다. 그 사이 친 글이 있으면 받지 않는다.
+  if (typeof m.reroll_base === 'string') {
+    if (promptEdit.value !== m.reroll_base || _localPromptDirty) return;
+    const focused = document.activeElement === promptEdit;
+    const start = promptEdit.selectionStart;
+    const end = promptEdit.selectionEnd;
+    _applyPromptSync(m);
+    if (focused) {
+      const length = promptEdit.value.length;
+      promptEdit.setSelectionRange(Math.min(start, length), Math.min(end, length));
+    }
+    return;
+  }
 
   if (!forceSync && _isPromptEditingActive() && (promptChanged || negativeChanged)) {
     // 편집 중: 서버 값 버림. blur해도 자동 flush 안 함 (사용자 편집 보호).

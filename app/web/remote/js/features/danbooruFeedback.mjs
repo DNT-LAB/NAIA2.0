@@ -41,7 +41,15 @@ export const DANBOORU_WEIGHT_DEFAULTS = {
   assoc_jitter: 10,
   shuffle_on: false,
   shuffle_on_generate: false,
+  variable_on: false,
+  variable_cut: 10,
+  variable_add: 2,
+  variable_band: 60,
+  variable_cut_axes: ['situation'],
+  variable_add_axes: ['situation'],
 };
+// 가변 프롬프트가 고를 수 있는 갈래(이벤트 맵 대분류 id) - 사용자 결정 12-07: 사물 · 배경 · 상황만, 기본 상황.
+const VARIABLE_AXES = [['object', '사물'], ['scene', '배경·장소'], ['situation', '상황·상태']];
 
 const CONTEXT_OPTIONS = [['off', '끔'], ['rating', '등급'], ['rating_person', '등급 + 인원']];
 // 단위는 제목 체크 상자로 켜고 끈다(끄면 step 0). 꺼져 있을 때 단추는 0.05 를 가리킨다.
@@ -169,7 +177,23 @@ export function createDanbooruFeedbackController({
       assoc_jitter: Math.max(0, Math.min(30, Math.round(numberValue('dawAssocJitter', 10) / 5) * 5)),
       shuffle_on: !!byId('dawShuffleOn')?.checked,
       shuffle_on_generate: !!byId('dawShuffleGen')?.checked,
+      variable_on: !!byId('dawVarOn')?.checked,
+      variable_cut: Math.max(0, Math.min(30, Math.round(numberValue('dawVarCut', 10) / 5) * 5)),
+      variable_add: Math.max(0, Math.min(5, Math.round(numberValue('dawVarAdd', 2)))),
+      variable_band: Math.max(0, Math.min(80, Math.round(numberValue('dawVarBand', 60) / 10) * 10)),
+      variable_cut_axes: variableAxes('cut'),
+      variable_add_axes: variableAxes('add'),
     };
+  }
+
+  function variableAxes(side) {
+    return [...(root?.querySelectorAll(`[data-daw-var="${side}"].is-on`) || [])].map(el => el.dataset.dawAxis);
+  }
+
+  function variableChips(side, chosen) {
+    const on = new Set(Array.isArray(chosen) ? chosen : DANBOORU_WEIGHT_DEFAULTS[`variable_${side}_axes`]);
+    return VARIABLE_AXES.map(([id, label]) => `<button type="button" class="daw-chip${on.has(id) ? ' is-on' : ''}"
+      data-daw-var="${side}" data-daw-axis="${id}" aria-pressed="${on.has(id)}">${label}</button>`).join('');
   }
 
   function markup(settings) {
@@ -277,6 +301,36 @@ export function createDanbooruFeedbackController({
         <div class="daw-body">
           <label class="daw-check"><input type="checkbox" id="dawShuffleGen"${s.shuffle_on_generate ? ' checked' : ''}> [생성]을 누를 때도 다시 섞습니다</label>
           <div class="daw-hint daw-ex" id="dawShuffleGenHint"></div>
+        </div>
+      </section>
+      <section class="daw-sec" id="dawVarSec">
+        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawVarOn"${s.variable_on ? ' checked' : ''}> 가변 프롬프트</span></label>
+        <div class="daw-desc">랜덤 프롬프트에서 일부 태그를 빼고, 함께 자주 나오는 덜 흔한 태그를 끝에 넣습니다. [Random] 때 적용되며 이벤트 맵 색인을 씁니다</div>
+        <div class="daw-body">
+          <div class="daw-row">
+            <span class="daw-key">빼기</span>
+            <input type="range" class="daw-range" id="dawVarCut" min="0" max="30" step="5" value="${esc(s.variable_cut)}">
+            <span class="daw-val" id="dawVarCutText"></span>
+          </div>
+          <div class="daw-row daw-row-top">
+            <span class="daw-key">뺄 갈래</span>
+            <div class="daw-ctl">${variableChips('cut', s.variable_cut_axes)}</div>
+          </div>
+          <div class="daw-row">
+            <span class="daw-key">넣기</span>
+            <input type="range" class="daw-range" id="dawVarAdd" min="0" max="5" step="1" value="${esc(s.variable_add)}">
+            <span class="daw-val" id="dawVarAddText"></span>
+          </div>
+          <div class="daw-row daw-row-top">
+            <span class="daw-key">넣을 갈래</span>
+            <div class="daw-ctl">${variableChips('add', s.variable_add_axes)}</div>
+          </div>
+          <div class="daw-row" title="압축 창의 빈도 슬라이더와 같은 눈금입니다. 0% 는 가장 흔한 쪽, 100% 는 가장 희귀한 쪽입니다">
+            <span class="daw-key">희소 구간</span>
+            <input type="range" class="daw-range" id="dawVarBand" min="0" max="80" step="10" value="${esc(s.variable_band)}">
+            <span class="daw-val" id="dawVarBandText"></span>
+          </div>
+          <div class="daw-hint daw-ex">예: classroom, school uniform → chalk, pencil case 를 넣습니다. 미리보기에는 나오지 않습니다</div>
         </div>
       </section>
       <section class="daw-sec">
@@ -482,6 +536,10 @@ export function createDanbooruFeedbackController({
     root?.querySelector('#dawBaseSec')?.classList.toggle('is-off', !state.base_on);
     root?.querySelector('#dawAssocSec')?.classList.toggle('is-off', !state.assoc_on);
     root?.querySelector('#dawShuffleSec')?.classList.toggle('is-off', !state.shuffle_on);
+    root?.querySelector('#dawVarSec')?.classList.toggle('is-off', !state.variable_on);
+    set('dawVarCutText', `${state.variable_cut}%`);
+    set('dawVarAddText', `${state.variable_add}개`);
+    set('dawVarBandText', `${state.variable_band}~${state.variable_band + 20}%`);
     set('dawAssocJitterText', `±${state.assoc_jitter}%`);
     set('dawShuffleGenHint', state.shuffle_on_generate && !state.reroll_on_generate
       ? '아래의 가중치 재배정이 켜져 있을 때 동작합니다' : '');
@@ -628,6 +686,14 @@ export function createDanbooruFeedbackController({
         const on = !assocChip.classList.contains('is-on');
         assocChip.classList.toggle('is-on', on);
         assocChip.setAttribute('aria-pressed', String(on));
+        onChange();
+        return;
+      }
+      const varChip = event.target.closest('[data-daw-var]');
+      if (varChip) {
+        const on = !varChip.classList.contains('is-on');
+        varChip.classList.toggle('is-on', on);
+        varChip.setAttribute('aria-pressed', String(on));
         onChange();
         return;
       }

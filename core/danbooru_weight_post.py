@@ -26,7 +26,13 @@ DEFAULTS = {
     "assoc_on": False, "assoc_implication": True, "assoc_words": True, "assoc_jitter": 10,
     # 태그 섞기 - Random 때 랜덤 본문의 순서를 섞는다. _on_generate: [생성] 재배정 때도 다시 섞는다.
     "shuffle_on": False, "shuffle_on_generate": False,
+    # 가변 프롬프트(12-07) - Random 때 일부 태그를 빼고(variable_cut %) 연관된 덜 흔한 태그를 넣는다(variable_add 개).
+    # variable_band = 빈도 축(압축 창 슬라이더와 같은 로그 눈금)에서 구간 시작 %(폭 20). 엔진 = core/danbooru_weight_variable.py
+    "variable_on": False, "variable_cut": 10, "variable_add": 2, "variable_band": 60,
+    # 갈래는 사물 · 배경 · 상황만 고를 수 있고 기본은 상황(사용자 결정 12-07 - 의상 이벤트 쪽은 넣기 어렵다).
+    "variable_cut_axes": ["situation"], "variable_add_axes": ["situation"],
 }
+_VARIABLE_AXES = ("object", "scene", "situation")
 TREE_PATH = Path(__file__).resolve().parent / "event_map" / "tree_3depth.json"
 IMPLICATIONS_PATH = Path(__file__).resolve().parent.parent / "data" / "danbooru_tag_implications.json"
 
@@ -69,7 +75,7 @@ def _nai_delta(tag: str) -> int:
 _POOL_NAMES = ("body", "face", "clothes", "composition", "objects", "place")
 _BOOL_KEYS = ("override_on", "invert_weight", "rating_override_on", "vibration_on", "vibration_prefer_weak",
               "group_equal", "chaos_on", "reroll_on_generate", "base_on", "assoc_on", "assoc_implication",
-              "assoc_words", "shuffle_on", "shuffle_on_generate")
+              "assoc_words", "shuffle_on", "shuffle_on_generate", "variable_on")
 
 
 def _bracket_delta(tag: str) -> int:
@@ -136,6 +142,14 @@ def sanitize_settings(raw) -> dict:
         elif key == "assoc_jitter":
             if type(value) is int and value in range(0, 31, 5):
                 out[key] = value
+        elif key in ("variable_cut", "variable_add", "variable_band"):
+            allowed = {"variable_cut": range(0, 31, 5), "variable_add": range(0, 6),
+                       "variable_band": range(0, 81, 10)}[key]
+            if type(value) is int and value in allowed:
+                out[key] = value
+        elif key in ("variable_cut_axes", "variable_add_axes"):
+            if isinstance(value, list):
+                out[key] = list(dict.fromkeys(a for a in value if a in _VARIABLE_AXES))
         elif key in ("vibration_add_min", "vibration_add_max"):
             if number is not None and 0 <= number <= 1:
                 out[key] = number
@@ -185,7 +199,8 @@ def effective_settings(raw) -> dict:
     settings = sanitize_settings(raw)
     if settings.get("design") == "classic":
         settings.update(context_mode="rating", vibration_on=False, step=0, chaos_on=False, reroll_on_generate=False,
-                        base_on=True, assoc_on=False, shuffle_on=False, shuffle_on_generate=False)
+                        base_on=True, assoc_on=False, shuffle_on=False, shuffle_on_generate=False,
+                        variable_on=False)
     return settings
 
 

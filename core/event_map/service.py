@@ -296,6 +296,10 @@ class EventMapService:
             return None
         return np.isin(self._group_arr, np.array(wanted, dtype=np.int16))
 
+    def candidate_excluded(self) -> np.ndarray | None:
+        """후보로 내지 않는 태그(검토 표의 제외) - 색인을 연 뒤에만 있다. 가변 프롬프트가 explore 에 그대로 넘긴다."""
+        return self._candidate_excluded
+
     def group_of(self, tid: int) -> str:
         if self._group_arr is None:
             return C.UNSORTED

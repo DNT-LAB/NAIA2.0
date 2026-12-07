@@ -137,6 +137,7 @@ class HeadlessPromptEngineeringService:
             "remaining_count": 0,
             "e621_info": None,
             "implication_info": [],
+            "variable_info": None,
         }
 
     @staticmethod
@@ -157,6 +158,8 @@ class HeadlessPromptEngineeringService:
             "remaining_count": int_value(metadata.get("remaining_tag_count")),
             "e621_info": copy.deepcopy(metadata.get("e621_debug_info")),
             "implication_info": copy.deepcopy(metadata.get("implication_compressed_tags") or []),
+            # 가변 프롬프트(12-07) - 무엇을 빼고 넣었나(핀 · 교집합 · 빈도 구간 · 상태)
+            "variable_info": copy.deepcopy(metadata.get("danbooru_variable_report")),
         }
 
     # ── 우클릭 '자동 숨김' ───────────────────────────────────────────────

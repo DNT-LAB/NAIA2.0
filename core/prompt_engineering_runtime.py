@@ -348,6 +348,40 @@ class PromptEngineeringHeadlessPostHook:
         settings = get_prompt_engineering_store(self.app_context).collect_settings()
         return _split_settings(settings)
 
+    def _vary_main_tags(self, main_tags: list, context, source_row) -> None:
+        """가변 프롬프트 - 켜져 있으면 랜덤 본문에서 일부를 빼고 연관 태그를 넣는다(core/danbooru_weight_variable.py).
+        Draft(순서 · 내용이 사용자 것) · 와일드카드 단독(본문이 아직 없다)은 건너뛴다. 실패하면 원문 그대로."""
+        if context.settings.get("wildcard_standalone", False):
+            return
+        if source_row is not None and source_row.get("draft_protected") is not None:
+            return
+        module = self._advanced.module()
+        if module is None or not hasattr(module, "_refresh_danbooru_settings"):
+            return
+        try:
+            from core import danbooru_weight_variable as variable
+            from core.danbooru_weight_post import effective_settings
+            from core.event_map.random_link import ensure_event_map_service
+
+            module._refresh_danbooru_settings()
+            settings = effective_settings(module._danbooru_weight_settings)
+            if not settings.get("variable_on"):
+                return
+            rating = settings.get("rating_override") if settings.get("rating_override_on") else None
+            if rating not in ("g", "s", "q", "e"):
+                raw = source_row.get("rating") if source_row is not None else None
+                rating = str(raw or "").strip().lower()
+                rating = rating if rating in ("g", "s", "q", "e") else None
+            working = list(main_tags)
+            report = variable.vary(working, settings, random.Random(), ensure_event_map_service(self.app_context),
+                                   rating=rating)
+        except Exception as exc:   # 색인 · 설정 문제로 Random 을 깨뜨리지 않는다
+            print(f"[Variable Prompt] skipped: {type(exc).__name__}")
+            return
+        if report is not None:
+            main_tags[:] = working
+            context.metadata["danbooru_variable_report"] = report
+
     def _category_filter_overrides(self) -> dict:
         """카테고리별 전처리 필터 오버라이드를 context 캐시에서 lazy load.
 
@@ -478,6 +512,11 @@ class PromptEngineeringHeadlessPostHook:
         context.metadata["_closed_eyes_sync_enabled"] = (
             not skip_preprocessing and checkbox_options.get("closed_eyes_sync", False)
         )
+
+        if not skip_preprocessing and checkbox_options.get("danbooru_auto_weight"):
+            # 가변 프롬프트(사용자 요청 2026-12-07) - 태그 필터 **앞**(넣은 태그도 필터 · 숨김을 거친다) ·
+            # 가중치 **전**(넣은 태그도 보통 태그처럼 가중치 · 기록 · [생성] 재배정을 탄다).
+            self._vary_main_tags(main_tags, context, source_row)
 
         source_tags = list(main_tags)
         original_count = len(main_tags)

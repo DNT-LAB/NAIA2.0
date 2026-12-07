@@ -34381,11 +34381,13 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
 .daw-check input { margin: 0; }
 .daw-row .daw-check { margin-top: 0; }
 #dawVibSec.is-off .daw-body, #dawChaosSec.is-off .daw-body, #dawStepSec.is-off .daw-body,
-#dawBaseSec.is-off .daw-body, #dawAssocSec.is-off .daw-body, #dawShuffleSec.is-off .daw-body { opacity: 0.45; }
+#dawBaseSec.is-off .daw-body, #dawAssocSec.is-off .daw-body, #dawShuffleSec.is-off .daw-body, #dawVarSec.is-off .daw-body { opacity: 0.45; }
 /* 칸마다 [☑ 제목] / 설명 한 줄 / 조작 - 설명과 조작은 체크 상자만큼 들여 제목 글자에 맞춘다 */
 .daw-desc { font-size: 11px; color: var(--text-dim); font-weight: 400; line-height: 1.45; margin: -2px 0 2px 19px; }
 .daw-body { padding-left: 19px; }
 .daw-body .daw-key { width: 34px; }
+/* 가변 프롬프트(12-07) - '넣을 갈래' · '희소 구간' 은 두 줄로 접히지 않게 */
+#dawVarSec .daw-body .daw-key { width: 58px; }
 .daw-body > .daw-check { margin-top: 8px; }
 .daw-row-top { align-items: flex-start; }
 .daw-row-top .daw-key { padding-top: 3px; }

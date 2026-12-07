@@ -1313,12 +1313,13 @@
     },
     {
       "id": "danbooru_auto_weight",
-      "name": "Danbooru Auto-Weight (rating x person weights, Chaos, Vibration, step grouping, re-roll on Generate, live preview)",
+      "name": "Danbooru Auto-Weight (rating x person weights, Chaos, Vibration, step grouping, re-roll on Generate, live preview, variable prompt)",
       "source_files": [
         "app/backend/server/danbooru_weight_routes.py",
         "core/danbooru_weight_stats.py",
         "core/danbooru_weight_post.py",
         "core/danbooru_weight_reroll.py",
+        "core/danbooru_weight_variable.py",
         "core/headless_prompt_boost_service.py",
         "app/web/remote/js/features/danbooruFeedback.mjs"
       ],

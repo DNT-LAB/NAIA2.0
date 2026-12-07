@@ -1302,6 +1302,7 @@
         "core/tag_filter_helpers.py",
         "core/prompt_engineering_settings.py",
         "core/prompt_engineering_runtime.py",
+        "core/eye_composition_sync.py",
         "core/headless_prompt_engineering_service.py",
         "app/web/remote/js/features/promptEngineeringPopupRenderers.mjs"
       ],

@@ -626,7 +626,7 @@ export function createCustomSelectController({
       ['remove_clothing_event', '의상 이벤트'], ['remove_color', '색상'], ['remove_location_and_background_color', '장소 · 배경'],
       ['remove_expression', '표정'], ['remove_pose_action', '포즈 · 동작'], ['remove_meta_tags', '메타'],
       ['remove_object_tags', '사물'], ['remove_noise_tags', '저빈도']]],
-    ['다듬기', 'tidy', [['closed_eyes_sync', '눈 동기화'], ['tag_implication_compression', '태그 압축'],
+    ['다듬기', 'tidy', [['closed_eyes_sync', '눈 구도'], ['tag_implication_compression', '태그 압축'],
       ['category_annotation', '카테고리 주석']]],
     ['보강', 'boost', [['e621_auto_boost', 'e621'], ['danbooru_auto_weight', '자동 가중치']]],
   ];

@@ -685,6 +685,12 @@ class HeadlessGenerationService:
                 characters = {"characters": [str(temporary.get("prompt") or "")],
                               "uc": [str(temporary.get("uc") or "")],
                               "character_ids": ["character-window-c1"], "character_positions": [None]}
+            # 눈 구도 동기화(사용자 지정 12-07) - 비-NAI 는 이 캐릭터 글이 메인에 합쳐진다. NAI 는 api_service 가 슬롯에서.
+            if params.get("api_mode") != "NAI":
+                from core.eye_composition_sync import request_decision, strip_caption
+
+                if request_decision(self.context, params):
+                    characters = {**characters, "characters": [strip_caption(text)[0] for text in characters["characters"]]}
             params["_session_pool_characters"] = characters
             # 결과에 남는 출처 표시 - 파생 요청은 이 그림만 실행된 캐릭터로 묶는다(일반 결과는 late binding 그대로).
             params["_session_pool_executed"] = True

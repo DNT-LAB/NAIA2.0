@@ -269,7 +269,9 @@ def remember(context, prompt_context, final_prompt: str) -> None:
             return
         meta = prompt_context.metadata
         records = deepcopy(meta.get("_danbooru_weight_final_records", []))
-        if not records or meta.get("e621_boost_tags"):
+        # e621 Auto-Boost 가 붙인 태그는 가중치 기록이 없는 남의 글 - 템플릿 · 단락 꼬리에 글자 그대로 남는다.
+        # 예전엔 그것만으로 스냅숏을 버려 e621 을 켜면 [생성] 재배정이 영영 안 됐다(사용자 제보 2026-12-07).
+        if not records:
             return
         # Only the random body is re-rolled. Weighted prefix records (PE prefix, wildcards in it)
         # stay as they are and are treated as foreign text. WC Solo has no random body - there
@@ -534,6 +536,8 @@ def reroll(context, params: dict, rng=None) -> bool:
                 setattr(context, _SLOT, {**saved, "prompt": output, "region": new_region, "regions": lineage,
                                          "orders": kept, "records": base, "templates": shapes})
                 committed = True
+        # 이 요청은 그 Random 의 단락 그대로(가중치만 다르다) - 런 기록을 읽는 기능(눈 구도 동기화)이 그 Random 을 따른다
+        params["_reroll_source_run"] = saved.get("prompt_run_id") or ""
         if committed:
             # Weights only - no negative fields: a late delivery must not overwrite a newer negative.
             # `reroll_base` = the box this re-roll replaced: a client whose box is still exactly that text

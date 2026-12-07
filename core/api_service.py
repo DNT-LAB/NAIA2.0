@@ -1890,6 +1890,19 @@ class APIService:
                             ucs[_slot] = ", ".join(filter(None, [str(ucs[_slot] or '').strip(), _slot_negative]))
                     if _ref_session.cache:
                         params['_ref_prompt_cache'] = _ref_session.cache
+                    # 눈 구도 동기화(사용자 지정 12-07) - 캐릭터는 [생성] 때 스냅샷 · 와일드카드 · `ref:` 로 정해진다.
+                    # 그 Random 이 내린 결정(프롬프트 런)을 따라 여기서 눈 색 · 눈동자를 숨긴다(직접 쓴 메인의 런엔 결정이 없다).
+                    try:
+                        from core.eye_composition_sync import request_decision, strip_caption
+                        if request_decision(self.app_context, params):
+                            _eye_removed = []
+                            for _slot, _prompt in enumerate(characters):
+                                characters[_slot], _gone = strip_caption(_prompt)
+                                _eye_removed.extend(_gone)
+                            if _eye_removed:
+                                params['_eye_sync_removed'] = _eye_removed
+                    except Exception as _eye_exc:
+                        print(f"Eye composition sync skipped: {ascii(str(_eye_exc))}", flush=True)
 
                 # 공통 적용: 정규화된 캐릭터 데이터를 v4_prompt에 추가
                 if characters:

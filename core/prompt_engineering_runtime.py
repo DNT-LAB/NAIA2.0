@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from typing import Any, Set
 
 from core.artist_anchor import expand_tags as expand_anchor_tags
+from core import eye_composition_sync as eye_sync
 from core.prompt_context import PromptContext
 from core.prompt_engineering_settings import (
     get_prompt_engineering_store,
@@ -20,16 +21,6 @@ _PERSON_TAGS = frozenset({
     "1boy", "2boys", "3boys", "4boys", "5boys", "6+boys",
     "1girl", "2girls", "3girls", "4girls", "5girls", "6+girls",
     "1other", "2others", "3others", "4others", "5others", "6+others",
-})
-_WEBUI_WEIGHT_EXTRACT = re.compile(r'^\((.*):[\d.]+\)$')
-_CLOSED_EYE_STATE_TAGS = frozenset({
-    "blind",
-    "blindfold",
-    "closed eyes",
-    "covered eyes",
-    "covering eyes",
-    "eyes covered",
-    "no eyes",
 })
 
 
@@ -55,97 +46,9 @@ def _json_safe_debug_value(value):
     return str(value)
 
 
-def _normalize_closed_eyes_tag(tag: Any) -> str:
-    text = str(tag or "").strip().lower().replace("_", " ")
-    text = re.sub(r'^[\d.]+::\s*', '', text)
-    text = re.sub(r'\s*::$', '', text)
-    match = _WEBUI_WEIGHT_EXTRACT.match(text)
-    if match:
-        text = match.group(1).strip()
-    text = text.strip("{}[]() ")
-    return re.sub(r'\s+', ' ', text)
-
-
-def _is_closed_eye_state_tag(tag: Any) -> bool:
-    return _normalize_closed_eyes_tag(tag) in _CLOSED_EYE_STATE_TAGS
-
-
-def _is_eye_feature_tag(tag: Any) -> bool:
-    normalized = _normalize_closed_eyes_tag(tag)
-    if not normalized or normalized in _CLOSED_EYE_STATE_TAGS:
-        return False
-    return bool(re.search(r'\beyes?\b|\bpupils?\b', normalized))
-
-
-def _should_apply_closed_eyes_sync(context: PromptContext) -> bool:
-    random_prompt_tags = list(getattr(context, "main_tags", []) or [])
-    random_prompt_tags.extend(list(getattr(context, "global_append_tags", []) or []))
-    if not any(_is_closed_eye_state_tag(tag) for tag in random_prompt_tags):
-        return False
-    return not any(_is_eye_feature_tag(tag) for tag in random_prompt_tags)
-
-
-def _leading_open_parens(raw: str) -> str:
-    """raw 서브태그 선행부의 여는 괄호('(')만 추출(사이 공백은 무시). 구조 보존용."""
-    out = []
-    for ch in raw:
-        if ch == "(":
-            out.append("(")
-        elif ch.isspace():
-            continue
-        else:
-            break
-    return "".join(out)
-
-
-def _remove_eye_feature_tags(tags: list) -> tuple[list, list]:
-    """Closed Eyes Sync: eye-feature 태그를 제거하되 **괄호 균형을 깨지 않는다**.
-
-    ⚠️ ``split_tags_smart`` 가 괄호를 추적하지 않아 가중치 그룹 ``(__wc__, tag:0.75)`` 는
-    ``(__wc__`` / ``tag:0.75)`` 두 조각으로 쪼개진다. 와일드카드가 'eyes' 포함값으로
-    전개되면(예: ``(blue eyes, blonde hair``) 토큰 전체를 지우던 기존 로직이 그룹의 여는
-    ``(`` 와 비-eye 태그(blonde hair)까지 통째로 날려 닫는 ``)`` 가 고아가 됐다(사용자 보고,
-    ComfyUI/WEBUI 전용 — Codex 적대리뷰 확인). → 콤마/불균형 괄호를 가진 '조각' 토큰은
-    콤마로 쪼개 **eye 서브태그만 제거**하고, 제거된 서브태그의 선행 여는 괄호는 다음 생존
-    서브태그로 이월해 균형을 유지한다. 모든 서브태그가 eye라 비어도 선행 ``(`` 는 보존한다
-    (닫는 ``)`` 고아 방지). 단순 토큰(콤마 없고 괄호 균형, 예: ``blue eyes`` /
-    ``(green pupils:0.8)``)은 기존대로 통째 판정한다(회귀 방지·NAI ``::`` 경로 불변)."""
-    kept: list = []
-    removed: list = []
-    for tag in tags or []:
-        text = str(tag)
-        # 단순 토큰: 콤마 없고 괄호 균형 → 기존 동작(통째 판정).
-        if "," not in text and (text.count("(") == text.count(")")):
-            if _is_eye_feature_tag(text):
-                removed.append(tag)
-            else:
-                kept.append(tag)
-            continue
-        # 분절/복합 토큰(쪼개진 가중치 그룹 조각): 콤마로 나눠 eye 서브태그만 제거.
-        survivors: list[str] = []
-        pending_open = ""
-        changed = False
-        for raw_part in text.split(","):
-            core = raw_part.strip()
-            if core and _is_eye_feature_tag(core):
-                removed.append(core)
-                changed = True
-                pending_open += _leading_open_parens(raw_part)  # 구조용 여는 괄호 이월
-                continue
-            if not core:
-                continue
-            survivors.append(pending_open + core)
-            pending_open = ""
-        if not changed:
-            kept.append(tag)  # 아무것도 안 지웠으면 원본 그대로(공백/형태 보존)
-            continue
-        if survivors:
-            if pending_open:  # 드문 dangling 여는 괄호 — 괄호 수 보존
-                survivors[-1] = survivors[-1] + pending_open
-            kept.append(", ".join(survivors))
-        elif pending_open:
-            kept.append(pending_open)  # 전부 eye → 닫는 ')' 고아 방지 위해 lone '(' 보존
-    return kept, removed
+def _remove_eye_feature_tags(tags: list, should_hide=eye_sync.is_hide_tag) -> tuple[list, list]:
+    """눈 구도 동기화: 숨김 대상(눈 색 · 눈동자)만 빼고 괄호 · NAI 가중치 묶음 짝을 지킨다(core/eye_composition_sync.py)."""
+    return eye_sync.strip_tags(tags, should_hide)
 
 
 def _sync_closed_eyes_character_list(characters: Any) -> list[dict]:
@@ -565,6 +468,9 @@ class PromptEngineeringHeadlessPostHook:
         context.metadata["_closed_eyes_sync_enabled"] = (
             not skip_preprocessing and checkbox_options.get("closed_eyes_sync", False)
         )
+        if context.metadata["_closed_eyes_sync_enabled"]:
+            # 눈 구도 동기화의 '원본 랜덤 프롬프트' - 가변 프롬프트 · Auto Hide · remove_* 전(사용자 지정 12-07)
+            context.metadata["_eye_sync_original_tags"] = list(main_tags)
 
         if not skip_preprocessing and checkbox_options.get("danbooru_auto_weight"):
             # 가변 프롬프트(사용자 요청 2026-12-07) - 태그 필터 **앞**(넣은 태그도 필터 · 숨김을 거친다) ·
@@ -637,16 +543,45 @@ class PromptEngineeringClosedEyesHeadlessHook:
         self.app_context = app_context
 
     def get_title(self):
-        return "Closed Eyes Sync"
+        return "Eye Composition Sync"
 
     def execute_pipeline_hook(self, context: PromptContext) -> PromptContext:
+        """눈 구도 동기화(사용자 지정 12-07) - 원본 랜덤 프롬프트에 눈 색 · 눈동자가 없고 눈이 안 보이는 구도면
+        Prefix · Postfix(모든 모드) · 원본에 없던 본문 태그 · NAI 캐릭터 칸의 눈 색 · 눈동자를 숨긴다.
+        [생성] 때 정해지는 캐릭터는 런에 남긴 결정으로 그때 숨긴다(api_service · headless_generation_service)."""
         if not context.metadata.get("_closed_eyes_sync_enabled"):
             return context
-        if not _should_apply_closed_eyes_sync(context):
+        body = list(context.main_tags or []) + list(getattr(context, "global_append_tags", None) or [])
+        original = context.metadata.get("_eye_sync_original_tags")
+        decision = eye_sync.decide(body if original is None else original, body)
+        if not decision:
             return context
 
         api_mode = str(context.settings.get("api_mode") or "").upper()
-        sync_info = {"mode": api_mode, "prefix_removed": [], "postfix_removed": [], "character_removed": []}
+        sync_info = {"active": True, "triggers": decision["triggers"], "mode": api_mode, "prefix_removed": [],
+                     "postfix_removed": [], "main_removed": [], "character_removed": []}
+        # S · 조합 추가 프롬프트(사용자 글)는 어디에 있든 그대로 - 이미 Prefix 에 있던 같은 태그가 그 글을 대신한다
+        staged = {eye_sync.normalize(tag) for tag in context.metadata.get("_staging_extra_tags") or []}
+
+        def _not_staged(core):
+            if context.metadata.get("_staging_extra_in_sides"):
+                return False   # S · 조합 와일드카드가 앞뒤 칸의 같은 와일드카드로 펼쳐졌다 - 무엇이 사용자 것인지 모른다
+            return eye_sync.is_hide_tag(core) and eye_sync.normalize(core) not in staged
+
+        context.prefix_tags, sync_info["prefix_removed"] = _remove_eye_feature_tags(context.prefix_tags, _not_staged)
+        context.postfix_tags, sync_info["postfix_removed"] = _remove_eye_feature_tags(context.postfix_tags, _not_staged)
+        # 본문은 원본에 없던 것만(조건부 규칙이 넣은 것) - 원본 · S · 조합 추가 프롬프트는 그대로
+        keep = {eye_sync.normalize(tag) for tag in (original or [])} | staged
+
+        def _foreign(core):
+            return eye_sync.is_hide_tag(core) and eye_sync.normalize(core) not in keep
+
+        context.main_tags, main_removed = _remove_eye_feature_tags(context.main_tags, _foreign)
+        if getattr(context, "global_append_tags", None):
+            context.global_append_tags, appended = _remove_eye_feature_tags(context.global_append_tags, _foreign)
+            main_removed += appended
+        sync_info["main_removed"] = main_removed
+        self._note_variable_plan(context, decision["triggers"], bool(main_removed))
         if api_mode == "NAI":
             characters = context.settings.get("characters")
             sync_info["character_removed"].extend(_sync_closed_eyes_character_list(characters))
@@ -662,13 +597,30 @@ class PromptEngineeringClosedEyesHeadlessHook:
                     require_same_source=isinstance(characters, list),
                 )
             )
-        elif api_mode in {"WEBUI", "COMFYUI"}:
-            context.prefix_tags, sync_info["prefix_removed"] = _remove_eye_feature_tags(context.prefix_tags)
-            context.postfix_tags, sync_info["postfix_removed"] = _remove_eye_feature_tags(context.postfix_tags)
 
-        if any(sync_info[key] for key in ("prefix_removed", "postfix_removed", "character_removed")):
-            context.metadata["closed_eyes_sync"] = sync_info
+        # 발동했으면 늘 남긴다 - [생성] 때 정해지는 캐릭터가 이 결정을 읽는다(런 metadata 로 이어진다)
+        context.metadata["closed_eyes_sync"] = sync_info
         return context
+
+    @staticmethod
+    def _note_variable_plan(context, triggers, body_changed: bool) -> None:
+        """가변 프롬프트(Danbooru Auto-Weight)와 맞물림 - 발동한 태그(blindfold)는 [생성] 이 빼지 못하게 하고
+        (빼면 안대는 사라지고 눈 색은 숨겨진 채), 본문을 지웠으면 판 · 계획을 지금 본문에 맞춘다."""
+        plan = context.metadata.get("_danbooru_variable_plan")
+        fired = set(triggers)
+        if isinstance(plan, dict) and plan.get("cut"):
+            plan["cut"] = [tag for tag in plan["cut"] if eye_sync.normalize(tag) not in fired]
+        if isinstance(plan, dict) and plan.get("added"):
+            # 가변 프롬프트가 넣은 안대가 발동시켰으면 그것은 본문으로 남긴다 - [생성] 이 출발점에서 빼고 다른 것을 뽑으면
+            # 안대는 사라지고 눈 색만 숨겨진 채였다(Codex 4차 리뷰 12-07)
+            plan["added"] = [tag for tag in plan["added"] if eye_sync.normalize(tag) not in fired]
+        if isinstance(plan, dict):
+            for key in ("choices", "removed"):   # 넣을 후보 · 되살릴 태그에도 숨김 대상은 두지 않는다
+                if plan.get(key):
+                    plan[key] = [tag for tag in plan[key] if not eye_sync.is_hide_tag(tag)]
+        if body_changed:
+            PromptEngineeringHeadlessPostHook._reconcile_variable_report(
+                context, list(context.main_tags or []) + list(getattr(context, "global_append_tags", None) or []))
 
 
 class PromptEngineeringAdvancedAfterWildcardHook:

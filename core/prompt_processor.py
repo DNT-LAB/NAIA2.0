@@ -429,25 +429,43 @@ def _apply_staging_extra(context: PromptContext, expand, *, webui=False) -> Prom
         return context
     if not isinstance(value, (list, tuple)) or not value:
         return context
+    # 사용자가 쓴 태그 - 눈 구도 동기화가 지우지 않는다(core/eye_composition_sync.py). 이미 앞뒤 칸에 있어 다시 붙이지
+    # 않는 태그도 적는다 - 그 자리의 같은 태그가 사용자 글을 대신한다(Codex 리뷰 12-07)
+    context.metadata.setdefault("_staging_extra_tags", []).extend(
+        tag.strip() for tag in value if isinstance(tag, str) and tag.strip())
     present = {_staging_extra_key(t) for t in list(context.prefix_tags) + list(context.main_tags)
                + list(context.postfix_tags) if isinstance(t, str)}
+    sides = {_staging_extra_key(t) for t in list(context.prefix_tags) + list(context.postfix_tags) if isinstance(t, str)}
     fresh = []
     for tag in value:
         if isinstance(tag, str) and tag.strip() and (_staging_extra_key(tag) not in present or (webui and WEBUI_NETWORK_TOKEN.search(tag))):
             present.add(_staging_extra_key(tag))
             fresh.append(tag.strip())
+        elif isinstance(tag, str) and _staging_extra_key(tag) in sides and any(m in tag for m in ('__', '<', '$', '{')):
+            # 앞뒤 칸에 같은 와일드카드가 있어 붙이지 않았다 - 그 칸이 펼친 것이 사용자 글이다. 무엇으로 펼칠지 여기서는
+            # 모르므로 눈 구도 동기화는 앞뒤 칸을 건드리지 않는다(Codex 3차 리뷰 12-07)
+            context.metadata["_staging_extra_in_sides"] = True
     if not fresh:
         return context
     expanded = []
+    appended = getattr(context, 'global_append_tags', None)
+    appended_before = len(appended) if isinstance(appended, list) else 0
     for item in expand(fresh):
         # `__wc__` 는 한 줄(쉼표로 이은 글)로 돌아온다 - 태그로 다시 나눈다
         expanded.extend(split_tags_smart(item) if isinstance(item, str) and ',' in item else [item])
     seen = {_staging_extra_key(t) for t in list(context.prefix_tags) + list(context.main_tags)
             + list(context.postfix_tags) if isinstance(t, str)}
     for tag in expanded:
+        if isinstance(tag, str) and tag.strip():
+            context.metadata["_staging_extra_tags"].append(tag.strip())   # 와일드카드로 펼친 것도 - 겹쳐 안 붙여도(2차 리뷰)
         if isinstance(tag, str) and tag.strip() and (_staging_extra_key(tag) not in seen or (webui and WEBUI_NETWORK_TOKEN.search(tag))):
             seen.add(_staging_extra_key(tag))
             context.main_tags.append(tag.strip())
+    appended = getattr(context, 'global_append_tags', None)
+    if isinstance(appended, list):   # `<wc>` 는 꼬리를 본문 끝(global_append_tags)으로 미룬다 - 그것도 사용자 글(3차 리뷰)
+        context.metadata["_staging_extra_tags"].extend(
+            piece.strip() for tag in appended[appended_before:] if isinstance(tag, str)
+            for piece in tag.split(',') if piece.strip())
     return context
 
 

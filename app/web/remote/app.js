@@ -1882,7 +1882,7 @@ import('./js/features/assistPanel.mjs?v=20261001-agefix2')
     });
   })
   .catch(error => console.error('Failed to initialize Assist', error));
-const customSelectsReady = import('./js/features/customSelects.mjs?v=20261202-msub')
+const customSelectsReady = import('./js/features/customSelects.mjs?v=20261207-eyesync')
   .then(({createCustomSelectController}) => {
     customSelectsControl = createCustomSelectController({
       document,
@@ -13670,7 +13670,7 @@ const promptEngineeringWindowReady = peUsesWindow
       console.error('Failed to initialize prompt engineering window', error);
     })
   : Promise.resolve();
-const promptEngineeringPanelReady = import('./js/features/promptEngineeringPanel.mjs?v=20261202-msub')
+const promptEngineeringPanelReady = import('./js/features/promptEngineeringPanel.mjs?v=20261207-eyesync')
   .then(({createPromptEngineeringPanel}) => {
     promptEngineeringPanelControl = createPromptEngineeringPanel({
       document,
@@ -16984,7 +16984,7 @@ const SLASH_PE_OPTIONS = [
   ['remove_color', 'Remove Color Tags'], ['remove_location_and_background_color', 'Remove Location/BG'],
   ['remove_expression', 'Remove Expression'], ['remove_pose_action', 'Remove Pose/Action'],
   ['remove_meta_tags', 'Remove Meta Tags'], ['remove_object_tags', 'Remove Object Tags'],
-  ['remove_noise_tags', 'Remove Low-freq Tags'], ['closed_eyes_sync', 'Closed Eyes Sync'],
+  ['remove_noise_tags', 'Remove Low-freq Tags'], ['closed_eyes_sync', 'Eye Composition Sync'],
   ['tag_implication_compression', 'Tag Implication'], ['category_annotation', 'Category Annotation'],
 ];
 function slashPeOptionChoice(key, title) {

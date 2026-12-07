@@ -29,6 +29,8 @@ DEFAULTS = {
     # 가변 프롬프트(12-07) - Random 때 일부 태그를 빼고(variable_cut %) 연관된 덜 흔한 태그를 넣는다(variable_add 개).
     # variable_band = 빈도 축(압축 창 슬라이더와 같은 로그 눈금)에서 구간 시작 %(폭 20). 엔진 = core/danbooru_weight_variable.py
     "variable_on": False, "variable_cut": 10, "variable_add": 2, "variable_band": 60,
+    # [생성] 때도 다시 바꾸기(사용자 요청 12-07) - 가중치 재배정과 함께 돈다(태그 섞기의 [생성] 옵션과 같다).
+    "variable_on_generate": False,
     # 갈래는 사물 · 배경 · 상황만 고를 수 있고 기본은 상황(사용자 결정 12-07 - 의상 이벤트 쪽은 넣기 어렵다).
     "variable_cut_axes": ["situation"], "variable_add_axes": ["situation"],
 }
@@ -75,7 +77,8 @@ def _nai_delta(tag: str) -> int:
 _POOL_NAMES = ("body", "face", "clothes", "composition", "objects", "place")
 _BOOL_KEYS = ("override_on", "invert_weight", "rating_override_on", "vibration_on", "vibration_prefer_weak",
               "group_equal", "chaos_on", "reroll_on_generate", "base_on", "assoc_on", "assoc_implication",
-              "assoc_words", "shuffle_on", "shuffle_on_generate", "variable_on")
+              "assoc_words", "shuffle_on", "shuffle_on_generate", "variable_on",
+              "variable_on_generate")
 
 
 def _bracket_delta(tag: str) -> int:
@@ -200,7 +203,7 @@ def effective_settings(raw) -> dict:
     if settings.get("design") == "classic":
         settings.update(context_mode="rating", vibration_on=False, step=0, chaos_on=False, reroll_on_generate=False,
                         base_on=True, assoc_on=False, shuffle_on=False, shuffle_on_generate=False,
-                        variable_on=False)
+                        variable_on=False, variable_on_generate=False)
     return settings
 
 

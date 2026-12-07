@@ -38,6 +38,7 @@ SINGLE_PIN_CEILING = 50_000    # 핀 하나로 물을 때 이보다 흔한 태�
 ANCHOR_POOL = 6           # 가장 구체적인 태그 이만큼에서 핀을 고른다
 TRIES = 4                 # 묻는 횟수 상한(핀 두 개 짝 셋 -> 핀 하나) - 한 번에 10~50ms(데운 뒤)
 CACHE_ITEMS = 64
+PLAN_CHOICES = 80         # [생성] 때 다시 뽑을 후보를 이만큼 기억한다(메타데이터 - 런 기록에는 안 남는다)
 
 _cache: OrderedDict = OrderedDict()
 _lock = threading.Lock()
@@ -256,6 +257,37 @@ def _attempts(known: list, rng, implies: dict, cache: dict) -> list[tuple]:
     return pairs[:TRIES - 1] + [(k[1],) for k in singles[:1]]
 
 
+def cut_count(n: int, ratio: float, rng) -> int:
+    """n 개 중 ratio 만큼 - 소수 부분은 확률 반올림(30% x 5 = 1.5 -> 1 또는 2)."""
+    if ratio <= 0 or n <= 0:
+        return 0
+    exact = ratio * n
+    return min(n, int(exact) + (1 if rng.random() < exact - int(exact) else 0))
+
+
+def draw_additions(choices: list, present: set, add_count: int, rng, implies: dict | None = None,
+                   cache: dict | None = None) -> list:
+    """후보에서 add_count 개를 무작위로 - 있는 태그와 함의로 겹치는 것(있는 태그가 함의 · 있는 태그나 뺀 태그를
+    함의)과 서로 겹치는 것은 건너뛴다. [Random] 과 [생성] 다시 바꾸기가 같은 규칙을 쓴다."""
+    from core.danbooru_weight_post import load_implications
+
+    implies = load_implications() if implies is None else implies
+    cache = {} if cache is None else cache
+    pool = [tag for tag in choices if _clean(tag) not in present]
+    rng.shuffle(pool)
+    added = []
+    for tag in pool:
+        if len(added) == add_count:
+            break
+        mine = _closure(tag, implies, cache)
+        if any(tag in _closure(p, implies, cache) for p in present) or mine & present:
+            continue
+        if any(tag in _closure(a, implies, cache) or a in mine for a in added):
+            continue
+        added.append(tag)
+    return added
+
+
 def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None) -> dict | None:
     """`tags`(랜덤 본문)를 제자리에서 바꾸고 보고를 돌려준다(꺼져 있으면 None). `service` = EventMapService 또는 None."""
     from core.danbooru_weight_post import DEFAULTS, load_implications
@@ -304,16 +336,12 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None)
         report.update(anchors=list(tried), matched=matched)
 
     # 빼기 - 뺄 갈래의 낱 태그 중 핀이 아닌 것(확률 반올림)
-    removed_at = []
     eligible = [k for k in known if k[3] in cut_axes and k[1] not in tried]
-    if cut_ratio > 0 and eligible:
-        exact = cut_ratio * len(eligible)
-        count = min(len(eligible), int(exact) + (1 if rng.random() < exact - int(exact) else 0))
-        removed_at = sorted(k[0] for k in rng.sample(eligible, count))
+    removed_at = sorted(k[0] for k in rng.sample(eligible, cut_count(len(eligible), cut_ratio, rng)))
     removed = [_clean(tags[i]) for i in removed_at]
 
     # 넣기 - 빈도 축 구간 · 넣을 갈래 · 지지도 · 함의 겹침을 거른 후보에서 무작위로
-    added = []
+    added, choices = [], []
     if add_count > 0:
         bounds = band_bounds([obs for _tag, obs, _group in pool], start) if matched >= MIN_MATCH else None
         if bounds is not None:
@@ -324,20 +352,20 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None)
             choices = [tag for tag, obs, group in pool
                        if low <= obs <= high and obs >= floor and group in add_axes and _clean(tag) not in present
                        and _generic(_clean(tag), service, idx)]
-            rng.shuffle(choices)
-            for tag in choices:
-                if len(added) == add_count:
-                    break
-                mine = _closure(tag, implies, cache)
-                # 있는 태그가 이 태그를 함의(이미 말한 것) · 이 태그가 있는 태그 · 뺀 태그를 함의(겹침 · 컷 무효)
-                if any(tag in _closure(p, implies, cache) for p in present) or mine & present:
-                    continue
-                if any(tag in _closure(a, implies, cache) or a in mine for a in added):
-                    continue
-                added.append(tag)
+            # 있는 태그가 이 태그를 함의(이미 말한 것) · 이 태그가 있는 태그 · 뺀 태그를 함의(겹침 · 컷 무효)
+            added = draw_additions(choices, present, add_count, rng, implies, cache)
         else:
             report["status"] = "no_match"
             removed_at, removed = [], []   # 반쪽만 바꾸지 않는다 - 원문 그대로(Codex 리뷰 12-07)
+
+    if report["status"] == "ok":
+        # [생성] 때 다시 바꾸기(사용자 요청 12-07)가 색인을 다시 묻지 않도록 - 뺄 수 있던 태그 · 넣을 후보 · 핀.
+        # 메타데이터 `_danbooru_variable_plan` 으로 옮겨지고(밑줄 키 = 런 기록에 안 남는다) 필터 · 가중치가 붙는다.
+        report["_plan"] = {"cut": [k[1] for k in eligible], "choices": choices[:PLAN_CHOICES],
+                           "pins": list(tried), "added": list(added), "removed": list(removed),
+                           # [생성] 의 함의 검사도 [Random] 처럼 본문 전체를 본다 - 가중치 기록이 없는 사용자 묶음
+                           # (`(book:1.2)` · `{book}`)도 '이미 말한 것'이다(Codex 리뷰 12-07)
+                           "present": sorted({_bare(t) for t in tags} - {""})}
 
     for i in reversed(removed_at):
         del tags[i]

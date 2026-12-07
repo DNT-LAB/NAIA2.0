@@ -42,6 +42,7 @@ export const DANBOORU_WEIGHT_DEFAULTS = {
   shuffle_on: false,
   shuffle_on_generate: false,
   variable_on: false,
+  variable_on_generate: false,
   variable_cut: 10,
   variable_add: 2,
   variable_band: 60,
@@ -178,6 +179,7 @@ export function createDanbooruFeedbackController({
       shuffle_on: !!byId('dawShuffleOn')?.checked,
       shuffle_on_generate: !!byId('dawShuffleGen')?.checked,
       variable_on: !!byId('dawVarOn')?.checked,
+      variable_on_generate: !!byId('dawVarGen')?.checked,
       variable_cut: Math.max(0, Math.min(30, Math.round(numberValue('dawVarCut', 10) / 5) * 5)),
       variable_add: Math.max(0, Math.min(5, Math.round(numberValue('dawVarAdd', 2)))),
       variable_band: Math.max(0, Math.min(80, Math.round(numberValue('dawVarBand', 60) / 10) * 10)),
@@ -330,7 +332,9 @@ export function createDanbooruFeedbackController({
             <input type="range" class="daw-range" id="dawVarBand" min="0" max="80" step="10" value="${esc(s.variable_band)}">
             <span class="daw-val" id="dawVarBandText"></span>
           </div>
-          <div class="daw-hint daw-ex">예: classroom, school uniform → chalk, pencil case 를 넣습니다. 미리보기에는 나오지 않습니다</div>
+          <label class="daw-check"><input type="checkbox" id="dawVarGen"${s.variable_on_generate ? ' checked' : ''}> [생성]을 누를 때도 다시 바꿉니다</label>
+          <div class="daw-hint daw-ex" id="dawVarGenHint"></div>
+          <div class="daw-hint daw-ex">예: 상황 갈래는 summer festival, valentine 같은 태그를, 사물 갈래는 chalk, eraser 같은 태그를 넣습니다. 미리보기에는 나오지 않습니다</div>
         </div>
       </section>
       <section class="daw-sec">
@@ -542,6 +546,8 @@ export function createDanbooruFeedbackController({
     set('dawVarBandText', `${state.variable_band}~${state.variable_band + 20}%`);
     set('dawAssocJitterText', `±${state.assoc_jitter}%`);
     set('dawShuffleGenHint', state.shuffle_on_generate && !state.reroll_on_generate
+      ? '아래의 가중치 재배정이 켜져 있을 때 동작합니다' : '');
+    set('dawVarGenHint', state.variable_on_generate && !state.reroll_on_generate
       ? '아래의 가중치 재배정이 켜져 있을 때 동작합니다' : '');
     ['modDanOverrideScale', 'modDanOverrideMin', 'modDanOverrideMax'].forEach(id => {
       const el = byId(id);

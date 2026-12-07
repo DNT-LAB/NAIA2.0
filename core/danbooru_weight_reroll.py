@@ -7,7 +7,8 @@ import re
 import threading
 
 from core.auto_generation_flags import is_special_request
-from core.danbooru_weight_post import assign_weights, associate, effective_settings, load_pools, render_tokens
+from core.danbooru_weight_post import (DEFAULTS, assign_weights, associate, effective_settings, load_pools,
+                                        render_tokens)
 from core.prompt_category_annotation import find_main_block_start
 
 
@@ -99,6 +100,130 @@ def _reshuffled(records: list, settings: dict, rng) -> list:
     for k, record in zip(slots, (record for unit in units for record in unit)):
         out[k] = dict(record, index=records[k]["index"])
     return out
+
+
+def _edit_template(template: list, records: list, drop: set, extra: list) -> tuple[list, list]:
+    """가변 프롬프트 - 템플릿에서 `drop`(레코드 번호) 자리를 이웃 쉼표 하나와 함께 빼고, `extra` 레코드를 끝에
+    쉼표로 붙인다. 남의 글(가중치 없는 태그 · 주석 · 줄바꿈)은 그대로. 레코드는 템플릿 차례로 다시 번호를 매기고
+    `index`(이웃 판정 - 쉼표만 사이에 있으면 +1)를 remember 와 같은 규칙으로 다시 센다."""
+    out, strip_next = [], False
+    for part in template:
+        if isinstance(part, int) and part in drop:
+            if out and isinstance(out[-1], str) and _COMMA.fullmatch(out[-1]):
+                out.pop()
+            else:
+                strip_next = True   # 앞이 쉼표만이 아니면(맨 앞 · 남의 글 뒤) 뒤 틈의 머리 쉼표를 뺀다
+            continue
+        if strip_next and isinstance(part, str):
+            head = _COMMA.match(part)
+            part = part[head.end():] if head else part
+            strip_next = False
+            if not part:
+                continue
+        elif not isinstance(part, str):
+            strip_next = False
+        out.append(part)
+    for record in extra:
+        if out:
+            out.append(", ")
+        out.append(("new", record))
+    new_template, new_records, between = [], [], ""
+    for part in out:
+        if isinstance(part, int) or isinstance(part, tuple):
+            record = dict(records[part] if isinstance(part, int) else part[1])
+            record["index"] = 0 if not new_records else (new_records[-1]["index"]
+                                                         + (1 if _COMMA.fullmatch(between) else 2))
+            new_template.append(len(new_records))
+            new_records.append(record)
+            between = ""
+        else:
+            new_template.append(part)
+            between += part if isinstance(part, str) else "\0"   # 런 안 남의 태그 = 이웃이 끊긴다
+    return new_template, new_records
+
+
+def _variable_origin(meta: dict, template: list, ordered: list) -> dict | None:
+    """[Random] 의 가변 계획 -> [생성] 때 다시 바꿀 출발점. 출발점 = 이번 랜덤 본문에서 가변이 넣은 태그를 빼고
+    뺀 태그(필터를 거친 것)를 끝에 되살린 것 - [생성] 마다 여기서 새로 뽑는다(바꾼 위에 또 바꿔 흘러가지 않게)."""
+    plan = meta.get("_danbooru_variable_plan")
+    if not isinstance(plan, dict) or not isinstance(plan.get("records"), dict):
+        return None
+    if not plan.get("cut") and not plan.get("choices"):
+        return None   # 뺄 것도 넣을 것도 없는 계획 - 보통 재배정 그대로
+    try:
+        origin = _origin_from_plan(plan, template, ordered)
+        # 출발점에 기록이 하나도 없으면(본문이 Random 이 넣은 태그뿐) 다시 바꾸지 않는다 - 넣는 개수를 0 으로 두면 지역이
+        # 비어 다음 [생성] 이 찾지 못한다(Codex 7차 리뷰 12-07). 가중치 재배정은 그대로 한다.
+        return origin if origin["records"] else None
+    except Exception as exc:   # 출발점을 못 만들면 [생성] 다시 바꾸기만 쉰다 - 가중치 재배정은 그대로
+        print(f"Danbooru variable origin failed: {ascii(str(exc))}", flush=True)
+        return None
+
+
+def _origin_from_plan(plan: dict, template: list, ordered: list) -> dict:
+    from core.danbooru_weight_variable import _bare, _clean
+
+    pool = plan["records"]
+    added = [_clean(tag) for tag in plan.get("added", [])]
+    drop = set()
+    for k, record in enumerate(ordered):
+        name = _clean(record.get("tag"))
+        if name in added:
+            added.remove(name)
+            drop.add(k)
+    # Random 이 뺀 태그가 본문에 다시 있으면(S · 조합 추가 프롬프트 · 와일드카드) 그것은 사용자 것 - 되살리지도 않고
+    # [생성] 이 빼지도 않는다. 둘 다 하면 같은 태그가 둘이 되고 둘 다 빠질 수 있었다(Codex 9차 리뷰 12-07).
+    body = {_clean(record.get("tag")) for k, record in enumerate(ordered) if k not in drop}
+    back = {_clean(tag) for tag in plan.get("removed", [])} & body
+    revived = [dict(pool[tag]) for tag in plan.get("removed", []) if tag in pool and _clean(tag) not in back]
+    origin_template, origin_records = _edit_template(template, ordered, drop, revived)
+    # 기록이 없는 본문 태그(가중치 표 밖 - `antique school desk`) - [생성] 의 압축이 견줄 상대로만 쓴다(6차 리뷰)
+    present = {str(tag) for tag in plan.get("present", []) if isinstance(tag, str)}
+    tracked = {_bare(record.get("tag")) for record in origin_records}
+    tracked |= {_bare(tag) for tag in [*plan.get("removed", []), *plan.get("added", [])]}
+    return {"template": origin_template, "records": origin_records, "others": sorted(present - tracked - {""}),
+            "cut": [name for tag in plan.get("cut", []) if (name := _clean(tag)) not in back],
+            "choices": [tag for tag in plan.get("choices", []) if tag in pool], "pool": pool,
+            "present": [str(tag) for tag in plan.get("present", []) if isinstance(tag, str)],
+            "compress": bool(plan.get("compress"))}
+
+
+def _compress_result(records: list, drop: set, added: list, others=()) -> tuple[set, list]:
+    """함의 압축(PE 'tag_implication_compression' - 낱말이 다른 태그의 진부분집합이면 뺀다)을 [생성] 결과에 직접 건다.
+    [Random] 은 본문 전체를 압축한 뒤라, 남은 기록 + 이번에 넣을 태그 조합만 다시 보면 된다(Codex 5차 리뷰 12-07:
+    되살린 desk 옆의 school desk · 새로 넣은 summer festival 옆의 festival)."""
+    kept = [(k, records[k].get("tag", "")) for k in range(len(records)) if k not in drop]
+    names = [*kept, *((None, tag) for tag in added)]
+    # 견줄 상대 = 남는 기록 + 넣을 태그 + 기록 없는 본문 태그(이것은 빼지 않는다 - 글은 템플릿에 그대로 있다)
+    rivals = [set(str(tag).split()) for _k, tag in names] + [set(str(tag).split()) for tag in others]
+    gone = {(k, tag) for k, tag in names
+            if (mine := set(str(tag).split())) and any(mine < other for other in rivals)}
+    drop = drop | {k for k, _tag in gone if k is not None}
+    added = [tag for tag in added if (None, tag) not in gone]
+    return drop, added
+
+
+def _revary(variable: dict, settings: dict, rng) -> tuple[list, list, dict]:
+    """출발점에서 다시 빼고 넣는다 - 색인을 묻지 않는다(후보는 [Random] 때 구간 · 갈래 · 필터를 거쳐 기억했다).
+    빼는 비율 · 넣는 개수는 지금 설정을, 갈래 · 희소 구간은 그 [Random] 의 것을 쓴다."""
+    from core.danbooru_weight_variable import _bare, _clean, cut_count, draw_additions
+
+    records = variable["records"]
+    cut = set(variable["cut"])
+    eligible = [k for k, record in enumerate(records) if _clean(record.get("tag")) in cut]
+    ratio = settings.get("variable_cut", DEFAULTS["variable_cut"]) / 100
+    drop = set(rng.sample(eligible, cut_count(len(eligible), ratio, rng)))
+    present = ({_bare(record.get("tag")) for record in records} | set(variable.get("present") or [])) - {""}
+    added = draw_additions(variable["choices"], present, settings.get("variable_add", DEFAULTS["variable_add"]), rng)
+    if variable.get("compress"):
+        drop, added = _compress_result(records, drop, added, variable.get("others") or ())
+    if drop and len(drop) == len(records) and not added:
+        # 1. 지역을 비우지 않는다 - 빈 지역은 다음 [생성] 이 찾을 수 없어 다시 바꾸기가 멈춘다(Codex 리뷰 12-07)
+        drop.discard(max(drop))
+    template, new_records = _edit_template(variable["template"], records, drop,
+                                           [dict(variable["pool"][tag]) for tag in added])
+    change = {"removed": [records[k]["tag"] for k in sorted(drop)], "added": list(added)}
+    return template, new_records, change
 
 
 def _tokens(text):
@@ -223,7 +348,8 @@ def remember(context, prompt_context, final_prompt: str) -> None:
             template.append(final_prompt[cursor:end])
         setattr(context, _SLOT, {
             "prompt": final_prompt, "region": final_prompt[start:end], "template": template, "records": ordered,
-            "regions": [final_prompt[start:end]], "orders": [ordered],
+            "regions": [final_prompt[start:end]], "orders": [ordered], "templates": [template],
+            "variable": _variable_origin(meta, template, ordered),
             # The rest of the random paragraph. A tag typed next to the weighted run (same line,
             # new line) is a hand edit too - the user decided edits stop the reroll (2026-12-07).
             "lead": final_prompt[para_start:start], "tail": final_prompt[end:para_end],
@@ -274,6 +400,17 @@ def _orders(saved: dict) -> tuple[list, list]:
     return regions, orders
 
 
+def _template_for(saved: dict, region: str) -> list:
+    """가변 프롬프트로 [생성] 마다 태그 수가 달라진다 - 지역마다 그때의 템플릿(없으면 [Random] 의 것)."""
+    regions = saved.get("regions") or [saved["region"]]
+    templates = saved.get("templates")
+    if isinstance(templates, list) and len(templates) == len(regions):
+        for k in range(len(regions) - 1, -1, -1):
+            if regions[k] == region:
+                return templates[k]
+    return saved["template"]
+
+
 def _records_for(saved: dict, region: str) -> list:
     regions, orders = _orders(saved)
     for k in range(len(regions) - 1, -1, -1):   # newest first, like _locate
@@ -309,7 +446,7 @@ def unweighted_prompt(context, prompt: str) -> str:
         region, at = found
         records = _records_for(saved, region)
         plain = "".join(records[part]["display"] if isinstance(part, int)
-                        else part["bare"] if isinstance(part, dict) else part for part in saved["template"])
+                        else part["bare"] if isinstance(part, dict) else part for part in _template_for(saved, region))
         return prompt[:at] + plain + prompt[at + len(region):]
     except Exception:
         return prompt
@@ -363,12 +500,18 @@ def reroll(context, params: dict, rng=None) -> bool:
         region, at = found
         rng = rng or random.Random()
         base = _records_for(saved, region)
+        template = _template_for(saved, region)
+        change = None
+        variable = saved.get("variable")
+        if variable and settings.get("variable_on") and settings.get("variable_on_generate"):
+            # 가변 프롬프트를 [생성] 때도(사용자 요청 12-07) - 그 [Random] 의 출발점에서 다시 빼고 넣는다
+            template, base, change = _revary(variable, settings, rng)
         if settings.get("shuffle_on") and settings.get("shuffle_on_generate"):
             base = _reshuffled(base, settings, rng)
         records = assign_weights(base, settings, rng, saved["weight_range"], load_pools())
         tokens = render_tokens(records, saved["api_mode"],
                                bool(settings.get("step", 0) and settings.get("group_equal", True)))
-        new_region = _render_region(saved["template"], tokens, records, saved.get("wrap_close"))
+        new_region = _render_region(template, tokens, records, saved.get("wrap_close"))
         output = original[:at] + new_region + original[at + len(region):]
         params["input"] = output
         with PROMPT_COMMIT_LOCK:
@@ -380,19 +523,25 @@ def reroll(context, params: dict, rng=None) -> bool:
             if shows and getattr(context, _SLOT, None) is saved:
                 context.prompt_text = output
                 regions, orders = _orders(saved)
-                lineage, kept = [*regions, new_region], [*orders, base]
+                templates = saved.get("templates")
+                if not isinstance(templates, list) or len(templates) != len(regions):
+                    templates = [saved["template"]] * len(regions)
+                lineage, kept, shapes = [*regions, new_region], [*orders, base], [*templates, template]
                 if len(lineage) > _LINEAGE:   # keep the Random's own region - Auto Gen re-sends it every time
                     lineage = [lineage[0], *lineage[-(_LINEAGE - 1):]]
                     kept = [kept[0], *kept[-(_LINEAGE - 1):]]
+                    shapes = [shapes[0], *shapes[-(_LINEAGE - 1):]]
                 setattr(context, _SLOT, {**saved, "prompt": output, "region": new_region, "regions": lineage,
-                                         "orders": kept, "records": base})
+                                         "orders": kept, "records": base, "templates": shapes})
                 committed = True
         if committed:
             # Weights only - no negative fields: a late delivery must not overwrite a newer negative.
             # `reroll_base` = the box this re-roll replaced: a client whose box is still exactly that text
             # takes it even while the field has focus (Ctrl+Enter is pressed inside the field).
-            context.publish("danbooru_weight_prompt_sync",
-                            {"type": "prompt_sync", "prompt": output, "reroll_base": box})
+            payload = {"type": "prompt_sync", "prompt": output, "reroll_base": box}
+            if change is not None:   # 화면의 '가변 프롬프트' 판이 무엇을 빼고 넣었는지 보여 준다
+                payload["variable"] = change
+            context.publish("danbooru_weight_prompt_sync", payload)
         return True
     except Exception as exc:
         params["input"] = original

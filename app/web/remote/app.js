@@ -917,6 +917,9 @@ let artistLinkPanel = null;
 let artistLinkPendingEarly = null;   // 패널 모듈이 오기 전에 받은 '다음' 작가 - 패널이 서면 넘긴다
 // ComfyUI Bypass 를 ANIMA 로 보나(작가 패널 [추가 ▴] '바이패스 - 아니마' · 서버 랜덤 도구 `bypass_anima`).
 let bypassAnimaArtist = false;
+// 가변 프롬프트 판(js/features/variablePromptStrip.mjs) - updatePromptHighlight 가 첫 그리기부터 부르므로 위에 둔다(TDZ)
+let variablePromptStrip = null;
+let variablePromptStripPending = null;
 let artistInsertTray = null;      // 작가 패널 위의 삽입 그룹 판(js/features/artistInsertTray.mjs)
 let characterViewerControl = null;
 let studioTabControl = null;
@@ -4023,7 +4026,7 @@ const chunkPanelReady = import('./js/features/chunkPanel.mjs?v=20260903-tochunkw
   .catch(error => {
     console.error('Failed to initialize chunk panel module', error);
   });
-const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261207-var')
+const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261207-vargen')
   .then(({createDanbooruFeedbackController}) => {
     // Auto-Weight 창(2026-12-06 개편) - 미리보기는 지금 메인 프롬프트를 서버 엔진에 돌려 본다.
     danbooruFeedbackControl = createDanbooruFeedbackController({
@@ -6828,6 +6831,12 @@ function updatePromptOnly(messageOrPrompt, sourceArg) {
     // 다시 붙는다(2차 - 와일드카드 · 단계가 더해진다).
     if (message.debug_snapshot) {
       forwardPeDebugSnapshot(message.debug_snapshot, message.prompt_run_id || message.promptRunId || '');
+      // 가변 프롬프트가 뺀 · 넣은 태그(12-07) - 아무것도 안 바꿨으면 앞 판을 닫는다(지금 글의 것이 아니다).
+      // 칸이 그 글을 받았을 때만(Interactive · Draft 가 칸을 쥐고 있으면 판은 남의 글을 설명하게 된다 - Codex 3차 리뷰)
+      if (promptEdit.value === prompt) showVariablePromptStrip('Random', message.debug_snapshot.variable_info);
+      else variablePromptStrip?.check(promptEdit.value);
+    } else {
+      variablePromptStrip?.check(promptEdit.value);   // 프리셋 등 다른 글 - 판은 그 글의 것이 아니다
     }
     // 랜덤 캐릭터 디버그 줄 - Random 이 굴린 캐릭터(마지막으로 뽑힌 것)를 보인다(세션 와일드카드 슬롯이 있을 때만 묻는다).
     characterQuickPanel?.noteRandom?.();
@@ -8293,6 +8302,7 @@ function _applyPromptSync(m) {
   if (negativeReplaced) negEdit.value = m.negative_prompt;
   syncNegativeMirror();
   syncingPrompt = false;
+  variablePromptStrip?.check(promptEdit.value);   // 다른 글로 덮였다(프리셋 · 다른 창) - 가변 판은 그 글의 것이 아니다
   checkPendingLinkArtist();
   updateMetaChips(m);
   applyPromptTokenPayload(m);
@@ -8350,7 +8360,11 @@ function syncPrompts(m) {
     const focused = document.activeElement === promptEdit;
     const start = promptEdit.selectionStart;
     const end = promptEdit.selectionEnd;
+    variablePromptStrip?.follow(m.reroll_base, m.prompt);   // 가중치만 다시 굴린 글 - 앞 판이 그대로 맞다
     _applyPromptSync(m);
+    // 칸이 그 글을 받았을 때만 - Interactive 가 칸을 쥐고 있으면 판이 남의 글을 설명한다(Codex 4차 리뷰)
+    if (m.variable && promptEdit.value === m.prompt) showVariablePromptStrip('생성', m.variable);
+    else if (m.variable) variablePromptStrip?.check(promptEdit.value);
     if (focused) {
       const length = promptEdit.value.length;
       promptEdit.setSelectionRange(Math.min(start, length), Math.min(end, length));
@@ -8558,6 +8572,8 @@ function applyPromptFields(prompt, negative, {authored = false} = {}) {
 let currentMode = '';
 let viewpointControl = null;   // 구도 / 시점 제어 창(openViewpointControlTool) - 모드가 바뀌면 다시 그린다
 function updatePromptHighlight() {
+  // 가변 프롬프트 판 - 칸이 판이 설명하던 글이 아니게 됐으면 닫는다(Codex 리뷰 12-07: applyPromptText 등은 input 을 안 쏜다)
+  variablePromptStrip?.check(promptEdit.value);
   if (promptHighlighter) promptHighlighter.update();
 }
 function syncPromptHighlight() { if (promptHighlighter) promptHighlighter.syncScroll(); }
@@ -13572,6 +13588,24 @@ function forwardPeDebugSnapshot(snapshot, runId) {
   peDebugSnapshotBacklog.push({snapshot, runId, src: document.getElementById('preview')?.getAttribute('src') || ''});
   if (peDebugSnapshotBacklog.length > 30) peDebugSnapshotBacklog.shift();
 }
+// 가변 프롬프트 판(사용자 요청 12-07 "뭐가 추가된건지 알 수 있게") - 모듈이 뜨기 전에 온 것은 마지막 하나만 둔다.
+function showVariablePromptStrip(source, change) {
+  if (variablePromptStrip) variablePromptStrip.show(source, change);
+  else variablePromptStripPending = [source, change, promptEdit.value];
+}
+import('./js/features/variablePromptStrip.mjs?v=20261207-vargen2')
+  .then(({createVariablePromptStrip}) => {
+    const input = document.getElementById('promptEdit');
+    const host = input?.closest('.prompt-highlight-wrap');
+    if (!host) return;
+    variablePromptStrip = createVariablePromptStrip({document, host, input, escHtml});
+    const [source, change, text] = variablePromptStripPending || [];
+    if (variablePromptStripPending && text === input.value) variablePromptStrip.show(source, change);
+    variablePromptStripPending = null;
+  })
+  .catch(error => {
+    console.error('Failed to initialize variable prompt strip', error);
+  });
 import('./js/features/peDebugOverlay.mjs?v=20261015-pedbg9')
   .then(({createPeDebugOverlay, replayPeDebugSnapshots}) => {
     const viewerEl = document.getElementById('resultViewer');

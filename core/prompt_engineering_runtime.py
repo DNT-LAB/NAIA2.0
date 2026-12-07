@@ -348,6 +348,56 @@ class PromptEngineeringHeadlessPostHook:
         settings = get_prompt_engineering_store(self.app_context).collect_settings()
         return _split_settings(settings)
 
+    @staticmethod
+    def _filter_variable_plan(context, main_tags, checkbox_options, auto_hide, filter_manager,
+                              category_overrides) -> None:
+        """가변 프롬프트를 [생성] 때 다시 바꿀 때 넣을 후보 · 되살릴 태그도 같은 필터(Auto Hide · 제거 · 숨김)를
+        거친다 - [Random] 때 넣은 태그가 거친 것과 같다. 필터가 실패하면 그 목록은 비운다(거르지 않은 태그를 넣지 않게).
+        보고의 '넣은 태그' 도 필터 뒤 본문에 남은 것만 - 화면의 판이 숨겨진 태그를 + 로 보이지 않게(Codex 리뷰 12-07)."""
+        PromptEngineeringHeadlessPostHook._reconcile_variable_report(context, main_tags)
+        plan = context.metadata.get("_danbooru_variable_plan")
+        if not plan:
+            return
+        for key in ("choices", "removed"):
+            kept = list(plan.get(key) or [])
+            try:
+                apply_tag_filters(kept, [], checkbox_options, auto_hide, filter_manager,
+                                  category_overrides=category_overrides, quiet=True)
+            except Exception:
+                kept = []
+            plan[key] = kept
+
+    @staticmethod
+    def _note_variable_compression(context, main_tags, compressed) -> None:
+        """함의 압축이 켜져 있을 때 가변 프롬프트 몫 - 판은 압축 뒤 본문으로 맞추고, [생성] 다시 바꾸기는 그 결과에
+        같은 압축을 건다(Codex 5차 리뷰). Random 이 넣은 태그 때문에 압축이 지운 원래 태그(summer festival 옆의
+        festival)는 '뺀 태그' 로 둔다 - [생성] 이 그 추가를 안 뽑으면 돌아오고, 또 뽑으면 [생성] 의 압축이 다시 뺀다(6차)."""
+        PromptEngineeringHeadlessPostHook._reconcile_variable_report(context, main_tags)
+        plan = context.metadata.get("_danbooru_variable_plan")
+        if not isinstance(plan, dict):
+            return
+        plan["compress"] = True
+        random_added = {str(tag).strip() for tag in plan.get("added") or []}
+        removed = plan.setdefault("removed", [])
+        for item in compressed or []:
+            tag = str(item.get("removed", "")).strip()
+            if str(item.get("by", "")).strip() in random_added and tag and tag not in removed and tag not in random_added:
+                removed.append(tag)
+
+    @staticmethod
+    def _reconcile_variable_report(context, main_tags) -> None:
+        """보고의 '넣은 태그' 는 지금 본문에 남은 것만 - 필터 · 함의 압축이 뺀 태그를 화면의 판이 + 로 보이지 않게
+        (Codex 리뷰 12-07 · 5차)."""
+        kept = {str(tag).strip() for tag in main_tags}
+        report = context.metadata.get("danbooru_variable_report")
+        if isinstance(report, dict) and report.get("added"):
+            report["added"] = [tag for tag in report["added"] if str(tag).strip() in kept]
+        # 계획의 '넣은 태그' 도 - 필터가 지운 Random 의 추가를 나중에 사용자 추가 프롬프트(S · 조합)가 같은 이름으로
+        # 다시 넣으면, [생성] 출발점이 그것을 Random 의 추가로 알고 지웠다(Codex 8차 리뷰 12-07)
+        plan = context.metadata.get("_danbooru_variable_plan")
+        if isinstance(plan, dict) and plan.get("added"):
+            plan["added"] = [tag for tag in plan["added"] if str(tag).strip() in kept]
+
     def _vary_main_tags(self, main_tags: list, context, source_row) -> None:
         """가변 프롬프트 - 켜져 있으면 랜덤 본문에서 일부를 빼고 연관 태그를 넣는다(core/danbooru_weight_variable.py).
         Draft(순서 · 내용이 사용자 것) · 와일드카드 단독(본문이 아직 없다)은 건너뛴다. 실패하면 원문 그대로."""
@@ -380,7 +430,10 @@ class PromptEngineeringHeadlessPostHook:
             return
         if report is not None:
             main_tags[:] = working
+            plan = report.pop("_plan", None)
             context.metadata["danbooru_variable_report"] = report
+            if plan:   # [생성] 때 다시 바꾸기 - 필터 뒤 · 가중치 뒤에 다듬어진다(밑줄 키 = 런 기록에 안 남는다)
+                context.metadata["_danbooru_variable_plan"] = plan
 
     def _category_filter_overrides(self) -> dict:
         """카테고리별 전처리 필터 오버라이드를 context 캐시에서 lazy load.
@@ -535,6 +588,8 @@ class PromptEngineeringHeadlessPostHook:
         )
         if filter_result.get("removed_clothes_by_region"):
             context.metadata["removed_clothes_by_region"] = filter_result["removed_clothes_by_region"]
+        self._filter_variable_plan(context, main_tags, checkbox_options, auto_hide, filter_manager,
+                                   None if skip_preprocessing else self._category_filter_overrides())
         if filter_result.get("filter_log"):
             context.metadata["filter_log"] = filter_result["filter_log"]
             context.metadata["original_tag_count"] = original_count
@@ -550,6 +605,7 @@ class PromptEngineeringHeadlessPostHook:
             compressed = _compress_implied_main_tags(main_tags)
             if compressed:
                 context.metadata["implication_compressed_tags"] = compressed
+            self._note_variable_compression(context, main_tags, compressed)
 
         if not skip_preprocessing and checkbox_options.get("danbooru_auto_weight"):
             module = self._advanced.module()

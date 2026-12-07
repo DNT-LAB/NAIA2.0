@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import random
+import re
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +282,41 @@ class HeadlessPromptBoostService:
             record.update(index=index, base=base, raw=raw_weight, ctx=now, rendered=tags[index])
             report["tags"][record["report_index"]].update(base=base, final=round(base, 2))
 
+    def _price_variable_plan(self, context) -> None:
+        """가변 프롬프트 [생성] 다시 바꾸기(사용자 요청 12-07) - 넣을 후보 · 되살릴 태그의 가중치 기록을 최종 문맥
+        (와일드카드 전개 뒤 등급 · 인원)으로 미리 만든다. [생성] 때는 색인도 표도 다시 묻지 않는다.
+        지터 전 값을 시작값으로 쓴다(raw 도 함께 - Chaos 가 건너뛰지 않게). 표 밖 태그는 [Random] 때처럼 기록이 없다."""
+        plan = context.metadata.get("_danbooru_variable_plan")
+        if not isinstance(plan, dict) or plan.get("records") is not None:
+            return
+        from core.danbooru_weight_variable import _bare
+
+        # [생성] 의 함의 검사가 볼 '있는 태그' - 와일드카드가 펼친 본문까지(Codex 리뷰 12-07: `{desk}` 옆에 school desk).
+        # [Random] 이 넣은 태그는 뺀다 - 그것은 [생성] 마다 다시 뽑는 자리다. 필터 앞의 본문(vary 의 present)은 버린다 -
+        # Auto Hide 가 지운 school desk 가 되살린 desk 를 압축으로 지우면 안 된다(Codex 7차 리뷰 12-07).
+        body = [*context.main_tags, *(getattr(context, "global_append_tags", None) or [])]   # 최종 포맷이 본문 끝에 붙인다
+        final = {_bare(piece) for tag in body for piece in str(tag).split(",")}
+        final |= {_bare(tag) for tag in plan.get("removed") or []}   # 뺀 태그 = 되살릴 본문
+        added = {_bare(tag) for tag in plan.get("added") or []}
+        plan["present"] = sorted(final - added - {""})
+        settings = effective_settings(context.metadata.get("_danbooru_weight_settings") or {})
+        table = weight_stats.get_stats()
+        wctx = self._weight_context(context, settings)
+        params = self._weight_params(settings)
+        mode = context.settings.get("api_mode", "NAI")
+        groupable = not context.metadata.get("category_annotation")
+        records = {}
+        for tag in dict.fromkeys([*plan.get("removed", []), *plan.get("choices", [])]):
+            key = table.normalize_tag(tag)
+            if not table.tags or key not in table.index:
+                continue
+            raw = self._rarity_weight(table, key, wctx, params, settings)
+            # finalize 와 같은 표시: NAI 가 아니면 괄호를 escape 한다(`star \(sky\)`)
+            display = tag if mode == "NAI" else re.sub(r"(?<!\\)([()])", r"\\\1", tag)
+            records[tag] = {"list": "main_tags", "tag": tag, "key": key, "base": float(raw), "raw": raw,
+                            "display": display, "groupable": groupable, "ctx": [wctx["ri"], wctx["person"]]}
+        plan["records"] = records
+
     # ── e621 Auto-Boost 코어 (verbatim; Qt highlighter 는 headless 에서 no-op) ──
     def _run_e621_boost(self, context, input_tags: list, target_tags: list):
         """e621 추천을 실행하여 target_tags에 결과를 추가한다."""
@@ -358,6 +394,7 @@ class HeadlessPromptBoostService:
             if applied is not None and context.main_tags:
                 self._apply_weight_to_new_main_tags(context, applied)
             self._recontext_tracked(context)
+            self._price_variable_plan(context)
             finalize(context, context.metadata.get("_danbooru_weight_settings", {}))
             return context
         context.metadata.pop('_danbooru_weight_deferred')
@@ -380,6 +417,7 @@ class HeadlessPromptBoostService:
         if applied is not None and context.main_tags:
             self._apply_weight_to_new_main_tags(context, applied)
         self._recontext_tracked(context)
+        self._price_variable_plan(context)
         finalize(context, context.metadata.get("_danbooru_weight_settings", {}))
         return context
 

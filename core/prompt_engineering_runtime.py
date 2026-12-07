@@ -1,6 +1,8 @@
 import copy
 import random
 import re
+import threading
+from contextlib import contextmanager
 from typing import Any, Set
 
 from core.artist_anchor import expand_tags as expand_anchor_tags
@@ -233,6 +235,40 @@ def _compress_implied_main_tags(main_tags: list) -> list:
     return [{"removed": key, "by": value} for key, value in sorted(to_remove.items())]
 
 
+# ---- 요청별 임시 PE 설정 ------------------------------------------------------
+#
+# ⚠️ 예전에는 라우트가 공용 `context.session_p_eng_override` 에 씌웠다가 끝나면 되돌렸다. 두 요청이 겹치면
+#    (A 씌움 -> B 씌움(이전=A) -> A 끝(지금 값이 B 라 안 되돌림) -> B 끝(A 로 되돌림)) A 의 임시 설정이 재시작
+#    때까지 남아, 화면 · 프리셋 파일은 멀쩡한데 **모든 생성에서 Prefix · Postfix · 전처리가 빠졌다**(RCA 2026-12-07).
+#    또 씌운 채 생성 잠금을 기다리는 틈에 Auto Gen 이 다음 컷을 뽑으면 그 컷도 남의 임시 설정으로 조립됐다.
+#    이제 임시 설정은 **그 요청을 처리하는 스레드에만** 실린다 - 다른 요청 · Auto Gen 은 보지 못한다.
+_REQUEST_PE_OVERRIDE = threading.local()
+
+
+def current_request_pe_override() -> dict | None:
+    """이 스레드에서 처리 중인 요청의 임시 PE 설정(없으면 None)."""
+    return getattr(_REQUEST_PE_OVERRIDE, "value", None)
+
+
+@contextmanager
+def request_pe_override(override: dict | None):
+    """이 스레드에서만 `override` 를 PE 설정으로 쓴다. None 이면 아무것도 안 한다(빈 dict 는 '빈 설정' 이다)."""
+    if override is None:
+        yield
+        return
+    previous = getattr(_REQUEST_PE_OVERRIDE, "value", None)
+    _REQUEST_PE_OVERRIDE.value = override
+    try:
+        yield
+    finally:
+        _REQUEST_PE_OVERRIDE.value = previous
+
+
+def call_with_request_pe_override(override: dict | None, fn, /, *args, **kwargs):
+    """`asyncio.to_thread(call_with_request_pe_override, override, fn, ...)` - 임시 설정을 **작업 스레드 안에서** 씌운다."""
+    with request_pe_override(override):
+        return fn(*args, **kwargs)
+
 class _PromptEngineeringAdvancedModuleBridge:
     def __init__(self, app_context):
         self.app_context = app_context
@@ -282,7 +318,11 @@ class PromptEngineeringHeadlessPostHook:
         if frozen is not None:
             return frozen
 
-        session_override = getattr(self.app_context, "session_p_eng_override", None)
+        # 요청별 임시 설정이 먼저다(외부 ComfyUI 랜덤 · Artist Thumb 랜덤). 공용 `session_p_eng_override` 는
+        # 옛 호출자 · 시험용으로만 남는다 - 라우트는 더 쓰지 않는다(위 request_pe_override).
+        session_override = current_request_pe_override()
+        if session_override is None:
+            session_override = getattr(self.app_context, "session_p_eng_override", None)
         if session_override is not None:
             return {
                 "pre_prompt": split_tags_smart(session_override.get("pre_prompt", "")),

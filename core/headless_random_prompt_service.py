@@ -291,9 +291,12 @@ class HeadlessRandomPromptService:
         미리 만든 컷을 수동 Random 이 그대로 가져가므로 한쪽만 걸면 작가가 빠진다(Codex 리뷰).
         ⚠️ 공용 `session_p_eng_override` 를 쓰지 않는다 - 겹친 요청끼리 되돌리기가 엇갈려 오버라이드가 남았고, PE 설정을
            미리 베껴 두어 `*randomized` 프리셋이 한 번 늦게 먹었다(Codex 재리뷰)."""
+        from core.prompt_engineering_runtime import current_request_pe_override
+
         provider = getattr(self.context, "random_artist_override_provider", None)
         picked = None
-        if callable(provider) and getattr(self.context, "session_p_eng_override", None) is None:
+        if (callable(provider) and getattr(self.context, "session_p_eng_override", None) is None
+                and current_request_pe_override() is None):
             try:
                 picked = provider()
             except Exception as exc:

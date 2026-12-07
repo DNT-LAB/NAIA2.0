@@ -1743,18 +1743,17 @@ def register_artist_thumbnail_routes(
             return JSONResponse({"error": f"Artist Thumb random prompt setup failed: {exc}"}, status_code=500)
 
         request_id = str(uuid.uuid4())
-        previous_override = getattr(session_context, "session_p_eng_override", None)
-        session_context.session_p_eng_override = peng_override
-        try:
-            result = await run_in_thread(
-                _random_service(session_context).generate,
-                active_ratings=session_context.get_active_ratings(),
-                overrides={"auto_generate": False},
-                random_request_id=request_id,
-            )
-        finally:
-            if getattr(session_context, "session_p_eng_override", None) is peng_override:
-                session_context.session_p_eng_override = previous_override
+        # 임시 PE 설정은 이 요청의 작업 스레드에만 싣는다(공용 context 에 씌우면 겹친 요청끼리 남는다 - RCA 2026-12-07).
+        from core.prompt_engineering_runtime import call_with_request_pe_override
+
+        result = await run_in_thread(
+            call_with_request_pe_override,
+            peng_override,
+            _random_service(session_context).generate,
+            active_ratings=session_context.get_active_ratings(),
+            overrides={"auto_generate": False},
+            random_request_id=request_id,
+        )
         if not result.success:
             return JSONResponse(result.websocket_payload(), status_code=500)
         return {

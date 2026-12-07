@@ -1125,24 +1125,22 @@ def register_generation_rest_routes(
             timeout = 30.0
         timeout = min(max(timeout, 1.0), 300.0)
         active_ratings = _active_ratings_from_command(command) or context.get_active_ratings()
-        previous_peng_override = getattr(context, "session_p_eng_override", None)
-        if peng_override is not None:
-            context.session_p_eng_override = peng_override
         invalidate_auto_gen_prefetch(context)  # 이 REST random도 풀 advance → 예약 무효화
+        # ⚠️ 임시 PE 설정은 이 요청의 작업 스레드에만 싣는다 - 공용 context 에 씌우면 겹친 요청끼리 되돌리기가
+        #    엇갈려 남고, 그 틈의 Auto Gen 컷까지 물든다(RCA 2026-12-07 · core.prompt_engineering_runtime).
+        from core.prompt_engineering_runtime import call_with_request_pe_override
         try:
-            try:
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        random_service(context).generate,
-                        active_ratings=active_ratings,
-                        overrides=overrides,
-                        random_request_id=request_id,
-                    ),
-                    timeout=timeout,
-                )
-            finally:
-                if peng_override is not None and getattr(context, "session_p_eng_override", None) is peng_override:
-                    context.session_p_eng_override = previous_peng_override
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    call_with_request_pe_override,
+                    peng_override,
+                    random_service(context).generate,
+                    active_ratings=active_ratings,
+                    overrides=overrides,
+                    random_request_id=request_id,
+                ),
+                timeout=timeout,
+            )
         except asyncio.TimeoutError:
             return JSONResponse({
                 "ok": False,

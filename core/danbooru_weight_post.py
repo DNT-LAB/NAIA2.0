@@ -20,8 +20,15 @@ DEFAULTS = {
     "step": 0, "group_equal": True,
     "chaos_on": False, "chaos_width": 10, "vibration_ratio": 10,
     "vibration_add_min": 0.0, "vibration_add_max": 0.6, "reroll_on_generate": False,
+    # 2026-12-07: 자동 가중치를 끄면 모든 태그가 1.00 에서 시작한다(Vibration 만 쓰는 모드).
+    "base_on": True,
+    # 연관 태그 묶기 - 의존 관계(Danbooru 함의) · 이름 겹침(단어가 모두 들어 있음)으로 이어진 태그를 한 괄호로.
+    "assoc_on": False, "assoc_implication": True, "assoc_words": True, "assoc_jitter": 10,
+    # 태그 섞기 - Random 때 랜덤 본문의 순서를 섞는다. _on_generate: [생성] 재배정 때도 다시 섞는다.
+    "shuffle_on": False, "shuffle_on_generate": False,
 }
 TREE_PATH = Path(__file__).resolve().parent / "event_map" / "tree_3depth.json"
+IMPLICATIONS_PATH = Path(__file__).resolve().parent.parent / "data" / "danbooru_tag_implications.json"
 
 
 def split_prompt(prompt: str) -> list[str]:
@@ -61,7 +68,8 @@ def _nai_delta(tag: str) -> int:
     return opens - closes
 _POOL_NAMES = ("body", "face", "clothes", "composition", "objects", "place")
 _BOOL_KEYS = ("override_on", "invert_weight", "rating_override_on", "vibration_on", "vibration_prefer_weak",
-              "group_equal", "chaos_on", "reroll_on_generate")
+              "group_equal", "chaos_on", "reroll_on_generate", "base_on", "assoc_on", "assoc_implication",
+              "assoc_words", "shuffle_on", "shuffle_on_generate")
 
 
 def _bracket_delta(tag: str) -> int:
@@ -125,6 +133,9 @@ def sanitize_settings(raw) -> dict:
             allowed = range(2, 51, 2) if key == "chaos_width" else (5, 10, 15)
             if type(value) is int and value in allowed:
                 out[key] = value
+        elif key == "assoc_jitter":
+            if type(value) is int and value in range(0, 31, 5):
+                out[key] = value
         elif key in ("vibration_add_min", "vibration_add_max"):
             if number is not None and 0 <= number <= 1:
                 out[key] = number
@@ -173,7 +184,8 @@ def effective_settings(raw) -> dict:
     (sanitize_settings keeps them) so switching back restores them - only the run ignores them."""
     settings = sanitize_settings(raw)
     if settings.get("design") == "classic":
-        settings.update(context_mode="rating", vibration_on=False, step=0, chaos_on=False, reroll_on_generate=False)
+        settings.update(context_mode="rating", vibration_on=False, step=0, chaos_on=False, reroll_on_generate=False,
+                        base_on=True, assoc_on=False, shuffle_on=False, shuffle_on_generate=False)
     return settings
 
 
@@ -195,6 +207,92 @@ def load_pools() -> dict[str, frozenset[str]]:
     return {name: frozenset(tags) for name, tags in pools.items()}
 
 
+@lru_cache(maxsize=1)
+def load_implications() -> dict[str, tuple[str, ...]]:
+    """antecedent -> direct consequents (general tags in the stats table). Missing file = no edges."""
+    try:
+        data = json.loads(IMPLICATIONS_PATH.read_text(encoding="utf-8"))
+        return {str(a): tuple(str(c) for c in cs) for a, cs in data["implies"].items() if isinstance(cs, list)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _implied(key: str, implies: dict, cache: dict) -> frozenset:
+    """Every tag `key` implies, through the chain (hitachi magic wand -> vibrator -> sex toy)."""
+    if key not in cache:
+        seen, stack = set(), list(implies.get(key, ()))
+        while stack:
+            tag = stack.pop()
+            if tag not in seen:
+                seen.add(tag)
+                stack.extend(implies.get(tag, ()))
+        cache[key] = frozenset(seen)
+    return cache[key]
+
+
+def associate(records: list[dict], settings: dict) -> list[list[int]]:
+    """Positions (in `records`) of each group of 2+ connected tags, in record order.
+    Connected = one implies the other (Danbooru implications), or every word of one is in the other
+    (`shirt` / `white shirt` - one shared word such as `black` is not enough). Only plain weighted records of
+    the same list join: never a Vibration spike (it keeps its emphasis), a record the minimum-count gate left
+    (`raw` None) or one whose list must not move (`groupable` False - category annotation, Draft)."""
+    implication = settings.get("assoc_implication", DEFAULTS["assoc_implication"])
+    words = settings.get("assoc_words", DEFAULTS["assoc_words"])
+    if not (implication or words):
+        return []
+    implies = load_implications() if implication else {}
+    cache: dict = {}
+    eligible = [i for i, r in enumerate(records)
+                if r.get("key") and not r.get("spike") and r.get("raw") is not None and r.get("groupable", True)]
+    parent = {i: i for i in eligible}
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for n, i in enumerate(eligible):
+        a = records[i]
+        for j in eligible[n + 1:]:
+            b = records[j]
+            if a.get("list") != b.get("list") or a["key"] == b["key"]:
+                continue
+            linked = implication and (b["key"] in _implied(a["key"], implies, cache)
+                                      or a["key"] in _implied(b["key"], implies, cache))
+            if not linked and words:
+                wa, wb = set(a["key"].split()), set(b["key"].split())
+                linked = wa < wb or wb < wa
+            if linked:
+                parent[find(j)] = find(i)
+    groups: dict[int, list[int]] = {}
+    for i in eligible:
+        groups.setdefault(find(i), []).append(i)
+    return sorted((members for members in groups.values() if len(members) > 1), key=lambda m: m[0])
+
+
+def shuffle_units(tags: list, rng) -> tuple[list, dict[int, int]] | None:
+    """Shuffle a tag list by units: a user-written multi-token group (`(a, b:1.2)`, `0.5::a, b ::`, `{a, b}`,
+    `[a, b]` and nests - the same depth walk as group_indices) moves whole.
+    Returns (new list, old index -> new index), or None when a `#` line is in it (comments keep their place)
+    or a group never closes (`smile, [shirt, white shirt` - any move would pull an outside tag into it)."""
+    if any(isinstance(tag, str) and tag.lstrip().startswith("#") for tag in tags):
+        return None
+    units, depth, nai = [], 0, 0
+    for i, raw in enumerate(tags):
+        if depth <= 0 and nai <= 0:
+            units.append([])
+        units[-1].append(i)
+        tag = raw.strip() if isinstance(raw, str) else ""
+        nai = max(0, nai + _nai_delta(tag))
+        depth = max(0, depth + _bracket_delta(tag))
+    if depth > 0 or nai > 0:
+        return None
+    rng.shuffle(units)
+    order = [i for unit in units for i in unit]
+    return [tags[i] for i in order], {old: new for new, old in enumerate(order)}
+
+
 def round_weight(weight: float, step: float) -> float:
     unit = Decimal(str(step))
     return float((Decimal(str(weight)) / unit).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * unit)
@@ -206,7 +304,8 @@ def format_weight(tag: str, weight: float, api_mode: str) -> str:
     return f"{weight:.2f}::{tag} ::" if api_mode == "NAI" else f"({tag}:{weight:.2f})"
 
 
-def choose_spikes(records: list[dict], settings: dict, rng, pools: dict) -> list[dict]:
+def choose_spikes(records: list[dict], settings: dict, rng, pools: dict, start=None) -> list[dict]:
+    start = start or (lambda record: record["base"])
     if not settings.get("vibration_on", DEFAULTS["vibration_on"]):
         return []
     chance = max(0, min(100, settings.get("vibration_chance", DEFAULTS["vibration_chance"])))
@@ -219,7 +318,7 @@ def choose_spikes(records: list[dict], settings: dict, rng, pools: dict) -> list
     count = max(1, math.floor(len(records) * ratio / 100 + 0.5))
     selected = []
     for _ in range(min(count, len(candidates))):
-        weights = ([max(0.05, 1.25 - r["base"]) ** 2 for r in candidates]
+        weights = ([max(0.05, 1.25 - start(r)) ** 2 for r in candidates]
                    if settings.get("vibration_prefer_weak", DEFAULTS["vibration_prefer_weak"]) else None)
         record = rng.choices(candidates, weights=weights, k=1)[0]
         selected.append(record)
@@ -232,6 +331,14 @@ def _runs(records: list[dict], grouped: bool) -> list[list[dict]]:
     runs = []
     for record in records:
         previous = runs[-1][-1] if runs else None
+        if previous is not None and (record.get("assoc") is not None or previous.get("assoc") is not None):
+            # 연관 묶음은 제 식구끼리만 한 괄호 - 단위 묶기가 꺼져 있어도 묶는다.
+            if (record.get("assoc") == previous.get("assoc") and record.get("list") == previous.get("list")
+                    and record["index"] == previous["index"] + 1):
+                runs[-1].append(record)
+            else:
+                runs.append([record])
+            continue
         joins = (grouped and previous is not None and record.get("groupable", True)
                  and previous.get("groupable", True) and not record["spike"] and not previous["spike"]
                  and record.get("list") == previous.get("list")
@@ -268,26 +375,52 @@ def assign_weights(records: list[dict], settings: dict, rng, weight_range, pools
     step = settings.get("step", DEFAULTS["step"])
     chaos = settings.get("chaos_on", DEFAULTS["chaos_on"])
     grouped = bool(step and settings.get("group_equal", DEFAULTS["group_equal"]))
-    result = [dict(record, weight=record["base"], spike=False) for record in records]
-    for record in choose_spikes(result, settings, rng, pools):
+    base_on = settings.get("base_on", DEFAULTS["base_on"])
+    # 자동 가중치를 끄면 모든 태그가 1.00 에서 시작한다 - Vibration · 연관 묶기 · Chaos 는 그 위에서 돈다.
+    # base 는 덮어쓰지 않는다: 스냅숏에 남아 [생성] 재배정이 다시 켠 자동 가중치를 쓸 수 있어야 한다.
+    def start(record):
+        return record["base"] if base_on else 1.0
+
+    result = [dict(record, weight=start(record), spike=False, assoc=None) for record in records]
+    for record in choose_spikes(result, settings, rng, pools, start):
         low, high = sorted(settings.get(k, DEFAULTS[k]) for k in ("vibration_add_min", "vibration_add_max"))
-        top = max(2.5, record["base"])   # additive: a base already above the cap stays, never drops
-        weight = min(top, record["base"] + rng.uniform(low, high))
+        top = max(2.5, start(record))   # additive: a base already above the cap stays, never drops
+        weight = min(top, start(record) + rng.uniform(low, high))
         weight = round_weight(weight, step) if step else round(weight, 2)
-        record.update(weight=_bounded_grid(weight, record["base"], top, step or .01), spike=True)
+        record.update(weight=_bounded_grid(weight, start(record), top, step or .01), spike=True)
     for record in result:
         if not record["spike"]:
-            record["weight"] = round_weight(record["base"], step) if step else record["base"]
+            record["weight"] = round_weight(start(record), step) if step else start(record)
+    if settings.get("assoc_on", DEFAULTS["assoc_on"]):
+        low, high = weight_range
+        jitter = settings.get("assoc_jitter", DEFAULTS["assoc_jitter"]) / 100
+        for members in associate(result, settings):
+            group = [result[i] for i in members]
+            weight = sum(r["weight"] for r in group) / len(group)
+            if jitter:
+                weight *= rng.uniform(1 - jitter, 1 + jitter)
+            weight = round_weight(weight, step) if step else round(weight, 2)
+            weight = _bounded_grid(weight, low, high, step or .01)
+            assoc = f'{group[0].get("list")}:{group[0]["key"]}'
+            for record in group:
+                record.update(weight=weight, assoc=assoc)
     if chaos:
         low, high = weight_range
         half_span = settings.get("chaos_width", DEFAULTS["chaos_width"]) / 200
+        drawn: dict[str, float] = {}
         for run in _runs(result, grouped):
             first = run[0]
             if first["spike"] or first.get("raw") is None:
                 continue
-            weight = max(low, min(high, first["weight"] * rng.uniform(1 - half_span, 1 + half_span)))
-            weight = stochastic_round(weight, step, rng) if step else round(weight, 2)
-            weight = _bounded_grid(weight, low, high, step or .01)
+            assoc = first.get("assoc")
+            if assoc is not None and assoc in drawn:
+                weight = drawn[assoc]
+            else:
+                weight = max(low, min(high, first["weight"] * rng.uniform(1 - half_span, 1 + half_span)))
+                weight = stochastic_round(weight, step, rng) if step else round(weight, 2)
+                weight = _bounded_grid(weight, low, high, step or .01)
+                if assoc is not None:
+                    drawn[assoc] = weight
             for record in run:
                 record["weight"] = weight
     return result
@@ -306,6 +439,34 @@ def render_tokens(records: list[dict], mode: str, grouped: bool) -> list[str]:
         else:
             output.extend(format_weight(tag, weight, mode) for tag in tags)
     return output
+
+
+def _gather_associated(context, records: list[dict]) -> None:
+    """Move each associated group's later members right after its first member (their list order kept),
+    and point every record of that list at its new index. Members are plain records - never inside a
+    user group - so the move never splits one."""
+    lists: dict[str, dict[str, list[dict]]] = {}
+    for record in records:
+        if record.get("assoc") is not None:
+            lists.setdefault(record["list"], {}).setdefault(record["assoc"], []).append(record)
+    for name, groups in lists.items():
+        tags = getattr(context, name)
+        at_first, later = {}, set()
+        for members in groups.values():
+            members.sort(key=lambda r: r["index"])
+            at_first[members[0]["index"]] = [m["index"] for m in members]
+            later.update(m["index"] for m in members[1:])
+        moved, where = [], {}
+        for i, tag in enumerate(tags):
+            if i in later:
+                continue
+            for j in at_first.get(i, (i,)):
+                where[j] = len(moved)
+                moved.append(tags[j])
+        tags[:] = moved
+        for record in records:
+            if record["list"] == name:
+                record["index"] = where[record["index"]]
 
 
 def finalize(context, settings: dict, rng=None) -> None:
@@ -339,8 +500,20 @@ def finalize(context, settings: dict, rng=None) -> None:
         record["index"] = index
         occupied.add((record["list"], index))
         records.append(dict(record, groupable=not (record["list"] == "main_tags" and excluded)))
+    # 태그 섞기(사용자 요청 2026-12-07): 가중치를 정하기 전에 랜덤 본문의 순서를 섞는다 - 단위 묶기 · Chaos ·
+    # 연관 묶기가 섞인 순서를 따른다. Draft 는 순서가 사용자 것이라 섞지 않는다.
+    if settings.get("shuffle_on", DEFAULTS["shuffle_on"]) and not draft:
+        shuffled = shuffle_units(context.main_tags, rng)
+        if shuffled is not None:
+            context.main_tags[:], where = shuffled
+            for record in records:
+                if record["list"] == "main_tags":
+                    record["index"] = where[record["index"]]
     records.sort(key=lambda r: (r["list"] != "prefix_tags", r["index"]))
     records = assign_weights(records, settings, rng, meta.get("_danbooru_weight_range", [0, 10]), load_pools())
+    if any(record.get("assoc") is not None for record in records):
+        _gather_associated(context, records)
+        records.sort(key=lambda r: (r["list"] != "prefix_tags", r["index"]))
     mode = context.settings.get("api_mode", "NAI")
     for record in records:
         entry = report["tags"][record["report_index"]]

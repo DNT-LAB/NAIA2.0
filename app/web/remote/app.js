@@ -4023,7 +4023,7 @@ const chunkPanelReady = import('./js/features/chunkPanel.mjs?v=20260903-tochunkw
   .catch(error => {
     console.error('Failed to initialize chunk panel module', error);
   });
-const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261207-savebar')
+const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261207-assoc')
   .then(({createDanbooruFeedbackController}) => {
     // Auto-Weight 창(2026-12-06 개편) - 미리보기는 지금 메인 프롬프트를 서버 엔진에 돌려 본다.
     danbooruFeedbackControl = createDanbooruFeedbackController({

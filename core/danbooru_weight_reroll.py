@@ -7,7 +7,7 @@ import re
 import threading
 
 from core.auto_generation_flags import is_special_request
-from core.danbooru_weight_post import assign_weights, effective_settings, load_pools, render_tokens
+from core.danbooru_weight_post import assign_weights, associate, effective_settings, load_pools, render_tokens
 from core.prompt_category_annotation import find_main_block_start
 
 
@@ -80,6 +80,25 @@ def _render_region(template: list, tokens: list, records: list, close: str | Non
         if seq[k][1]:
             seq[k][0] = ("(" if opens[n] else "") + seq[k][0] + (close if closes[n] else "")
     return "".join(item[0] if isinstance(item, list) else item for item in seq)
+
+
+def _reshuffled(records: list, settings: dict, rng) -> list:
+    """'[생성] 때도 다시 섞기' - the random body's records trade places among their own slots (main tags only;
+    foreign text in the gaps stays; a list that must not move - Draft, category annotation - stays put). An
+    associated group moves as one block. Each slot keeps its adjacency
+    (`index`), so grouping follows the new order."""
+    slots = [k for k, record in enumerate(records)
+             if record.get("list") == "main_tags" and record.get("groupable", True)]
+    members = [records[k] for k in slots]
+    groups = associate([dict(r, spike=False) for r in members], settings) if settings.get("assoc_on") else []
+    grouped = {i for group in groups for i in group}
+    units = [[members[i] for i in group] for group in groups]
+    units += [[member] for i, member in enumerate(members) if i not in grouped]
+    rng.shuffle(units)
+    out = list(records)
+    for k, record in zip(slots, (record for unit in units for record in unit)):
+        out[k] = dict(record, index=records[k]["index"])
+    return out
 
 
 def _tokens(text):
@@ -204,7 +223,7 @@ def remember(context, prompt_context, final_prompt: str) -> None:
             template.append(final_prompt[cursor:end])
         setattr(context, _SLOT, {
             "prompt": final_prompt, "region": final_prompt[start:end], "template": template, "records": ordered,
-            "regions": [final_prompt[start:end]],
+            "regions": [final_prompt[start:end]], "orders": [ordered],
             # The rest of the random paragraph. A tag typed next to the weighted run (same line,
             # new line) is a hand edit too - the user decided edits stop the reroll (2026-12-07).
             "lead": final_prompt[para_start:start], "tail": final_prompt[end:para_end],
@@ -246,6 +265,23 @@ def auto_weight_on(context) -> bool:
     return bool((options.get("preprocessing_options") or {}).get("danbooru_auto_weight"))
 
 
+def _orders(saved: dict) -> tuple[list, list]:
+    """Each lineage region with the record order it was rendered in ('[생성] 때도 다시 섞기' moves records)."""
+    regions = saved.get("regions") or [saved["region"]]
+    orders = saved.get("orders")
+    if not isinstance(orders, list) or len(orders) != len(regions):
+        orders = [saved["records"]] * len(regions)
+    return regions, orders
+
+
+def _records_for(saved: dict, region: str) -> list:
+    regions, orders = _orders(saved)
+    for k in range(len(regions) - 1, -1, -1):   # newest first, like _locate
+        if regions[k] == region:
+            return orders[k]
+    return saved["records"]
+
+
 def _locate(original: str, saved: dict):
     """The one known region of this Random that stands, with the untouched rest of its paragraph,
     as a whole paragraph of `original`. Newest first - a queued request may hold an older one."""
@@ -271,7 +307,8 @@ def unweighted_prompt(context, prompt: str) -> str:
         if found is None:
             return prompt
         region, at = found
-        plain = "".join(saved["records"][part]["display"] if isinstance(part, int)
+        records = _records_for(saved, region)
+        plain = "".join(records[part]["display"] if isinstance(part, int)
                         else part["bare"] if isinstance(part, dict) else part for part in saved["template"])
         return prompt[:at] + plain + prompt[at + len(region):]
     except Exception:
@@ -324,8 +361,11 @@ def reroll(context, params: dict, rng=None) -> bool:
         if found is None:
             return False
         region, at = found
-        records = assign_weights(saved["records"], settings, rng or random.Random(),
-                                 saved["weight_range"], load_pools())
+        rng = rng or random.Random()
+        base = _records_for(saved, region)
+        if settings.get("shuffle_on") and settings.get("shuffle_on_generate"):
+            base = _reshuffled(base, settings, rng)
+        records = assign_weights(base, settings, rng, saved["weight_range"], load_pools())
         tokens = render_tokens(records, saved["api_mode"],
                                bool(settings.get("step", 0) and settings.get("group_equal", True)))
         new_region = _render_region(saved["template"], tokens, records, saved.get("wrap_close"))
@@ -339,10 +379,13 @@ def reroll(context, params: dict, rng=None) -> bool:
                                         and original[:at] + saved["region"] + original[at + len(region):] == box)
             if shows and getattr(context, _SLOT, None) is saved:
                 context.prompt_text = output
-                lineage = [*(saved.get("regions") or [saved["region"]]), new_region]
+                regions, orders = _orders(saved)
+                lineage, kept = [*regions, new_region], [*orders, base]
                 if len(lineage) > _LINEAGE:   # keep the Random's own region - Auto Gen re-sends it every time
                     lineage = [lineage[0], *lineage[-(_LINEAGE - 1):]]
-                setattr(context, _SLOT, {**saved, "prompt": output, "region": new_region, "regions": lineage})
+                    kept = [kept[0], *kept[-(_LINEAGE - 1):]]
+                setattr(context, _SLOT, {**saved, "prompt": output, "region": new_region, "regions": lineage,
+                                         "orders": kept, "records": base})
                 committed = True
         if committed:
             # Weights only - no negative fields: a late delivery must not overwrite a newer negative.

@@ -96,7 +96,8 @@
       "patterns": [
         "data/e621_boost_static.py",
         "data/danbooru_tag_counts_by_rating.json",
-        "data/danbooru_tag_weight_stats.npz"
+        "data/danbooru_tag_weight_stats.npz",
+        "data/danbooru_tag_implications.json"
       ],
       "decision": "bundle_source_bootstrap",
       "runtime_destination": "resource_root",
@@ -104,7 +105,8 @@
       "release_include_patterns": [
         "data/e621_boost_static.py",
         "data/danbooru_tag_counts_by_rating.json",
-        "data/danbooru_tag_weight_stats.npz"
+        "data/danbooru_tag_weight_stats.npz",
+        "data/danbooru_tag_implications.json"
       ],
       "owner": "core/headless_prompt_boost_service.py",
       "notes": "Static lookup tables the e621 Auto-Boost (recommend_detailed) and Danbooru Auto-Weight (rating-conditional tag counts) features load at generation time from the resource root's data/ dir. They are not rebuildable on a clean machine and total ~2.9 MB, so they ship as read-only bootstrap data. Previously excluded as dead code (the desktop-only algorithms had no headless reach); bundling them is required now that the headless boost service drives both features."

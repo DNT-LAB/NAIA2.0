@@ -16,6 +16,8 @@ const DANBOORU_MAGNITUDE_TABLE = {
   9:  { min_weight: 0.45, max_weight: 1.90, scale: 0.90, label: '극한+' },
   10: { min_weight: 0.40, max_weight: 2.00, scale: 1.00, label: '극한++' },
 };
+// 새 디자인의 최대 가중치(서버 _DANBOORU_MAGNITUDE_MAX_V2 와 같다) - 올리는 폭만 늘었고 최소는 위 표 그대로.
+const DANBOORU_MAGNITUDE_MAX_V2 = { 1: 1.30, 2: 1.50, 3: 1.70, 4: 1.84, 5: 2.00, 6: 2.20, 7: 2.40, 8: 2.60, 9: 2.80, 10: 3.00 };
 
 // 서버 기본값과 같다(core.danbooru_weight_post.DEFAULTS) - 저장 파일에 없는 칸을 그릴 때만 쓴다.
 export const DANBOORU_WEIGHT_DEFAULTS = {
@@ -463,7 +465,7 @@ export function createDanbooruFeedbackController({
     const state = collect();
     const preset = DANBOORU_MAGNITUDE_TABLE[state.magnitude] || DANBOORU_MAGNITUDE_TABLE[3];
     const min = state.override_on ? state.override_min : preset.min_weight;
-    const max = state.override_on ? state.override_max : preset.max_weight;
+    const max = state.override_on ? state.override_max : (DANBOORU_MAGNITUDE_MAX_V2[state.magnitude] ?? preset.max_weight);
     const set = (id, text) => { const el = byId(id); if (el) el.textContent = text; };
     set('dawMagText', `${state.magnitude} · ${state.override_on ? '직접 곡선' : preset.label} · ${min.toFixed(2)} ~ ${max.toFixed(2)}`);
     set('dawVibAddMinText', `+${state.vibration_add_min.toFixed(2)}`);

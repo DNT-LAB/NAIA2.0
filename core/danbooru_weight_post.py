@@ -384,7 +384,7 @@ def assign_weights(records: list[dict], settings: dict, rng, weight_range, pools
     result = [dict(record, weight=start(record), spike=False, assoc=None) for record in records]
     for record in choose_spikes(result, settings, rng, pools, start):
         low, high = sorted(settings.get(k, DEFAULTS[k]) for k in ("vibration_add_min", "vibration_add_max"))
-        top = max(2.5, start(record))   # additive: a base already above the cap stays, never drops
+        top = max(3.0, start(record))   # additive: a base already above the cap stays, never drops
         weight = min(top, start(record) + rng.uniform(low, high))
         weight = round_weight(weight, step) if step else round(weight, 2)
         record.update(weight=_bounded_grid(weight, start(record), top, step or .01), spike=True)

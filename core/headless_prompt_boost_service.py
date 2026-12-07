@@ -59,6 +59,11 @@ class HeadlessPromptBoostService:
         9:  {"min_weight": 0.45, "max_weight": 1.90, "scale": 0.90, "label": "극한+"},
         10: {"min_weight": 0.40, "max_weight": 2.00, "scale": 1.00, "label": "극한++"},
     }
+    # 2026-12-07 사용자: "가중치 변동성 상한을 3까지 - 기존 단계에도 고루, 최저 가중치는 유지".
+    # 새 디자인은 1.00 위로 올리는 폭(max - 1)만 단계마다 두 배로 늘린다(10단계 = 3.00). 1.00 아래로 내리는 곡선
+    # (scale · min_weight)은 위 표와 같다 - 흔한 태그가 받던 가중치는 그대로다. 기존 디자인은 위 표 그대로(예전 방식).
+    _DANBOORU_MAGNITUDE_MAX_V2 = {1: 1.30, 2: 1.50, 3: 1.70, 4: 1.84, 5: 2.00, 6: 2.20, 7: 2.40, 8: 2.60, 9: 2.80,
+                                  10: 3.00}
 
     def __init__(self, app_context: Any):
         self.app_context = app_context
@@ -141,9 +146,15 @@ class HeadlessPromptBoostService:
                 "ri": self._RATING_INDEX[rating], "person": person}
 
     def _weight_params(self, settings: dict) -> tuple:
+        """(scale, min, max, up) - scale = 1.00 아래로 내리는 기울기, up = 위로 올리는 기울기."""
         mag = settings.get("magnitude", DEFAULTS["magnitude"])
-        params = self._DANBOORU_MAGNITUDE_TABLE.get(mag, self._DANBOORU_MAGNITUDE_TABLE[3])
+        if mag not in self._DANBOORU_MAGNITUDE_TABLE:
+            mag = 3
+        params = self._DANBOORU_MAGNITUDE_TABLE[mag]
         scale, min_w, max_w = params["scale"], params["min_weight"], params["max_weight"]
+        if settings.get("design") != "classic":
+            max_w = self._DANBOORU_MAGNITUDE_MAX_V2[mag]
+        up = max_w - 1.0
         if settings.get("override_on", DEFAULTS["override_on"]):
             scale = settings.get("override_scale", DEFAULTS["override_scale"])
             min_w = settings.get("override_min", DEFAULTS["override_min"])
@@ -151,16 +162,18 @@ class HeadlessPromptBoostService:
             scale = params["scale"] if scale is None else scale
             min_w = params["min_weight"] if min_w is None else min_w
             max_w = params["max_weight"] if max_w is None else max_w
-        return scale, min_w, max_w
+            up = scale   # 직접 곡선은 예전 식 그대로(위아래 같은 기울기)
+        return scale, min_w, max_w, up
 
     def _rarity_weight(self, table, key: str, wctx: dict, params: tuple, settings: dict) -> float:
         """Weight before jitter (1.0 when it rounds to no change)."""
-        scale, min_w, max_w = params
+        scale, min_w, max_w, up = params
         blended = table.idf(key, wctx["ri"], wctx["person"], wctx["effective_mode"], wctx["alpha"])
         norm = max(0.0, min(1.0, (blended - 1.0) / 9.0))
         if settings.get("invert_weight", DEFAULTS["invert_weight"]):
             norm = 1.0 - norm
-        weight = max(min_w, min(max_w, 1.0 + scale * (2 * norm - 1)))
+        offset = 2 * norm - 1
+        weight = max(min_w, min(max_w, 1.0 + (up if offset > 0 else scale) * offset))
         return 1.0 if abs(weight - 1.0) < 0.01 else weight
 
     @staticmethod

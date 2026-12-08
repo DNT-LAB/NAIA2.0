@@ -301,7 +301,20 @@ class PromptEngineeringHeadlessPostHook:
         if isinstance(plan, dict) and plan.get("added"):
             plan["added"] = [tag for tag in plan["added"] if str(tag).strip() in kept]
 
-    def _vary_main_tags(self, main_tags: list, context, source_row) -> None:
+    @staticmethod
+    def _auto_hidden(auto_hide: list):
+        """가변 프롬프트 후보 중 이 사용자의 Auto Hide 가 지울 것 - PE 필터와 같은 함수로 판정한다(~ 보호 · 패턴 포함)."""
+        if not auto_hide:
+            return None
+        from core.tag_filter_helpers import _process_auto_hide
+
+        def hidden(names: list) -> set:
+            kept, gone = list(names), []
+            _process_auto_hide(kept, gone, list(auto_hide), quiet=True)
+            return set(gone)
+        return hidden
+
+    def _vary_main_tags(self, main_tags: list, context, source_row, auto_hide=None) -> None:
         """가변 프롬프트 - 켜져 있으면 랜덤 본문에서 일부를 빼고 연관 태그를 넣는다(core/danbooru_weight_variable.py).
         Draft(순서 · 내용이 사용자 것) · 와일드카드 단독(본문이 아직 없다)은 건너뛴다. 실패하면 원문 그대로."""
         if context.settings.get("wildcard_standalone", False):
@@ -327,7 +340,7 @@ class PromptEngineeringHeadlessPostHook:
                 rating = rating if rating in ("g", "s", "q", "e") else None
             working = list(main_tags)
             report = variable.vary(working, settings, random.Random(), ensure_event_map_service(self.app_context),
-                                   rating=rating)
+                                   rating=rating, hidden=self._auto_hidden(auto_hide))
         except Exception as exc:   # 색인 · 설정 문제로 Random 을 깨뜨리지 않는다
             print(f"[Variable Prompt] skipped: {type(exc).__name__}")
             return
@@ -475,7 +488,7 @@ class PromptEngineeringHeadlessPostHook:
         if not skip_preprocessing and checkbox_options.get("danbooru_auto_weight"):
             # 가변 프롬프트(사용자 요청 2026-12-07) - 태그 필터 **앞**(넣은 태그도 필터 · 숨김을 거친다) ·
             # 가중치 **전**(넣은 태그도 보통 태그처럼 가중치 · 기록 · [생성] 재배정을 탄다).
-            self._vary_main_tags(main_tags, context, source_row)
+            self._vary_main_tags(main_tags, context, source_row, auto_hide)
 
         source_tags = list(main_tags)
         original_count = len(main_tags)

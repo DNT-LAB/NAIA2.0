@@ -344,14 +344,18 @@ def draw_additions(choices: list, present: set, add_count: int, rng, implies: di
     return added
 
 
-def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None) -> dict | None:
-    """`tags`(랜덤 본문)를 제자리에서 바꾸고 보고를 돌려준다(꺼져 있으면 None). `service` = EventMapService 또는 None."""
+def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None, hidden=None) -> dict | None:
+    """`tags`(랜덤 본문)를 제자리에서 바꾸고 보고를 돌려준다(꺼져 있으면 None). `service` = EventMapService 또는 None.
+    `hidden(names) -> set` = 이 사용자의 PE 가 지울 태그(Auto Hide). 그런 후보는 건너뛰어 다음 순위가 채운다 - 넣자마자
+    지워져 넣기 자리를 날리지 않게(사용자 12-08: 'PE 는 사용자마다 다릅니다 - AutoHide 에 포함된 단어가 있으면 후순위
+    태그를 반환')."""
     from core.danbooru_weight_post import DEFAULTS, load_implications
 
     if not settings.get("variable_on", DEFAULTS["variable_on"]):
         return None
     started = time.perf_counter()
-    report = {"status": "ok", "anchors": [], "removed": [], "added": [], "band": None, "matched": 0, "ms": 0}
+    report = {"status": "ok", "anchors": [], "removed": [], "added": [], "band": None, "matched": 0, "ms": 0,
+              "auto_hidden": 0}
     if service is None:
         return dict(report, status="unavailable")
     from core.event_map.service import MapQueryError
@@ -401,8 +405,12 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None)
             found = [tag for tag, obs, group in mine
                      if low <= obs <= high and obs >= floor and group in add_axes and _clean(tag) not in present
                      and _generic(_clean(tag), service, idx) and not skipped(tag)]   # 넣지 않을 목록 = 맨 끝
+            gone = _hidden_of(hidden, found)
+            if gone:   # Auto Hide 가 지울 후보 - 다음 순위가 자리를 채운다(후보 수에도 안 센다)
+                found = [tag for tag in found if tag not in gone]
             if best is None or len(found) > len(best[0]):
                 best = (found, pins, seen, bounds)
+                report["auto_hidden"] = len(gone)
                 tried, matched = pins, seen
             if len(found) >= ENOUGH_CHOICES:
                 break
@@ -439,6 +447,16 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None)
     tags.extend(added)   # 본문 끝(Codex 자문 12-07 - 자리 흔들기는 태그 섞기 몫)
     report.update(removed=removed, added=added, ms=round((time.perf_counter() - started) * 1000))
     return report
+
+
+def _hidden_of(hidden, names: list) -> set:
+    """Auto Hide 판정 - 실패하면 아무것도 안 지운다(PE 필터가 뒤에서 어차피 거른다)."""
+    if hidden is None or not names:
+        return set()
+    try:
+        return set(hidden(list(names)) or ())
+    except Exception:
+        return set()
 
 
 def clear_cache() -> None:

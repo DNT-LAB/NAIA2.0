@@ -81,7 +81,8 @@
       "data/e621_boost_static.py",
       "data/danbooru_tag_counts_by_rating.json",
       "data/danbooru_tag_weight_stats.npz",
-      "data/danbooru_tag_implications.json"
+      "data/danbooru_tag_implications.json",
+      "data/danbooru_variable_skip.json"
     ]
   },
   "exclude": {

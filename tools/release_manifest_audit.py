@@ -135,6 +135,8 @@ ALLOWED_BOOTSTRAP_DATA_GLOBS = (
     "data/danbooru_tag_weight_stats.npz",
     # Danbooru Auto-Weight '연관 태그 묶기': general-tag implications (build_danbooru_tag_implications.py).
     "data/danbooru_tag_implications.json",
+    # Danbooru Auto-Weight 가변 프롬프트가 넣지 않는 태그(런타임에 읽는 목록 - 12-08).
+    "data/danbooru_variable_skip.json",
     # Interactive 모드가 런타임에 읽는 것들. 없으면 그리드가 통째로 비거나
     # 추천 줄이 사라진다 — include 에는 있었는데 이 예외 목록에서 빠져 있었다.
     #   interactive_tags        태그 그룹/서브그룹/관계 사전 (TagRelationRanker)
@@ -202,6 +204,7 @@ ALLOWED_BOOTSTRAP_DATA_GLOBS = (
     "*/data/danbooru_tag_counts_by_rating.json",
     "*/data/danbooru_tag_weight_stats.npz",
     "*/data/danbooru_tag_implications.json",
+    "*/data/danbooru_variable_skip.json",
     "*/data/interactive_tags.json",
     "*/data/interactive_thumbnails.json",
     "*/data/tag_cooccurrence.json",

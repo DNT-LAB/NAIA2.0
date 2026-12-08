@@ -16,7 +16,9 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import json
 import math
+from pathlib import Path
 import re
 import threading
 import time
@@ -50,8 +52,13 @@ ADD_SHARE = 0.25          # 후보 하나가 들어가는 몫의 상한 - 넣는
 #                           후보가 평균 6.2개인데 넣기 5 라 매번 3.4개 = 목록을 거의 통째로 넣어, 연관이 센 태그(happy birthday ·
 #                           anniversary · valentine)가 같은 본문에서 Random 마다 나왔다. 이제 한 후보는 네 번에 한 번 꼴.
 
+BAND_WIDTH = 40           # 빈도 구간 폭(%) - 사용자 12-08 "랜덤 데이터 구간을 넓힙시다"(20 -> 40). 설정 '구간' 은 시작점이고,
+#                           끝이 100 을 넘으면 시작을 당겨 폭을 지킨다(70 -> 60~100 - band_start)
+SKIP_PATH = Path(__file__).resolve().parent.parent / "data" / "danbooru_variable_skip.json"
+
 _cache: OrderedDict = OrderedDict()
 _lock = threading.Lock()
+_skip_state: dict = {"stamp": None, "tags": frozenset(), "patterns": ()}
 
 _QUALIFIED = re.compile(r"^.+ \(([^()]+)\)$")
 # 괄호 꼬리가 일반 분류어인 태그는 넣어도 된다(`photo (object)` `star (sky)`). 꼬리가 작품 이름이면(`vision (genshin impact)`
@@ -68,6 +75,37 @@ _FOREIGN_GROUPS = ("meta", "franchise")   # 꼬리가 밈 · 작품 갈래면 �
 _WORDY = re.compile(r"[a-z]")   # 글자가 하나도 없는 태그(`?` `!` `...`)는 넣지 않는다 - 뜻이 없다(실측 12-07)
 _NUMBERED = re.compile(r"^(\d)\+?(girl|boy)s?$")
 _MULTI = {"multiple girls": ("girl", 3), "multiple boys": ("boy", 3)}
+
+
+def _skip_rule() -> tuple[frozenset, tuple]:
+    """넣지 않을 태그(사용자 12-08: 'patchouli day, birthday 등 너무 자주 반복되는 희귀 item 을 제거') - 데이터 파일을
+    런타임에 읽는다(고치면 다음 Random 부터). 연관 · 빈도 계산에는 손대지 않고 넣을 후보를 고르는 맨 끝에서만 쓴다
+    (사용자 12-08 '매트릭스가 꼬일 수 있으니 - 종단에서 최종 필터링'). 파일이 없거나 깨지면 거르지 않는다."""
+    try:
+        stat = SKIP_PATH.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return frozenset(), ()
+    with _lock:
+        if _skip_state["stamp"] == stamp:
+            return _skip_state["tags"], _skip_state["patterns"]
+    tags, patterns = frozenset(), ()
+    try:
+        data = json.loads(SKIP_PATH.read_text(encoding="utf-8"))
+        tags = frozenset(_clean(t) for t in data.get("tags") or [] if isinstance(t, str))
+        patterns = tuple(re.compile(p) for p in data.get("patterns") or [] if isinstance(p, str))
+    except (OSError, ValueError, TypeError, AttributeError, re.error):
+        tags, patterns = frozenset(), ()
+    with _lock:
+        _skip_state.update(stamp=stamp, tags=tags, patterns=patterns)
+    return tags, patterns
+
+
+def skipped(tag) -> bool:
+    """가변 프롬프트가 넣지 않는 태그인가(data/danbooru_variable_skip.json)."""
+    name = _clean(tag)
+    tags, patterns = _skip_rule()
+    return bool(name) and (name in tags or any(p.search(name) for p in patterns))
 
 
 def _clean(tag) -> str:
@@ -170,6 +208,11 @@ def band_bounds(observed, start: int, width: int = 20) -> tuple[float, float] | 
     near = max(0, min(100, start)) / 100
     far = max(0, min(100, start + width)) / 100
     return math.exp(top - far * span), math.exp(top - near * span)
+
+
+def band_start(start: int) -> int:
+    """설정 '구간' 시작 -> 실제 시작(폭 BAND_WIDTH 가 100 안에 들게). 화면 글자(danbooruFeedback.mjs)와 같은 규칙."""
+    return max(0, min(int(start), 100 - BAND_WIDTH))
 
 
 def _units(tags) -> list[tuple[int, int]] | None:
@@ -285,7 +328,7 @@ def draw_additions(choices: list, present: set, add_count: int, rng, implies: di
 
     implies = load_implications() if implies is None else implies
     cache = {} if cache is None else cache
-    pool = [tag for tag in choices if _clean(tag) not in present]
+    pool = [tag for tag in choices if _clean(tag) not in present and not skipped(tag)]   # 목록을 고친 뒤의 [생성] 도
     add_count = min(add_count, cut_count(len(pool), ADD_SHARE, rng))   # 넣기 = 상한 - 짧은 목록을 통째로 넣지 않는다
     rng.shuffle(pool)
     added = []
@@ -349,7 +392,7 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None)
             full, seen = _pool(service, idx, pins, rating, person)
             if best is None:
                 tried, matched = pins, seen   # 모두 실패하면 마지막 묶음을 보고한다
-            bounds = band_bounds([obs for _tag, obs, _group in full], start) if seen >= MIN_MATCH else None
+            bounds = band_bounds([obs for _tag, obs, _group in full], band_start(start), BAND_WIDTH) if seen >= MIN_MATCH else None
             if bounds is None:
                 continue
             low, high = bounds
@@ -357,7 +400,7 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None)
             mine, _seen = _pool(service, idx, pins, rating, person, mine_axes)
             found = [tag for tag, obs, group in mine
                      if low <= obs <= high and obs >= floor and group in add_axes and _clean(tag) not in present
-                     and _generic(_clean(tag), service, idx)]
+                     and _generic(_clean(tag), service, idx) and not skipped(tag)]   # 넣지 않을 목록 = 맨 끝
             if best is None or len(found) > len(best[0]):
                 best = (found, pins, seen, bounds)
                 tried, matched = pins, seen

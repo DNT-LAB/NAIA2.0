@@ -27,7 +27,7 @@ DEFAULTS = {
     # 태그 섞기 - Random 때 랜덤 본문의 순서를 섞는다. _on_generate: [생성] 재배정 때도 다시 섞는다.
     "shuffle_on": False, "shuffle_on_generate": False,
     # 가변 프롬프트(12-07) - Random 때 일부 태그를 빼고(variable_cut %) 연관된 덜 흔한 태그를 넣는다(variable_add 개).
-    # variable_band = 빈도 축(압축 창 슬라이더와 같은 로그 눈금)에서 구간 시작 %(폭 20). 엔진 = core/danbooru_weight_variable.py
+    # variable_band = 빈도 축(압축 창 슬라이더와 같은 로그 눈금)에서 구간 시작 %(폭 40 - variable.BAND_WIDTH · 12-08). 엔진 = core/danbooru_weight_variable.py
     "variable_on": False, "variable_cut": 10, "variable_add": 2, "variable_band": 60,
     # [생성] 때도 다시 바꾸기(사용자 요청 12-07) - 가중치 재배정과 함께 돈다(태그 섞기의 [생성] 옵션과 같다).
     "variable_on_generate": False,

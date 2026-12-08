@@ -543,7 +543,8 @@ export function createDanbooruFeedbackController({
     root?.querySelector('#dawVarSec')?.classList.toggle('is-off', !state.variable_on);
     set('dawVarCutText', `${state.variable_cut}%`);
     set('dawVarAddText', `최대 ${state.variable_add}개`);
-    set('dawVarBandText', `${state.variable_band}~${state.variable_band + 20}%`);
+    const bandFrom = Math.max(0, Math.min(state.variable_band, 60));   // 폭 40 - 끝이 100 을 넘으면 시작을 당긴다(서버 band_start)
+    set('dawVarBandText', `${bandFrom}~${bandFrom + 40}%`);
     set('dawAssocJitterText', `±${state.assoc_jitter}%`);
     set('dawShuffleGenHint', state.shuffle_on_generate && !state.reroll_on_generate
       ? '아래의 가중치 재배정이 켜져 있을 때 동작합니다' : '');

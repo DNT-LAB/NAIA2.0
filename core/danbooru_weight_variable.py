@@ -25,8 +25,8 @@ import weakref
 from core.danbooru_weight_stats import strip_weight_syntax
 
 AXES = ("clothing", "body", "cast", "expression", "action", "adult", "scene", "object", "situation", "meta")
-# 고를 수 있는 갈래 = 사물 · 배경 · 상황, 기본 = 상황(사용자 결정 12-07 - 의상 이벤트 쪽은 넣기 어렵다). AXES 는 후보 풀을 그리는
-# 범위다(빈도 축은 연관 후보 전체로 그린다 - 갈래 거르기는 그 뒤).
+# 고를 수 있는 갈래 = 사물 · 배경 · 상황, 기본 = 상황(사용자 결정 12-07 - 의상 이벤트 쪽은 넣기 어렵다). AXES 는 빈도 축을
+# 그리는 범위다(빈도 축은 연관 후보 전체로 그린다). 넣을 후보는 넣을 갈래만으로 따로 받는다(12-08 넓히기 - 아래 ENOUGH_CHOICES).
 POOL_LIMIT = 400          # lift 순 후보를 이만큼 받아 빈도 축을 그린다
 SCAN_CAP = 10_000         # 교집합이 크면 고르게 건너뛰며 센다(순위만 흔들린다 - index.SCAN_CAP 주석).
 #                           실측 12-07: 핀 하나 4.7만 게시물 = 30k 에서 36ms · 10k 에서 13ms(데운 뒤) - [Random] 마다 돈다
@@ -36,7 +36,13 @@ ANCHOR_FLOOR = 1_000      # 관측 수가 이보다 적은 태그는 핀으로 �
 #                           [Random] 절반이 no_match 였다)
 SINGLE_PIN_CEILING = 50_000    # 핀 하나로 물을 때 이보다 흔한 태그는 안 쓴다(흔한 핀 하나 = 1~7초, 실측 12-07)
 ANCHOR_POOL = 6           # 가장 구체적인 태그 이만큼에서 핀을 고른다
-TRIES = 4                 # 묻는 횟수 상한(핀 두 개 짝 셋 -> 핀 하나) - 한 번에 10~50ms(데운 뒤)
+PAIR_TRIES = 3            # 물어볼 핀 짝 수
+SINGLE_TRIES = 3          # 그 뒤 물어볼 핀 하나 수(흔한 것부터 - 교집합이 넉넉하다)
+TRIES = PAIR_TRIES + SINGLE_TRIES   # 핀 묶음 수 상한 - 묶음마다 색인을 두 번 묻는다(빈도 축 · 넣을 갈래)
+ENOUGH_CHOICES = 12       # 넣을 후보가 이만큼 모이면 더 묻지 않는다 - 못 모이면 가장 많이 모인 핀 묶음을 쓴다.
+#                           사용자 12-08 '넓히기' - 실측(최근 본문 60개 x 5번, 상황 갈래 · 구간 70): 연관 후보 400개 중 상황
+#                           갈래가 2~4개뿐이라 후보가 평균 6.3개(4개 미만 38%)였다. 넣을 갈래로 따로 받고 핀 묶음 중 가장
+#                           많은 것을 쓰면 평균 18.3개(4개 미만 7%) · 중앙값 35ms. 내용으로 거르지 않는다(최종 거르기는 PE 필터).
 CACHE_ITEMS = 64
 PLAN_CHOICES = 80         # [생성] 때 다시 뽑을 후보를 이만큼 기억한다(메타데이터 - 런 기록에는 안 남는다)
 ADD_SHARE = 0.25          # 후보 하나가 들어가는 몫의 상한 - 넣는 수 = min(넣기, 후보 수 x 이 값(확률 반올림)).
@@ -194,10 +200,12 @@ def _plain(raw) -> bool:
     return strip_weight_syntax(tag) == tag
 
 
-def _pool(service, idx, anchors: tuple, rating: str | None, person: str | None) -> tuple[list, int]:
-    """(후보 [(태그, 공기 수, 갈래)], 교집합 게시물 수). 같은 조건(색인 · 핀 · 분면 · 영구 제외)은 캐시에서."""
+def _pool(service, idx, anchors: tuple, rating: str | None, person: str | None,
+          axes: tuple = AXES) -> tuple[list, int]:
+    """(후보 [(태그, 공기 수, 갈래)], 교집합 게시물 수) - `axes` 갈래의 연관 후보를 lift 순으로.
+    같은 조건(색인 · 핀 · 분면 · 영구 제외 · 갈래)은 캐시에서."""
     text = service.permanent_text()
-    key = (id(idx), anchors, rating, person, text)
+    key = (id(idx), anchors, rating, person, text, tuple(axes))
     with _lock:
         hit = _cache.get(key)
         if hit is not None:
@@ -207,7 +215,7 @@ def _pool(service, idx, anchors: tuple, rating: str | None, person: str | None) 
                 return value
             del _cache[key]
     result = idx.explore(list(anchors), ratings=[rating] if rating else None, persons=[person] if person else None,
-                         limit=POOL_LIMIT, min_posts=5, include_color=False, allowed=service.group_mask(AXES),
+                         limit=POOL_LIMIT, min_posts=5, include_color=False, allowed=service.group_mask(axes),
                          scan_cap=SCAN_CAP, sort="lift", candidate_excluded=service.candidate_excluded(),
                          block=service.permanent_block(idx, text))
     pool = []
@@ -247,7 +255,7 @@ def _generic(tag: str, service, idx) -> bool:
 
 def _attempts(known: list, rng, implies: dict, cache: dict) -> list[tuple]:
     """물어볼 핀 묶음들(차례대로) - 구체적인 태그 짝(서로 함의로 겹치지 않게 - 겹치면 교집합이 한 태그와 같다)을
-    무작위 차례로, 마지막은 핀 하나 - 너무 흔하지 않은 것 중 **가장 흔한** 것(교집합이 가장 넉넉하다).
+    무작위 차례로, 그 뒤 핀 하나 - 너무 흔하지 않은 것 중 **흔한** 것부터(교집합이 넉넉하다).
     모두 빼기에서 지킬 태그다."""
     specific = sorted((k for k in known if k[2] >= ANCHOR_FLOOR), key=lambda k: (k[2], k[1]))[:ANCHOR_POOL]
     rng.shuffle(specific)
@@ -258,7 +266,7 @@ def _attempts(known: list, rng, implies: dict, cache: dict) -> list[tuple]:
                 continue
             pairs.append(tuple(sorted((a[1], b[1]))))
     singles = sorted((k for k in known if ANCHOR_FLOOR <= k[2] <= SINGLE_PIN_CEILING), key=lambda k: (-k[2], k[1]))
-    return pairs[:TRIES - 1] + [(k[1],) for k in singles[:1]]
+    return pairs[:PAIR_TRIES] + [(k[1],) for k in singles[:SINGLE_TRIES]]
 
 
 def cut_count(n: int, ratio: float, rng) -> int:
@@ -329,14 +337,31 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None)
             continue
         known.append((begin, clean, int(idx.obs_arr[tid]), service.group_of(tid)))
 
-    # 물을 핀 - 교집합이 MIN_MATCH 이상인 첫 묶음(흔한 핀 하나까지 내려가지 않는다). 쓴 핀은 빼지 않는다.
-    pool, matched, tried = [], 0, ()
+    # 물을 핀 - 교집합이 MIN_MATCH 이상인 묶음마다 넣을 후보를 세어 가장 많은 묶음을 쓴다(ENOUGH_CHOICES 면 멈춘다).
+    # 빈도 구간은 연관 후보 전체(AXES)로 그리고, 후보는 넣을 갈래만으로 따로 받아 그 구간에 얹는다 - 갈래 하나로
+    # 구간을 그리면 값이 몰려 구간이 지지도 문턱 아래로 내려간다(실측 12-08: 후보 0개가 60%). 쓴 핀은 빼지 않는다.
+    present = {_bare(t) for t in tags} - {""}   # 뺀 태그 · 묶음 안 태그도 든다 - 다시 넣지 않는다
+    best, matched, tried = None, 0, ()   # best = (후보, 핀, 교집합, 구간)
     if add_count > 0:
         person = person_partition(tags)
+        mine_axes = tuple(sorted(add_axes))
         for pins in _attempts(known, rng, implies, cache):
-            tried = pins
-            pool, matched = _pool(service, idx, pins, rating, person)
-            if matched >= MIN_MATCH:
+            full, seen = _pool(service, idx, pins, rating, person)
+            if best is None:
+                tried, matched = pins, seen   # 모두 실패하면 마지막 묶음을 보고한다
+            bounds = band_bounds([obs for _tag, obs, _group in full], start) if seen >= MIN_MATCH else None
+            if bounds is None:
+                continue
+            low, high = bounds
+            floor = max(5, MIN_SHARE * seen)
+            mine, _seen = _pool(service, idx, pins, rating, person, mine_axes)
+            found = [tag for tag, obs, group in mine
+                     if low <= obs <= high and obs >= floor and group in add_axes and _clean(tag) not in present
+                     and _generic(_clean(tag), service, idx)]
+            if best is None or len(found) > len(best[0]):
+                best = (found, pins, seen, bounds)
+                tried, matched = pins, seen
+            if len(found) >= ENOUGH_CHOICES:
                 break
         report.update(anchors=list(tried), matched=matched)
 
@@ -348,15 +373,9 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None)
     # 넣기 - 빈도 축 구간 · 넣을 갈래 · 지지도 · 함의 겹침을 거른 후보에서 무작위로
     added, choices = [], []
     if add_count > 0:
-        bounds = band_bounds([obs for _tag, obs, _group in pool], start) if matched >= MIN_MATCH else None
-        if bounds is not None:
+        if best is not None:
+            choices, _pins, _seen, bounds = best
             report["band"] = [round(bounds[0], 1), round(bounds[1], 1)]
-            low, high = bounds
-            floor = max(5, MIN_SHARE * matched)
-            present = {_bare(t) for t in tags} - {""}   # 뺀 태그 · 묶음 안 태그도 든다 - 다시 넣지 않는다
-            choices = [tag for tag, obs, group in pool
-                       if low <= obs <= high and obs >= floor and group in add_axes and _clean(tag) not in present
-                       and _generic(_clean(tag), service, idx)]
             # 있는 태그가 이 태그를 함의(이미 말한 것) · 이 태그가 있는 태그 · 뺀 태그를 함의(겹침 · 컷 무효)
             added = draw_additions(choices, present, add_count, rng, implies, cache)
         else:

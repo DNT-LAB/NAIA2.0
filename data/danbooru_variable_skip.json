@@ -1,6 +1,6 @@
 {
   "schema": "danbooru_variable_skip/1",
-  "note": "Danbooru Auto-Weight 가변 프롬프트가 '넣지 않는' 태그(사용자 2026-12-08: patchouli day, birthday 등 너무 자주 반복되는 희귀 item 을 제거). 연관 · 빈도 계산(색인 질의 · 빈도 구간)에는 손대지 않고 넣을 후보를 고르는 맨 끝에서만 거른다 - 앱이 실행 중에도 고치면 다음 Random 부터 적용된다. patterns = 파이썬 정규식(소문자 · 밑줄은 공백), tags = 그대로 일치.",
+  "note": "Danbooru Auto-Weight 가변 프롬프트가 '넣지 않는' 태그(사용자 2026-12-08: patchouli day, birthday 등 너무 자주 반복되는 희귀 item 을 제거 · Codex 조사 1·2순위 넣기). 연관 · 빈도 계산(색인 질의 · 빈도 구간)에는 손대지 않고 넣을 후보를 고르는 맨 끝에서만 거른다 - 앱이 실행 중에도 고치면 다음 Random 부터 적용된다. patterns = 파이썬 정규식(소문자 · 밑줄은 공백), tags = 그대로 일치.",
   "patterns": [
     ".+ day$",
     "birthday",
@@ -11,10 +11,49 @@
     "halloween",
     "valentine",
     "tanabata",
-    "chinese zodiac"
+    "chinese zodiac",
+    "^twitter (?:strip game(?: \\(meme\\)| parody)?|cutting game)$"
   ],
   "tags": [
     "duel monster",
-    "command spell"
-  ]
+    "command spell",
+
+    "in-franchise crossover",
+    "country connection",
+    "umamusume horse relations",
+    "prototype design",
+    "voice actor",
+    "utaite",
+    "what",
+
+    "plap",
+    "yes",
+    "lyrics",
+    "stutter",
+    "pixiv logo",
+    "kono lolicon domome",
+
+    "six fanarts challenge",
+
+    "alternate hair length",
+    "alternate height",
+    "in heat",
+    "stain",
+    "mascot",
+
+    "brand of the exalt",
+    "holy quintet",
+    "fin funnels",
+    "sandstar",
+    "spear the gungnir",
+    "element bending",
+
+    "mid-autumn festival",
+    "golden week",
+    "nengajou",
+    "hatsumoude",
+    "tsukimi",
+    "oktoberfest"
+  ],
+  "groups_note": "tags 묶음 차례: 처음 둘 = 12-08 첫 목록 · 그 뒤 = Codex 조사(12-08) A 그림 바깥 사정 · B 글자 · 대사 · 로고 · C SNS 참여형 · D 폐기 · 모호 · E 작품 전용 용어 · F 행사"
 }

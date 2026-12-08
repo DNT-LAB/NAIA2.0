@@ -39,6 +39,10 @@ ANCHOR_POOL = 6           # 가장 구체적인 태그 이만큼에서 핀을 �
 TRIES = 4                 # 묻는 횟수 상한(핀 두 개 짝 셋 -> 핀 하나) - 한 번에 10~50ms(데운 뒤)
 CACHE_ITEMS = 64
 PLAN_CHOICES = 80         # [생성] 때 다시 뽑을 후보를 이만큼 기억한다(메타데이터 - 런 기록에는 안 남는다)
+ADD_SHARE = 0.25          # 후보 하나가 들어가는 몫의 상한 - 넣는 수 = min(넣기, 후보 수 x 이 값(확률 반올림)).
+#                           사용자 12-08 "birthday 가 온갖 곳에" · "가끔씩 나와야 즐거운 법" - 실측(최근 그림 16장 본문 x 40번):
+#                           후보가 평균 6.2개인데 넣기 5 라 매번 3.4개 = 목록을 거의 통째로 넣어, 연관이 센 태그(happy birthday ·
+#                           anniversary · valentine)가 같은 본문에서 Random 마다 나왔다. 이제 한 후보는 네 번에 한 번 꼴.
 
 _cache: OrderedDict = OrderedDict()
 _lock = threading.Lock()
@@ -267,13 +271,14 @@ def cut_count(n: int, ratio: float, rng) -> int:
 
 def draw_additions(choices: list, present: set, add_count: int, rng, implies: dict | None = None,
                    cache: dict | None = None) -> list:
-    """후보에서 add_count 개를 무작위로 - 있는 태그와 함의로 겹치는 것(있는 태그가 함의 · 있는 태그나 뺀 태그를
+    """후보에서 최대 add_count 개를(후보 수 x ADD_SHARE 를 넘지 않게) 무작위로 - 있는 태그와 함의로 겹치는 것(있는 태그가 함의 · 있는 태그나 뺀 태그를
     함의)과 서로 겹치는 것은 건너뛴다. [Random] 과 [생성] 다시 바꾸기가 같은 규칙을 쓴다."""
     from core.danbooru_weight_post import load_implications
 
     implies = load_implications() if implies is None else implies
     cache = {} if cache is None else cache
     pool = [tag for tag in choices if _clean(tag) not in present]
+    add_count = min(add_count, cut_count(len(pool), ADD_SHARE, rng))   # 넣기 = 상한 - 짧은 목록을 통째로 넣지 않는다
     rng.shuffle(pool)
     added = []
     for tag in pool:

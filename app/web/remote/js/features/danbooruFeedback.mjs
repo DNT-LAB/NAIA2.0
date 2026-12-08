@@ -318,7 +318,7 @@ export function createDanbooruFeedbackController({
             <span class="daw-key">뺄 갈래</span>
             <div class="daw-ctl">${variableChips('cut', s.variable_cut_axes)}</div>
           </div>
-          <div class="daw-row">
+          <div class="daw-row" title="넣을 수 있는 최대 개수입니다. 같은 후보가 매번 들어가지 않도록 후보 하나는 Random 네 번에 한 번 정도만 들어가고, 후보가 적으면 이보다 적게 넣습니다">
             <span class="daw-key">넣기</span>
             <input type="range" class="daw-range" id="dawVarAdd" min="0" max="5" step="1" value="${esc(s.variable_add)}">
             <span class="daw-val" id="dawVarAddText"></span>
@@ -542,7 +542,7 @@ export function createDanbooruFeedbackController({
     root?.querySelector('#dawShuffleSec')?.classList.toggle('is-off', !state.shuffle_on);
     root?.querySelector('#dawVarSec')?.classList.toggle('is-off', !state.variable_on);
     set('dawVarCutText', `${state.variable_cut}%`);
-    set('dawVarAddText', `${state.variable_add}개`);
+    set('dawVarAddText', `최대 ${state.variable_add}개`);
     set('dawVarBandText', `${state.variable_band}~${state.variable_band + 20}%`);
     set('dawAssocJitterText', `±${state.assoc_jitter}%`);
     set('dawShuffleGenHint', state.shuffle_on_generate && !state.reroll_on_generate

@@ -34,6 +34,10 @@ SCAN_CAP = 10_000         # 교집합이 크면 고르게 건너뛰며 센다(�
 #                           실측 12-07: 핀 하나 4.7만 게시물 = 30k 에서 36ms · 10k 에서 13ms(데운 뒤) - [Random] 마다 돈다
 MIN_MATCH = 300           # 핀 교집합이 이보다 작으면 다른 핀으로 다시 묻는다(실측 12-07: 300 아래는 후보가 엉뚱해진다)
 MIN_SHARE = 0.002         # 후보의 최소 지지도(교집합 대비) - 작은 교집합에서 색인 문턱이 5 아래로 내려간다
+MIN_LIFT = 2.5            # 넣을 후보는 핀과 이만큼은 엮여야 한다(관측/기댓값). 이름 거르기가 아니다 - 핀 하나의 교집합이
+                          # 크면 그냥 흔한 태그(gyaru lift 중앙값 2.45)가 지지도 문턱을 넘어 온갖 본문에 붙었다.
+                          # 실측 12-08(실제 DB 줄 160 x 5 · 사용자 Auto Hide): 최다 태그 11.5% -> 7.7% · 서로 다른 태그
+                          # 341 -> 362 · 살아남는 추가 2.84 -> 2.63 · 빈 실행 11% 그대로
 ANCHOR_FLOOR = 1_000      # 관측 수가 이보다 적은 태그는 핀으로 안 쓴다(실측 12-07: 200 이면 등급 · 인원 분면에서 교집합이 비어
 #                           [Random] 절반이 no_match 였다)
 SINGLE_PIN_CEILING = 50_000    # 핀 하나로 물을 때 이보다 흔한 태그는 안 쓴다(흔한 핀 하나 = 1~7초, 실측 12-07)
@@ -245,7 +249,7 @@ def _plain(raw) -> bool:
 
 def _pool(service, idx, anchors: tuple, rating: str | None, person: str | None,
           axes: tuple = AXES) -> tuple[list, int]:
-    """(후보 [(태그, 공기 수, 갈래)], 교집합 게시물 수) - `axes` 갈래의 연관 후보를 lift 순으로.
+    """(후보 [(태그, 공기 수, 갈래, lift)], 교집합 게시물 수) - `axes` 갈래의 연관 후보를 lift 순으로(lift 가 없는 색인은 None).
     같은 조건(색인 · 핀 · 분면 · 영구 제외 · 갈래)은 캐시에서."""
     text = service.permanent_text()
     key = (id(idx), anchors, rating, person, text, tuple(axes))
@@ -267,7 +271,9 @@ def _pool(service, idx, anchors: tuple, rating: str | None, person: str | None,
         # observed = 표본(SCAN_CAP) 안의 수 · observed_estimate = 교집합 전체로 늘린 수. 문턱(MIN_SHARE x 교집합)과
         # 같은 눈금이어야 한다 - 표본 수로 재면 교집합이 클수록 멀쩡한 후보가 문턱에 걸렸다(Codex 리뷰 12-07)
         seen = row.get("observed_estimate", row["observed"])
-        pool.append((row["tag"], int(seen), service.group_of(tid) if tid is not None else ""))
+        lift = row.get("lift")
+        pool.append((row["tag"], int(seen), service.group_of(tid) if tid is not None else "",
+                     float(lift) if lift is not None else None))
     value = (pool, int(result.get("observed_posts") or 0))
     with _lock:
         _cache[key] = (weakref.ref(idx), value)
@@ -396,14 +402,15 @@ def vary(tags: list, settings: dict, rng, service, *, rating: str | None = None,
             full, seen = _pool(service, idx, pins, rating, person)
             if best is None:
                 tried, matched = pins, seen   # 모두 실패하면 마지막 묶음을 보고한다
-            bounds = band_bounds([obs for _tag, obs, _group in full], band_start(start), BAND_WIDTH) if seen >= MIN_MATCH else None
+            bounds = band_bounds([row[1] for row in full], band_start(start), BAND_WIDTH) if seen >= MIN_MATCH else None
             if bounds is None:
                 continue
             low, high = bounds
             floor = max(5, MIN_SHARE * seen)
             mine, _seen = _pool(service, idx, pins, rating, person, mine_axes)
-            found = [tag for tag, obs, group in mine
+            found = [tag for tag, obs, group, lift in mine
                      if low <= obs <= high and obs >= floor and group in add_axes and _clean(tag) not in present
+                     and (lift is None or lift >= MIN_LIFT)   # 흔해서 붙은 것 말고 핀과 엮인 것
                      and _generic(_clean(tag), service, idx) and not skipped(tag)]   # 넣지 않을 목록 = 맨 끝
             gone = _hidden_of(hidden, found)
             if gone:   # Auto Hide 가 지울 후보 - 다음 순위가 자리를 채운다(후보 수에도 안 센다)

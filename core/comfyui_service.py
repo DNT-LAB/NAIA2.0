@@ -5,6 +5,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import time
 from typing import Dict, Any, Optional, Callable, List
+from urllib.parse import urlparse
 from PIL import Image
 from io import BytesIO
 
@@ -51,6 +52,17 @@ class ComfyUIService:
             self._http.mount(scheme, HTTPAdapter(max_retries=get_retry))
 
     POLL_INTERVAL_SECONDS = 0.5
+    # 같은 PC 의 엔진(관리형 ANIMA · 로컬 ComfyUI)은 자주 물어도 비용이 거의 없다. 0.5초 간격은 끝난 그림을 평균 0.25초,
+    # 많게는 0.5초 늦게 알아챘다 - Turbo(1024² 8스텝 3.1초)에선 한 장의 11%(12-08 실측: 3.55 -> 3.18초/장).
+    # 터널 · 다른 PC 너머의 서버는 요청 하나가 비싸므로 0.5초 그대로.
+    LOCAL_POLL_INTERVAL_SECONDS = 0.05
+    _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+    def _poll_interval(self) -> float:
+        host = (urlparse(self.server_url).hostname or "").lower()
+        if host in self._LOCAL_HOSTS or host.startswith("127."):
+            return self.LOCAL_POLL_INTERVAL_SECONDS
+        return self.POLL_INTERVAL_SECONDS
 
     def set_progress_callback(self, callback: Callable[[int, int], None]):
         """진행률 콜백 함수 설정"""
@@ -130,8 +142,10 @@ class ComfyUIService:
                 if not unlimited and elapsed >= timeout:
                     print("❌ 워크플로우 완료 대기 시간 초과")
                     return "timeout"
+                poll_failed = False
                 try:
                     response = self._http.get(f"{self.server_url}/history/{prompt_id}", timeout=5)
+                    poll_failed = response.status_code != 200
 
                     if response.status_code == 200:
                         history = response.json()
@@ -159,13 +173,16 @@ class ComfyUIService:
                                     last_progress = estimated_progress
 
                 except Exception as poll_e:
+                    poll_failed = True
                     print(f"⚠️ 폴링 체크 실패: {poll_e}")
 
+                # 묻기에 실패하면(엔진이 죽음 · 응답 오류) 예전 간격으로 - 빠른 간격이면 실패 줄이 초당 20개씩 로그를 덮는다
+                interval = self.POLL_INTERVAL_SECONDS if poll_failed else self._poll_interval()
                 if unlimited:
-                    delay = self.POLL_INTERVAL_SECONDS
+                    delay = interval
                 else:
                     remaining = timeout - (time.monotonic() - start_time)
-                    delay = min(self.POLL_INTERVAL_SECONDS, max(0.0, remaining))
+                    delay = min(interval, max(0.0, remaining))
                 if cancel_event is not None:
                     cancel_event.wait(delay)
                 else:

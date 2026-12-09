@@ -39,6 +39,9 @@ class _Folders(BaseModel):
     samples: Annotated[int, Field(ge=1, le=12)] = 3
 
 
+_IMAGE_TYPES = {".png": "image/png", ".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
 def _forbidden():
     return JSONResponse({"ok": False, "error": "Output index changes require a loopback client."}, status_code=403)
 
@@ -207,7 +210,10 @@ def register_output_index_routes(app: FastAPI, context, *, run_in_thread, client
         path = await run_in_thread(service().checked_path, row, _file_id(id), epoch)
         if path is None:
             raise HTTPException(404, "Image not found")
-        return FileResponse(path)
+        # 형식을 직접 적는다 - 파이썬 3.12 의 mimetypes 는 .webp 를 몰라 text/plain 으로 나가고,
+        # 브라우저는 그것을 'file' 이라는 이름으로 내려받았다(12-09). inline 이라야 브라우저가 띄운다.
+        return FileResponse(path, media_type=_IMAGE_TYPES.get(path.suffix.lower(), "application/octet-stream"),
+                            filename=path.name, content_disposition_type="inline")
 
     @app.get("/api/output-index/thumb")
     async def thumb(request: Request, row: int, size: Literal["128", "192", "256", "384"] = "256", id: str | None = None,

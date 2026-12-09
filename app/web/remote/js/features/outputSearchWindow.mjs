@@ -3,7 +3,7 @@
 // 진입로는 히스토리 칸 머리의 ↗ 하나다. 범위 [이번 세션 | 전체] 는 본문 첫 줄에 있다.
 // 떠 있는 창(draggablePanel) - 다른 창과 같은 URL(?v=)로 불러온다(다르면 창끼리 겹침 순서가 깨진다).
 import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
-import {createOutputSearch, OUTPUT_SEARCH_STYLE} from './outputSearch.mjs?v=20261123-review5';
+import {createOutputSearch, OUTPUT_SEARCH_STYLE} from './outputSearch.mjs?v=20261209-histacts';
 
 const STYLE = `
 .dragpanel.output-search-win .dragpanel-body {padding:0;gap:0;overflow:hidden;display:flex;flex-direction:column}
@@ -12,6 +12,8 @@ const STYLE = `
 .output-search-win .osr-head-btn {height:20px;padding:0 6px;font-size:11px;border:1px solid var(--border-dim);
   border-radius:4px;background:transparent;color:var(--text-muted);cursor:pointer}
 .output-search-win .osr-head-btn:hover,.output-search-win .osr-head-btn.is-on {color:var(--text-primary);border-color:var(--border-glow)}
+.output-search-win .osr-head-btn.osr-head-ext {color:#8fdcaa;background:rgba(92,184,122,.16);border-color:rgba(92,184,122,.6)}
+.output-search-win .osr-head-btn.osr-head-ext:hover {color:#c4f0d3;background:rgba(92,184,122,.3);border-color:var(--success,#5cb87a)}
 .output-search-win .osr {flex:1;min-height:0}
 ${OUTPUT_SEARCH_STYLE}
 `;
@@ -68,7 +70,7 @@ export function createOutputSearchWindow({
       <span class="osr-head-status" data-osr-status></span>
       ${session ? '<button type="button" class="osr-head-btn" data-osr-settings data-viewer-settings-btn title="뷰어 설정 - 숏컷 바인딩 · 삭제 방식">⚙</button>' : ''}
       <button type="button" class="osr-head-btn" data-osr-refresh title="다시 찾기">↻</button>
-      <button type="button" class="osr-head-btn" data-osr-ext title="외부 브라우저로 열기">↗</button>`;
+      <button type="button" class="osr-head-btn osr-head-ext" data-osr-ext title="지금 보던 검색을 기본 브라우저에서 엽니다">외부 브라우저</button>`;
     shell.slot.addEventListener('click', event => {
       if (event.target.closest('[data-osr-refresh]')) view?.refresh();
       const gear = event.target.closest('[data-osr-settings]');

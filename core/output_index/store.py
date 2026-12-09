@@ -13,7 +13,13 @@ import zlib
 
 EXIST, META_HEAD, NEEDS_DECODE, NO_META, DECODED, READ_ERROR = (1, 2, 4, 8, 16, 32)
 UNKNOWN, NAI, WEBUI, COMFYUI, NAIA = range(5)
+# 다시 읽을 행 표시 - 다음 훑기(scanner.folder_batches)가 READ_ERROR 처럼 다시 읽고 새 행으로 바꾼다.
+# 화면 · 집계는 이 비트를 모른다(counts · bits 의 _FLAGS 밖).
+RECHECK = 64
 SCHEMA_VERSION = "1"
+# 출처 판정 규칙의 판. 올리면 기존 색인에서 영향받는 행만 RECHECK 로 다시 읽힌다(색인을 통째로 버리지 않는다).
+# 2 = 12-09: EXIF 만 보고 WEBUI 로 굳힌 NAI webp 를 다시 판정.
+SOURCE_RULE = "2"
 _SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE roots(id INTEGER PRIMARY KEY, path TEXT UNIQUE, kind TEXT, enabled INTEGER, added_at REAL);
@@ -47,7 +53,7 @@ def _setup(db: sqlite3.Connection) -> None:
     with db:
         db.executemany("INSERT INTO meta VALUES (?,?)", {
             "schema_version": SCHEMA_VERSION, "created_at": str(time.time()),
-            "rows": "0", "dead": "0", "vocab_version": "0",
+            "rows": "0", "dead": "0", "vocab_version": "0", "source_rule": SOURCE_RULE,
             # 행 번호의 세대 - 새 DB 마다 다른 값에서 시작하고 압축마다 1 오른다(옛 화면의 행 번호를 알아본다).
             "epoch": str(int(time.time() * 1000)),
         }.items())
@@ -85,6 +91,11 @@ class IndexStore:
                 if (dict(db.execute("SELECT key,value FROM meta")).get("schema_version") != SCHEMA_VERSION
                         or db.execute("PRAGMA quick_check").fetchone() != ("ok",)):
                     raise _InvalidIndex("invalid cache")
+                if dict(db.execute("SELECT key,value FROM meta")).get("source_rule") != SOURCE_RULE:
+                    # 옛 규칙이 WEBUI 로 굳힌 행만 다시 읽게 표시한다 - 다음 훑기가 고친다.
+                    with db:
+                        db.execute("UPDATE files SET flags=flags | ? WHERE flags & 1 AND source=?", (RECHECK, WEBUI))
+                        db.execute("INSERT OR REPLACE INTO meta VALUES ('source_rule', ?)", (SOURCE_RULE,))
             db.execute("PRAGMA journal_mode=WAL")
         except (_InvalidIndex, sqlite3.DatabaseError) as exc:
             db.close()

@@ -8,7 +8,7 @@ from utils.image_info import parse_metadata_texts
 
 from .head_reader import read_head
 from .store import (COMFYUI, EXIST, META_HEAD, NAI, NAIA, NEEDS_DECODE, NO_META,
-                    READ_ERROR, UNKNOWN, WEBUI)
+                    READ_ERROR, RECHECK, UNKNOWN, WEBUI)
 from .tags import prompt_tags
 
 
@@ -97,10 +97,14 @@ def metadata_fields(meta, keys=(), exif=None):
         source = NAIA
     elif {"prompt", "workflow", "workflow_api"}.intersection(keys) or kind == "comfyui":
         source = COMFYUI
-    elif "parameters" in keys or exif or kind == "webui":
+    elif "parameters" in keys or kind == "webui":
         source = WEBUI
     elif "Comment" in meta or kind == "nai" or meta.get("Software") == "NovelAI":
         source = NAI
+    # EXIF 만 있다는 것은 WEBUI 의 증거가 아니다 - NAIA 가 저장한 NAI webp 도 메타를 EXIF(naia_png_text)에
+    # 싣는다. 그래서 NAI 표식을 먼저 보고, 아무 표식도 없는 EXIF 만 WEBUI 로 둔다(12-09 'NAI 가 WEBUI 로').
+    elif exif:
+        source = WEBUI
     else:
         source = UNKNOWN
     params = meta.get("parameters")
@@ -167,7 +171,7 @@ def folder_batches(store, bits, root_id, folder_rel, entries, now, *, lock=None,
     store.set_state(directory, 1)
     live = store.live_files(directory)
     retry = {r[0] for r in store._db.execute(
-        "SELECT row FROM files WHERE dir_id=? AND flags & 1 AND flags & ?", (directory, READ_ERROR))}
+        "SELECT row FROM files WHERE dir_id=? AND flags & 1 AND flags & ?", (directory, READ_ERROR | RECHECK))}
     remaining = live.keys() - {name for name, _, _ in entries}
     for start in range(0, len(entries), BATCH_SIZE):
         rows, replaced = [], []
@@ -214,7 +218,7 @@ def index_saved(store, bits, lock, root, relative):
     old = store._db.execute("SELECT row,size,mtime_ns,flags FROM files WHERE dir_id=? AND name=? AND flags & 1",
                             (directory, path.name)).fetchone()
     entry = (path.name, st.st_size, st.st_mtime_ns)
-    if not old or old[1:3] != entry[1:] or old[3] & READ_ERROR:
+    if not old or old[1:3] != entry[1:] or old[3] & (READ_ERROR | RECHECK):
         item = _read_row(root["path"], rel, directory, entry)
         with lock:
             publish(store, bits, [item], [old[0]] if old else [])

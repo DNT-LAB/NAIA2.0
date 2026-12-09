@@ -40,7 +40,8 @@ export const OUTPUT_SEARCH_STYLE = `
 .osr button.on {color:var(--text-primary,#e8e8f0);background:rgba(124,106,239,.22);border-color:var(--accent,#7c6aef)}
 .osr button.off {color:var(--text-dim,#9ea0b4);opacity:.7}
 .osr button.warn {color:#e8c46a;border-color:rgba(232,196,106,.45);cursor:default}
-.osr button.danger:hover {border-color:#e05561;color:#ff8a94}
+.osr button.danger {color:#ff8a94;background:rgba(224,85,97,.16);border-color:rgba(224,85,97,.6)}
+.osr button.danger:hover {border-color:#e05561;color:#ffb3ba;background:rgba(224,85,97,.3)}
 .osr-row {display:flex;align-items:center;gap:5px;padding:5px 8px;border-bottom:1px solid var(--border-dim,#2a2a3d);flex-wrap:wrap}
 .osr-seg {display:inline-flex;flex:none}
 .osr-seg button {border-radius:0;margin-left:-1px}
@@ -144,6 +145,7 @@ export const OUTPUT_SEARCH_STYLE = `
   border-radius:3px;padding:5px 6px;background:var(--bg-deep,#0a0a0f);max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word}
 .osr-hl {background:rgba(124,106,239,.3);color:var(--text-primary,#e8e8f0);border-radius:2px}
 .osr-acts {display:flex;flex-wrap:wrap;gap:4px}
+.osr-acts .osr-stretch {flex:1 1 0;min-width:0}
 .osr-note {font-size:10.5px;color:var(--text-dim,#9ea0b4)}
 .osr-empty {padding:24px 10px;text-align:center;color:var(--text-dim,#9ea0b4)}
 .osr.narrow .osr-right {display:none}
@@ -1513,6 +1515,8 @@ export function createOutputSearch({
         ${session && sessionHand()?.canSaveAs?.() ? '<button type="button" data-act="saveas" title="다른 곳에 저장">다른 이름</button>' : ''}
         ${canLocate ? '<button type="button" data-act="locate" title="탐색기에서 이 파일 보기">폴더 열기</button>' : ''}
         ${canDelete ? `<button type="button" data-act="delete" class="danger" title="삭제 (Del)">삭제</button>` : ''}
+        <span class="osr-stretch"></span>
+        ${showMetadata ? '<button type="button" data-act="meta" title="이 그림의 메타데이터를 메타데이터 창에서 봅니다">메타데이터</button>' : ''}
       </div>
       <div class="osr-note">${session ? '삭제 = 뷰어 설정(⚙)의 방식 · 히스토리에서만 / 휴지통' : (st.local ? '삭제 = 휴지통 · 늘 묻습니다' : '')}</div>`;
     // 목록의 프롬프트는 300자로 잘려 온다(이번 세션 새 그림은 비어 온다) - 그때만 전체를 따로 받는다.
@@ -1845,6 +1849,7 @@ export function createOutputSearch({
       case 'saveas': if (item) await sessionHand()?.saveAsPaths([item.rel]); break;
       case 'locate': if (item) await locate(item); break;
       case 'delete': if (item) await deleteItems(new Set([st.current])); break;
+      case 'meta': if (item && showMetadata) showMetadata(imageRef(item)); break;
       default: break;
     }
   });

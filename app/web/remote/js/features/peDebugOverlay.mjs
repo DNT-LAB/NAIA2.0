@@ -89,6 +89,14 @@ export function createPeDebugOverlay({
       const host = viewer.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) top = Math.max(top, Math.round(rect.bottom - host.top + 6));
     }
+    // 저장 · 삭제 묶음(Auto Save 를 끈 동안)도 같은 모서리를 쓴다 - 배지 아래 줄에 앉으므로 그 아래로 한 번 더 비킨다.
+    // 안 비키면 이 상자의 닫기(x)가 그 단추들과 같은 자리에 놓인다.
+    const unsaved = doc.getElementById('resultUnsavedActions');
+    if (unsaved && !unsaved.hidden && unsaved.getClientRects().length) {
+      const rect = unsaved.getBoundingClientRect();
+      const host = viewer.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) top = Math.max(top, Math.round(rect.bottom - host.top + 6));
+    }
     box.style.top = `${top}px`;
   }
 
@@ -329,6 +337,12 @@ export function createPeDebugOverlay({
   const pill = doc.getElementById('naiUsagePill');
   if (pill && typeof MutationObserver !== 'undefined') {
     new MutationObserver(() => { if (on && !box.hidden) place(); }).observe(pill, {attributes: true, attributeFilter: ['class']});
+  }
+  // 저장 · 삭제 묶음이 나타나거나 사라질 때도(보이는 그림이 저장됐는지에 따라 바뀐다) 자리만 다시 잡는다.
+  const unsavedActions = doc.getElementById('resultUnsavedActions');
+  if (unsavedActions && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => { if (on && !box.hidden) place(); })
+      .observe(unsavedActions, {attributes: true, attributeFilter: ['hidden']});
   }
 
   if (on) void refresh();

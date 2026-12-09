@@ -4920,11 +4920,16 @@ body.character-viewer-result-spotlight:not(:has(#rightTabCharacters.active))::be
 .stats-history-toggle:empty::before {
   content: "0";
 }
+/* 저장 · 삭제(Auto Save 를 끈 동안 뜬다). Result 오른쪽 위 모서리는 Usage 배지 · 모바일 통계 섬과 같이 쓴다.
+   ⚠️ 예전엔 배지와 **같은 자리**(top 8 / 10)에 층 18 로 얹혀 배지를 통째로 덮었다 - 배지를 눌러도 [삭제] 가 먹었다
+      (사용자 제보 2026-12-09 · 실측: 배지 오른쪽 끝의 `elementFromPoint` = `resultUnsavedDeleteBtn`).
+      고친 것은 **자리**다(아래 두 규칙) - 배지 · 섬과 더는 겹치지 않는다. 배지를 눌러 여는 계정 팝오버(24)는 이 묶음 위로 펼쳐진다.
+   ⚠️ 층을 16 아래로 내리지 않는다: 좁은 뷰어에서 왼쪽 위의 고정 와일드카드 줄(`.frozen-wc-bar` 16)이 여기까지 뻗어 [저장] 을 덮는다. */
 .result-unsaved-actions {
   position: absolute;
   top: 8px;
   right: 8px;
-  z-index: 18;
+  z-index: 17;
   display: flex;
   gap: 6px;
   align-items: center;
@@ -4932,6 +4937,19 @@ body.character-viewer-result-spotlight:not(:has(#rightTabCharacters.active))::be
 }
 .result-unsaved-actions[hidden] {
   display: none !important;
+}
+/* 배지가 떠 있는 동안(NAI)은 그 **아래 줄**로 내려간다(사용자 지정 2026-12-09). 배지는 top 10 · 높이 24~25 라 아래 끝이 35 다.
+   42 = 계정 팝오버의 top 과 같은 줄 · right 10 = 팝오버의 오른쪽 끝 - 팝오버를 펼치면 이 묶음이 삐져나오지 않고 다 가려진다.
+   ⚠️ API 모드가 아니라 **배지가 보이는지**로 건다 - 배지가 없는 동안은 비킬 것이 없어 맨 위 그대로다. */
+.nai-usage-pill:not(.hidden) ~ .result-unsaved-actions {
+  top: 42px;
+  right: 10px;
+}
+/* 인페인트 레이어 목록(`.ic-layers` top 46 · right 10)이 바로 그 줄에 있다 - 묶음이 내려와 있는 동안은 목록이 한 줄 더 내려간다.
+   (묶음 아래 끝 69 + 틈) 높이 상한도 그만큼(32) 줄인다. */
+.nai-usage-pill:not(.hidden) ~ .result-unsaved-actions:not([hidden]) ~ .ic-layers {
+  top: 78px;
+  max-height: calc(100% - var(--ic-dock-h, 112px) - 104px);
 }
 .result-unsaved-btn {
   position: relative;
@@ -7851,6 +7869,16 @@ body.resizing-result-info {
   #naiUsagePill.nai-usage-pill {
     top: 10px;
     right: calc(16px + var(--stats-island-w, 30px));
+  }
+  /* 여기서는 통계 섬(HISTORY 단추)이 늘 맨 위 오른쪽에 있다 - 저장 · 삭제는 배지가 없어도 아래 줄로 내린다.
+     실측(375x812, 고치기 전): 묶음(257~367)이 섬(337~365)을 통째로 덮어 HISTORY 를 누르면 [삭제] 가 먹었다. */
+  .result-unsaved-actions {
+    top: 42px;
+    right: 10px;
+  }
+  .result-unsaved-actions:not([hidden]) ~ .ic-layers {
+    top: 78px;
+    max-height: calc(100% - var(--ic-dock-h, 112px) - 104px);
   }
   /* CHARACTER 머리도 같은 줄로. 왼쪽 끝이라 오른쪽 둘과 안 부딪힌다.
      ⚠️ **클래스를 겹쳐 쓴다.** `.cq-float` 기본 규칙(`top: 40px`)이 이 파일

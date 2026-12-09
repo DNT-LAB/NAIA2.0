@@ -13606,7 +13606,7 @@ import('./js/features/variablePromptStrip.mjs?v=20261207-vargen2')
   .catch(error => {
     console.error('Failed to initialize variable prompt strip', error);
   });
-import('./js/features/peDebugOverlay.mjs?v=20261015-pedbg9')
+import('./js/features/peDebugOverlay.mjs?v=20261209-pedbg10')
   .then(({createPeDebugOverlay, replayPeDebugSnapshots}) => {
     const viewerEl = document.getElementById('resultViewer');
     if (!viewerEl) return;

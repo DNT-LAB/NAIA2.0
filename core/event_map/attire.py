@@ -1,10 +1,7 @@
 # -*- coding: utf-8 -*-
 """입는 것(옷 · 장신구 · 머리 장식) 가르기.
 
-분류는 `tools/add_default_attire.py`(캐릭터 기본 의상 빌더)가 쓰던 것을 그대로 옮겼다 - 런타임은 tools/ 를 부를 수
-없다(배포에 없다). 빌더는 이제 이 모듈을 가져다 쓴다.
-
-뽑기(게시물 하나에서 의상 · 행동 …)는 `core.event_map.post_pick` 이 한다.
+캐릭터 기본 의상 빌더와 의상 프리셋 어휘 빌더가 같은 분류 기준을 쓴다.
 """
 from __future__ import annotations
 
@@ -129,7 +126,6 @@ class AttireClassifier:
         return hit
 
 
-
 _CLASSIFIER: AttireClassifier | None = None
 
 
@@ -138,8 +134,3 @@ def attire_classifier() -> AttireClassifier:
     if _CLASSIFIER is None:
         _CLASSIFIER = AttireClassifier()
     return _CLASSIFIER
-
-
-def drop_covered(tags: list[str]) -> list[str]:
-    """더 자세한 태그가 덮는 포괄 태그를 뺀다 - `white shirt` 가 있으면 `shirt` 는 군더더기다."""
-    return [t for t in tags if not any(o != t and o.endswith(" " + t) for o in tags)]

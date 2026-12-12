@@ -94,7 +94,7 @@ def split_names(value) -> list[str]:
     return [t.strip() for t in str(value).split(", ") if t.strip()]
 
 
-# 분류기는 런타임(Wire-Flow 이벤트 맵 쿼리)도 쓰므로 core 로 옮겼다(2026-11-01). 이름은 그대로 둔다.
+# 의상 프리셋 어휘 빌더(tools/build_outfit_vocab.py)와 같은 분류기를 쓴다.
 from core.event_map.attire import AttireClassifier as TreeAttireClassifier  # noqa: E402
 
 def legacy_attire_classifier():

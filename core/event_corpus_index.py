@@ -483,14 +483,14 @@ class EventCorpusIndex:
             from core.event_preset.quick_search_data import SinglePartitionStore
 
             store = SinglePartitionStore.load(path)
-            if not getattr(store, "_loaded", False):
+            loaded = getattr(store, "_loaded", False)
+            problem = self._validate_csr(store, self.num_tags) if loaded else ""
+            if not loaded or problem:
                 with self._lock:
-                    self._corrupt.add(name)
-                raise CorpusUnavailable(f"partition failed to load: {name}")
-            problem = self._validate_csr(store, self.num_tags)
-            if problem:
-                with self._lock:
-                    self._corrupt.add(name)
+                    if epoch_at_start == self._epoch:
+                        self._corrupt.add(name)
+                if not loaded:
+                    raise CorpusUnavailable(f"partition failed to load: {name}")
                 raise CorpusUnavailable(f"partition corrupt: {name} ({problem})")
 
             nbytes = self._store_nbytes(store)

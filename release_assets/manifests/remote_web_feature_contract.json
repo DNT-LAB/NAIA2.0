@@ -300,6 +300,12 @@
       "source_files": [
         "core/web_session_app.py",
         "app/backend/server/prompt_tools_routes.py",
+        "core/e621_boost_pack_format.py",
+        "core/e621_boost_v2.py",
+        "core/e621_boost_banned.py",
+        "core/headless_prompt_boost_service.py",
+        "app/web/remote/js/features/promptEngineeringActions.mjs",
+        "app/web/remote/js/features/promptEngineeringPopupRenderers.mjs",
         "app/backend/server/preset_batch_thumb_routes.py",
         "core/preset_batch_thumbs.py",
         "core/tag_rating_dist.py",
@@ -973,6 +979,7 @@
         "core/inset_feature_extract.py",
         "app/web/remote/js/features/imageModulePanels.mjs",
         "app/web/remote/js/features/refVibeWindow.mjs",
+        "app/web/remote/js/features/refCropWindow.mjs",
         "app/web/remote/js/features/refHoverCard.mjs",
         "app/web/remote/js/features/refHistoryWindow.mjs",
         "app/web/remote/js/features/animaCharPrompt.mjs"
@@ -989,6 +996,8 @@
         {"method": "POST", "path": "/api/ref-vibe/library/category", "smoke": "state_mutation"},
         {"method": "POST", "path": "/api/ref-vibe/library/move", "smoke": "state_mutation"},
         {"method": "POST", "path": "/api/ref-vibe/library/duplicate", "smoke": "state_mutation"},
+        {"method": "GET", "path": "/api/ref-vibe/library/image", "smoke": "non_destructive"},
+        {"method": "POST", "path": "/api/ref-vibe/library/crop", "smoke": "state_mutation"},
         {"method": "POST", "path": "/api/ref-vibe/library/delete", "smoke": "state_mutation"},
         {"method": "GET", "path": "/api/ref-vibe/clusters", "smoke": "non_destructive"},
         {"method": "POST", "path": "/api/ref-vibe/clusters", "smoke": "state_mutation"}
@@ -1349,31 +1358,40 @@
       ]
     },
     {
-      "id": "lora_train_entry",
-      "name": "LoRA training entry - requirement list, ComfyUI address check, user-installed training node",
-      "legacy_dependency": "needs_live_smoke",
+      "id": "lora_captions",
+      "name": "LoRA training captions from positive prompts and generated images",
+      "description": "Extract general tags locally. The endpoints return a caption or an archive of captions without installing software, starting training or modifying source images.",
+      "legacy_dependency": "none",
       "source_files": [
         "core/lora_trainer/__init__.py",
         "core/lora_trainer/contract.py",
-        "core/lora_trainer/entry_check.py",
+        "core/lora_trainer/general_tags.txt",
+        "core/output_index/head_reader.py",
+        "utils/image_info.py",
         "app/backend/server/lora_trainer_routes.py",
         "app/web/remote/js/features/loraTrainCheckPanel.mjs",
-        "core/lora_trainer/comfyui_node/naia_lora_trainer/__init__.py",
-        "core/lora_trainer/comfyui_node/naia_lora_trainer/health.py",
-        "core/lora_trainer/comfyui_node/naia_lora_trainer/install.py",
-        "core/lora_trainer/comfyui_node/naia_lora_trainer/launch.py",
-        "core/lora_trainer/comfyui_node/naia_lora_trainer/node_contract.py",
-        "core/lora_trainer/comfyui_node/naia_lora_trainer/requirements_lock.txt"
+        "app/web/remote/js/features/moduleLauncher.mjs",
+        "app/web/remote/app.js"
       ],
       "routes": [
-        {"method": "GET", "path": "/api/lora-train/requirements", "smoke": "non_destructive"},
-        {"method": "POST", "path": "/api/lora-train/check", "smoke": "external_live"},
-        {"method": "GET", "path": "/api/lora-train/node.zip", "smoke": "non_destructive"},
-        {"method": "POST", "path": "/api/lora-train/open-node-folder", "smoke": "state_mutation"}
+        {"method": "POST", "path": "/api/lora-train/caption", "smoke": "non_destructive"},
+        {"method": "POST", "path": "/api/lora-train/captions.zip", "smoke": "non_destructive"}
       ]
     }
   ],
   "data_dependencies": [
+    {
+      "feature": "prompt_tools",
+      "description": "Bundled e621 Auto-Boost tables for the original and opt-in v2 engines.",
+      "paths": ["data/e621_boost_static.py", "data/e621_boost_v2.pack", "data/e621_boost_banned_tags.json"],
+      "provisioning": "bundled"
+    },
+    {
+      "feature": "lora_captions",
+      "description": "Active Danbooru general tags for local caption filtering.",
+      "paths": ["core/lora_trainer/general_tags.txt"],
+      "provisioning": "bundled"
+    },
     {
       "feature": "presets",
       "description": "Optional preset bench WebP pack. Installed on explicit loopback request and indexed on demand.",
@@ -1453,6 +1471,7 @@
         "data/KR_tags.parquet",
         "data/e621_KR_tags.parquet",
         "data/interactive_tags.json",
+        "data/tag_exclusive_pairs.json",
         "data/tag_index/**",
         "data/tag_index/korean_alias_supplement.json",
         "data/tag_index/named_entity_aliases.json",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import io
 import json
@@ -509,6 +510,106 @@ def perform_nai_result_outpaint(context: WebSessionContext, payload: dict[str, A
     return stored, str(result.get("message") or "Outpainting complete")
 
 
+# ---- 결과 보정(Upscale · Outpaint · Enhance)의 중복 요청 (감사 2026-12-13 · 돈이 드는 경로) ----
+# ⚠️ 같은 소켓의 명령은 수신 루프가 차례로 처리한다(websocket_session). 연타한 둘째 요청은 첫째가 끝난 뒤에야
+#    읽혀, 경로가 빈 'current' 가 **방금 만든 보정 결과**를 원본으로 잡았다(1024 -> 2048 -> 4096 연쇄).
+#    그래서 (1) 원본을 받은 순간에 못 박고(화면이 실어 보낸 `source_path` 가 있으면 그것),
+#    (2) 창 둘 · 휴대폰 리모트처럼 **다른 소켓**에서 같은 원본의 같은 동작이 겹치면 진행 중인 것 하나로 합친다.
+#    합쳐진 쪽도 자기 소켓에 같은 종료 상태를 받는다 - 상태는 요청한 소켓에만 가므로, 버리면 그 화면의 잠금이 안 풀린다.
+#    같은 소켓의 연타는 서버에서 겹치지 않는다 - 그것은 화면의 잠금(client_request_id)이 막는다.
+_RESULT_ACTION_INFLIGHT_ATTR = "_result_action_inflight"
+_PINNED_SOURCE = "pinned"   # 'current' 가 아닌 값 - 고정한 항목이 사라져도 최신 결과로 조용히 넘어가지 않게
+
+
+def _client_request_echo(command: dict[str, Any]) -> dict[str, str]:
+    """화면이 실어 보낸 요청 ID 를 상태 메시지에 되돌려 줄 조각. 없으면(옛 클라이언트 · Agent CLI) 빈 dict - 메시지 모양이 그대로다."""
+    value = str(command.get("client_request_id") or "").strip()[:120]
+    return {"client_request_id": value} if value else {}
+
+
+def _pin_result_source(context: WebSessionContext, command: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """누른 순간의 원본을 못 박은 명령 사본과, 그 원본을 가리키는 열쇠.
+
+    - `path` 가 있으면 그대로 둔다(예전과 같다).
+    - `path` 가 비었으면 `resolve_result_image_action_source` 는 **실행 시점의** `latest_item` 을 읽는다. 화면이 실어 보낸
+      `source_path`(보고 있던 히스토리 항목) 또는 받은 순간의 `latest_item` 으로 못 박는다.
+    - label 은 고정 전과 같은 값을 적는다(결과 메타의 source label 이 `__history_item__/...` 로 바뀌지 않게).
+    """
+    pinned = dict(command)
+    rel_path = str(command.get("path") or "").strip()
+    if rel_path:
+        return pinned, "path:" + rel_path.replace("\\", "/").strip("/")
+    file_path = str(command.get("file_path") or command.get("filePath") or "").strip()
+    label = str(command.get("label") or file_path or "Result Image")
+    source_path = str(command.get("source_path") or "").replace("\\", "/").strip().strip("/")
+    if source_path:
+        item = history_item_from_viewer_path(context, source_path)
+        if item is None:
+            # 보고 있던 그림이 히스토리에서 빠졌다 - 최신 결과로 바꿔 Anlas 를 쓰지 않는다.
+            raise FileNotFoundError("Result image is unavailable")
+    else:
+        item = getattr(getattr(context, "result_store", None), "latest_item", None)
+    item_path = str(getattr(item, "rel_path", "") or "") if item is not None else ""
+    if not item_path:
+        # 못 박을 원본이 없다(결과 없음) - 서로 다른 요청을 한 열쇠로 합치지 않는다(요청 ID 로만 합친다).
+        return pinned, None
+    pinned.update({"path": item_path, "source": _PINNED_SOURCE, "label": label})
+    return pinned, "path:" + item_path
+
+
+def _result_action_keys(action: str, source_key: str | None, echo: dict[str, str]) -> list[str]:
+    keys = [f"{action}:{source_key}"] if source_key else []
+    if echo:
+        keys.append(f"{action}:request:{echo['client_request_id']}")
+    return keys
+
+
+def _result_action_table(context: WebSessionContext) -> dict[str, asyncio.Future]:
+    table = getattr(context, _RESULT_ACTION_INFLIGHT_ATTR, None)
+    if not isinstance(table, dict):
+        table = {}
+        setattr(context, _RESULT_ACTION_INFLIGHT_ATTR, table)
+    return table
+
+
+def _claim_result_action(
+    context: WebSessionContext,
+    keys: list[str],
+) -> tuple[asyncio.Future | None, asyncio.Future | None]:
+    """(진행 중인 같은 요청, 내 몫) - 둘 중 하나만 돌려준다. 열쇠가 없으면 둘 다 None(합치지 않는다).
+
+    await 없이 확인하고 등록한다 - 이벤트 루프 한 바퀴 안이라 둘이 함께 '비었다' 고 보지 않는다.
+    """
+    if not keys:
+        return None, None
+    table = _result_action_table(context)
+    for key in keys:
+        ongoing = table.get(key)
+        if ongoing is not None and not ongoing.done():
+            return ongoing, None
+    mine = asyncio.get_running_loop().create_future()
+    for key in keys:
+        table[key] = mine
+    return None, mine
+
+
+def _release_result_action(
+    context: WebSessionContext,
+    keys: list[str],
+    mine: asyncio.Future | None,
+    outcome: tuple[bool, str],
+) -> None:
+    """실패 · 취소 · 성공 어느 쪽이든 finally 에서 부른다 - 잠금이 남지 않게. 기다리던 쪽에는 결과를 넘긴다."""
+    if mine is None:
+        return
+    table = _result_action_table(context)
+    for key in keys:
+        if table.get(key) is mine:
+            table.pop(key, None)
+    if not mine.done():
+        mine.set_result(outcome)
+
+
 async def handle_result_command(
     ws: WebSocket,
     context: WebSessionContext,
@@ -524,81 +625,172 @@ async def handle_result_command(
         return False
 
     if command_type == "result_upscale":
+        echo = _client_request_echo(command)
         await _send_json(ws, {
             "type": "result_upscale_state",
             "running": True,
             "success": None,
             "message": "NAI 2x upscale running",
             "runtime": "web",
+            **echo,
         })
+        keys: list[str] = []
+        mine = None
+        outcome: tuple[bool, str] = (False, "NAI 2x upscale failed")
         try:
-            stored, message = await run_in_thread(perform_nai_result_upscale, context, command)
-        except Exception as exc:
-            message = f"NAI 2x upscale failed: {exc}"
+            try:
+                pinned, source_key = _pin_result_source(context, command)
+                keys = _result_action_keys("upscale", source_key, echo)
+                ongoing, mine = _claim_result_action(context, keys)
+                if ongoing is None:
+                    stored, message = await run_in_thread(perform_nai_result_upscale, context, pinned)
+            except Exception as exc:
+                message = f"NAI 2x upscale failed: {exc}"
+                outcome = (False, message)
+                await _send_json(ws, {
+                    "type": "result_upscale_state",
+                    "running": False,
+                    "success": False,
+                    "message": message,
+                    "runtime": "web",
+                    **echo,
+                })
+                await _send_json(ws, {
+                    "type": "toast",
+                    "level": "error",
+                    "message": message,
+                    "runtime": "web",
+                })
+                return True
+            if ongoing is not None:
+                # 다른 소켓에서 같은 원본의 Upscale 이 돌고 있다 - 한 번 더 부르지 않고 그 결과를 함께 받는다.
+                ok, message = await asyncio.shield(ongoing)
+                await _send_json(ws, {
+                    "type": "result_upscale_state",
+                    "running": False,
+                    "success": ok,
+                    "message": message,
+                    "runtime": "web",
+                    "merged": True,
+                    **echo,
+                })
+                await _send_json(ws, {
+                    "type": "toast",
+                    "level": "success" if ok else "error",
+                    "message": message,
+                    "runtime": "web",
+                })
+                return True
+            outcome = (True, message)
+            await broadcast_image(clients, stored.item.webp_bytes, stored.image_meta)
+            await broadcast_json(clients, context.result_store.viewer_new_image_payload(stored.item))
+            for _evicted in stored.evicted_payloads:
+                await broadcast_json(clients, _evicted)
+            await broadcast_json(clients, context.auto_save_state_payload())
             await _send_json(ws, {
                 "type": "result_upscale_state",
                 "running": False,
-                "success": False,
+                "success": True,
                 "message": message,
                 "runtime": "web",
+                **echo,
             })
             await _send_json(ws, {
                 "type": "toast",
-                "level": "error",
+                "level": "success",
                 "message": message,
                 "runtime": "web",
             })
             return True
-        await broadcast_image(clients, stored.item.webp_bytes, stored.image_meta)
-        await broadcast_json(clients, context.result_store.viewer_new_image_payload(stored.item))
-        for _evicted in stored.evicted_payloads:
-            await broadcast_json(clients, _evicted)
-        await broadcast_json(clients, context.auto_save_state_payload())
-        await _send_json(ws, {
-            "type": "result_upscale_state",
-            "running": False,
-            "success": True,
-            "message": message,
-            "runtime": "web",
-        })
-        await _send_json(ws, {
-            "type": "toast",
-            "level": "success",
-            "message": message,
-            "runtime": "web",
-        })
-        return True
+        finally:
+            _release_result_action(context, keys, mine, outcome)
 
     if command_type == "result_outpaint":
+        echo = _client_request_echo(command)
         await _send_json(ws, {
             "type": "toast",
             "level": "info",
             "message": "Outpainting running",
             "runtime": "web",
         })
+        # 화면 잠금을 풀 신호(더한 메시지 - 옛 화면은 모르는 type 이라 버린다). 토스트는 예전 그대로다.
+        await _send_json(ws, {
+            "type": "result_outpaint_state",
+            "running": True,
+            "success": None,
+            "message": "Outpainting running",
+            "runtime": "web",
+            **echo,
+        })
+        keys = []
+        mine = None
+        outcome = (False, "Outpainting failed")
         try:
-            stored, message = await run_in_thread(perform_nai_result_outpaint, context, command)
-        except Exception as exc:
-            message = f"Outpainting failed: {exc}"
+            try:
+                pinned, source_key = _pin_result_source(context, command)
+                keys = _result_action_keys("outpaint", source_key, echo)
+                ongoing, mine = _claim_result_action(context, keys)
+                if ongoing is None:
+                    stored, message = await run_in_thread(perform_nai_result_outpaint, context, pinned)
+            except Exception as exc:
+                message = f"Outpainting failed: {exc}"
+                outcome = (False, message)
+                await _send_json(ws, {
+                    "type": "toast",
+                    "level": "error",
+                    "message": message,
+                    "runtime": "web",
+                })
+                await _send_json(ws, {
+                    "type": "result_outpaint_state",
+                    "running": False,
+                    "success": False,
+                    "message": message,
+                    "runtime": "web",
+                    **echo,
+                })
+                return True
+            if ongoing is not None:
+                ok, message = await asyncio.shield(ongoing)
+                await _send_json(ws, {
+                    "type": "toast",
+                    "level": "success" if ok else "error",
+                    "message": message,
+                    "runtime": "web",
+                })
+                await _send_json(ws, {
+                    "type": "result_outpaint_state",
+                    "running": False,
+                    "success": ok,
+                    "message": message,
+                    "runtime": "web",
+                    "merged": True,
+                    **echo,
+                })
+                return True
+            outcome = (True, message)
+            await broadcast_image(clients, stored.item.webp_bytes, stored.image_meta)
+            await broadcast_json(clients, context.result_store.viewer_new_image_payload(stored.item))
+            for _evicted in stored.evicted_payloads:
+                await broadcast_json(clients, _evicted)
+            await broadcast_json(clients, context.auto_save_state_payload())
             await _send_json(ws, {
                 "type": "toast",
-                "level": "error",
+                "level": "success",
                 "message": message,
                 "runtime": "web",
             })
+            await _send_json(ws, {
+                "type": "result_outpaint_state",
+                "running": False,
+                "success": True,
+                "message": message,
+                "runtime": "web",
+                **echo,
+            })
             return True
-        await broadcast_image(clients, stored.item.webp_bytes, stored.image_meta)
-        await broadcast_json(clients, context.result_store.viewer_new_image_payload(stored.item))
-        for _evicted in stored.evicted_payloads:
-            await broadcast_json(clients, _evicted)
-        await broadcast_json(clients, context.auto_save_state_payload())
-        await _send_json(ws, {
-            "type": "toast",
-            "level": "success",
-            "message": message,
-            "runtime": "web",
-        })
-        return True
+        finally:
+            _release_result_action(context, keys, mine, outcome)
 
     if command_type == "result_enhance":
         # Enhance is a paid, parallel-capable call, so it runs OFF the shared
@@ -609,95 +801,137 @@ async def handle_result_command(
         from app.backend.server.generation_commands import generation_service
         from app.backend.server.generation_runner import _auto_save_generated_history_item
 
+        echo = _client_request_echo(command)
+        keys = []
+        mine = None
+        outcome = (False, "Enhance failed")
+        pinned = command
+
         def _build_enhance_dispatch():
-            generation_command, enhance_state = prepare_result_enhance_command(context, command)
+            generation_command, enhance_state = prepare_result_enhance_command(context, pinned)
             dispatch = generation_service(context).enqueue_remote_request(generation_command, enqueue=False)
             return dispatch, enhance_state
 
         try:
-            dispatch, enhance_state = await run_in_thread(_build_enhance_dispatch)
-        except Exception as exc:
-            message = f"Enhance request failed: {exc}"
+            try:
+                pinned, source_key = _pin_result_source(context, command)
+                # 합치기는 유료인 NAI 만. WEBUI Enhance 는 화면도 일부러 연달아 보내게 둔다(로컬 · 무료) - 원본 고정만 한다.
+                nai = str(context.get_api_mode() or "").upper() == "NAI"
+                keys = _result_action_keys("enhance", source_key if nai else None, echo)
+                ongoing, mine = _claim_result_action(context, keys)
+                if ongoing is None:
+                    dispatch, enhance_state = await run_in_thread(_build_enhance_dispatch)
+            except Exception as exc:
+                message = f"Enhance request failed: {exc}"
+                outcome = (False, message)
+                await _send_json(ws, {
+                    "type": "result_enhance_state",
+                    "running": False,
+                    "success": False,
+                    "message": message,
+                    "runtime": "web",
+                    **echo,
+                })
+                await _send_json(ws, {
+                    "type": "toast",
+                    "level": "error",
+                    "message": message,
+                    "runtime": "web",
+                })
+                return True
+            if ongoing is not None:
+                ok, message = await asyncio.shield(ongoing)
+                await _send_json(ws, {
+                    "type": "result_enhance_state",
+                    "running": False,
+                    "success": ok,
+                    "message": message,
+                    "runtime": "web",
+                    "merged": True,
+                    **echo,
+                })
+                await _send_json(ws, {
+                    "type": "toast",
+                    "level": "success" if ok else "error",
+                    "message": message,
+                    "runtime": "web",
+                })
+                return True
+            if not dispatch.ok or dispatch.request is None:
+                outcome = (False, str(dispatch.blocked_reason or "Enhance failed"))
+                await _send_json(ws, dispatch.websocket_payload())
+                await _send_json(ws, {
+                    "type": "result_enhance_state",
+                    "running": False,
+                    "success": False,
+                    "message": dispatch.blocked_reason,
+                    "runtime": "web",
+                    **echo,
+                })
+                await _send_json(ws, {
+                    "type": "toast",
+                    "level": "error",
+                    "message": dispatch.blocked_reason,
+                    "runtime": "web",
+                })
+                return True
+            enhance_request_id = str(dispatch.request.request_id)
+            await _send_json(ws, {**enhance_state, **echo})
             await _send_json(ws, {
                 "type": "result_enhance_state",
-                "running": False,
-                "success": False,
-                "message": message,
-                "runtime": "web",
-            })
-            await _send_json(ws, {
-                "type": "toast",
-                "level": "error",
-                "message": message,
-                "runtime": "web",
-            })
-            return True
-        if not dispatch.ok or dispatch.request is None:
-            await _send_json(ws, dispatch.websocket_payload())
-            await _send_json(ws, {
-                "type": "result_enhance_state",
-                "running": False,
-                "success": False,
-                "message": dispatch.blocked_reason,
-                "runtime": "web",
-            })
-            await _send_json(ws, {
-                "type": "toast",
-                "level": "error",
-                "message": dispatch.blocked_reason,
-                "runtime": "web",
-            })
-            return True
-        enhance_request_id = str(dispatch.request.request_id)
-        await _send_json(ws, enhance_state)
-        await _send_json(ws, {
-            "type": "result_enhance_state",
-            "running": True,
-            "success": None,
-            "message": "Enhance running",
-            "request_id": enhance_request_id,
-            "runtime": "web",
-        })
-        try:
-            stored = await run_in_thread(generation_service(context).execute_request, dispatch.request)
-        except Exception as exc:
-            message = f"Enhance failed: {exc}"
-            await _send_json(ws, {
-                "type": "result_enhance_state",
-                "running": False,
-                "success": False,
-                "message": message,
+                "running": True,
+                "success": None,
+                "message": "Enhance running",
                 "request_id": enhance_request_id,
                 "runtime": "web",
+                **echo,
+            })
+            try:
+                stored = await run_in_thread(generation_service(context).execute_request, dispatch.request)
+            except Exception as exc:
+                message = f"Enhance failed: {exc}"
+                outcome = (False, message)
+                await _send_json(ws, {
+                    "type": "result_enhance_state",
+                    "running": False,
+                    "success": False,
+                    "message": message,
+                    "request_id": enhance_request_id,
+                    "runtime": "web",
+                    **echo,
+                })
+                await _send_json(ws, {
+                    "type": "toast",
+                    "level": "error",
+                    "message": message,
+                    "runtime": "web",
+                })
+                return True
+            outcome = (True, "Enhance complete")
+            await _auto_save_generated_history_item(context, stored.item)
+            await broadcast_image(clients, stored.item.webp_bytes, stored.image_meta)
+            await broadcast_json(clients, context.result_store.viewer_new_image_payload(stored.item))
+            for _evicted in stored.evicted_payloads:
+                await broadcast_json(clients, _evicted)
+            await broadcast_json(clients, context.auto_save_state_payload())
+            await _send_json(ws, {
+                "type": "result_enhance_state",
+                "running": False,
+                "success": True,
+                "message": "Enhance complete",
+                "request_id": enhance_request_id,
+                "runtime": "web",
+                **echo,
             })
             await _send_json(ws, {
                 "type": "toast",
-                "level": "error",
-                "message": message,
+                "level": "success",
+                "message": "Enhance complete",
                 "runtime": "web",
             })
             return True
-        await _auto_save_generated_history_item(context, stored.item)
-        await broadcast_image(clients, stored.item.webp_bytes, stored.image_meta)
-        await broadcast_json(clients, context.result_store.viewer_new_image_payload(stored.item))
-        for _evicted in stored.evicted_payloads:
-            await broadcast_json(clients, _evicted)
-        await broadcast_json(clients, context.auto_save_state_payload())
-        await _send_json(ws, {
-            "type": "result_enhance_state",
-            "running": False,
-            "success": True,
-            "message": "Enhance complete",
-            "request_id": enhance_request_id,
-            "runtime": "web",
-        })
-        await _send_json(ws, {
-            "type": "toast",
-            "level": "success",
-            "message": "Enhance complete",
-            "runtime": "web",
-        })
-        return True
+        finally:
+            _release_result_action(context, keys, mine, outcome)
 
     if command_type == "set_result_enhance_config":
         config = normalize_result_enhance_config(context, command)

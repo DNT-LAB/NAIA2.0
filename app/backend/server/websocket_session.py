@@ -546,6 +546,26 @@ async def handle_json_command(
         await reply.acknowledge()
 
 
+async def _end_result_action_lock(ws, kind: str, command: dict, message: str) -> None:
+    """처리기에 닿지 못했거나 처리기 밖에서 실패한 결과 보정 요청에 '끝났다' 는 상태를 돌려준다.
+
+    화면은 같은 `client_request_id` 의 끝 상태가 올 때까지 그 보정 단추를 잠근다(중복 과금 방지 2026-12-13).
+    끝 상태 없이 버리면 잠금이 재연결까지 남는다. 요청 ID 가 없는 요청(옛 화면 · Agent CLI)은 잠그지 않으니 보내지 않는다.
+    """
+    if kind not in {"result_upscale", "result_outpaint", "result_enhance"}:
+        return
+    request_id = str(command.get("client_request_id") or "").strip()[:120]
+    if not request_id:
+        return
+    try:
+        await ws.send_text(json.dumps({
+            "type": f"{kind}_state", "running": False, "success": False,
+            "message": message, "runtime": "web", "client_request_id": request_id,
+        }, ensure_ascii=False))
+    except Exception:
+        pass    # 소켓이 닫히는 중이면 화면이 닫힘 처리에서 잠금을 푼다
+
+
 async def _handle_json_command_impl(
     ws, context, clients, client_host, command, *, run_in_thread, broadcast_json, start_generation_runner,
 ) -> None:
@@ -571,6 +591,7 @@ async def _handle_json_command_impl(
     if manager.transition and not scoped and not stopping and not kind.startswith("get_") and kind not in AUTOCOMPLETE_COMMAND_TYPES:
         await ws.send_text(json.dumps({"type": "toast", "level": "warning",
             "message": "검색 전환을 마친 뒤 다시 시도해주세요."}, ensure_ascii=False))
+        await _end_result_action_lock(ws, kind, command, "검색 전환을 마친 뒤 다시 시도해주세요.")
         return
     manager.operations += 1
     token = command_workspace.set(manager.workspace_id)
@@ -580,6 +601,10 @@ async def _handle_json_command_impl(
         await finish_thread_call(_dispatch_json_command, ws, context, clients, client_host, command,
             run_in_thread=guarded_runner if scoped else run_in_thread,
             broadcast_json=broadcast_json, start_generation_runner=start_generation_runner)
+    except Exception as exc:
+        # 처리기가 끝 상태를 보내기 전에 터진 경우의 그물이다(알림은 바깥 처리기가 그대로 띄운다).
+        await _end_result_action_lock(ws, kind, command, f"{kind} failed: {exc}")
+        raise
     finally:
         command_workspace.reset(token)
         manager.operations -= 1

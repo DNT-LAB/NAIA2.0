@@ -1,5 +1,23 @@
 import {imageGenerationMode, loadBlockReason, shortBlockReason} from './generationModeGate.mjs?v=20261123-loadgate';
 
+// Rescale 값의 키는 그림의 모드가 정한다: 내장 ANIMA 는 `rescale_cfg`(RescaleCFG 노드의 multiplier), 나머지는 `cfg_rescale`.
+// ANIMA 그림에는 두 키가 함께 들어 있고 `cfg_rescale` 은 공통 기본값 0 이다 - 그쪽을 읽으면 0.5 가 0 으로 보인다(감사 2026-12-13).
+export const metadataRescaleKey = data => imageGenerationMode(data) === 'ANIMA' ? 'rescale_cfg' : 'cfg_rescale';
+
+// 저장된 ANIMA 파일을 읽은 응답에는 `rescale_cfg` 가 값 목록에 없다(실제 파일로 확인 2026-12-13).
+// 그 파일이 남긴 기록(`naia_profile`), 그다음 그래프의 RescaleCFG 노드(추출기가 `parameters.cfg_rescale` 로 읽는다)에서 찾는다.
+// 요청 파라미터(`generation_params`)의 `cfg_rescale` 은 공통 기본값 0 이라 여기서 보지 않는다.
+export function metadataRescaleValue(data, key, found) {
+  const present = value => value !== undefined && value !== null && value !== '';
+  if (key !== 'rescale_cfg' || present(found)) return found;
+  const raw = data && typeof data === 'object' && Object.prototype.hasOwnProperty.call(data, 'raw') ? data.raw : data;
+  const extracted = raw?.extracted_metadata;
+  const candidates = [extracted?.naia_profile?.rescale_cfg, raw?.metadata?.naia_profile?.rescale_cfg,
+    extracted?.parameters?.cfg_rescale];
+  const value = candidates.find(present);
+  return value === undefined ? found : value;
+}
+
 export function createMetadataViewer({
   document,
   fetch,
@@ -319,6 +337,7 @@ export function createMetadataViewer({
   }
 
   function buildParams(data, vibeTransfer = null) {
+    const rescaleKey = metadataRescaleKey(data);
     const {width, height} = getDimensions(data);
     const resolution = width && height ? `${width} x ${height}` : findValue(data, ['resolution']);
     const fields = [
@@ -326,7 +345,8 @@ export function createMetadataViewer({
       {key: 'steps', label: 'Steps', value: findValue(data, ['steps'])},
       {key: 'cfg_scale', label: 'CFG Scale', value: findValue(data, ['cfg_scale', 'scale', 'cfg'])},
       {key: 'uncond_scale', label: 'UC Strength', value: findValue(data, ['uncond_scale', 'uc_strength'])},
-      {key: 'cfg_rescale', label: 'CFG Rescale', value: findValue(data, ['cfg_rescale'])},
+      {key: rescaleKey, label: 'CFG Rescale',
+        value: metadataRescaleValue(data, rescaleKey, findValue(data, [rescaleKey]))},
       {key: 'seed', label: 'Seed', value: findValue(data, ['seed'])},
       {key: 'sampler', label: 'Sampler', value: findValue(data, ['sampler', 'sampler_name'])},
       {key: 'scheduler', label: 'Scheduler', value: findValue(data, ['noise_schedule', 'scheduler'])},

@@ -270,6 +270,17 @@ export function createCharacterViewerController({
     }).join('');
   }
 
+  // 그룹을 **고르는** 것은 목록 내용을 바꾸지 않는다 - 켜진 줄 표시만 옮긴다.
+  // 예전에는 고를 때마다 `renderGroups()` 로 단추 3,100개를 지우고 다시 만들었다: 누를 때마다 150ms 안팎이
+  // 걸렸고, 방금 누른 단추가 사라져 키보드 포커스가 BODY 로 떨어졌다(감사 2026-12-13).
+  function markActiveGroup(button) {
+    if (!groupListEl) return;
+    groupListEl.querySelectorAll('.character-viewer-group-item.active').forEach(el => {
+      if (el !== button) el.classList.remove('active');
+    });
+    button.classList.add('active');
+  }
+
   async function loadGroups() {
     const requestId = ++groupRequestId;
     const query = String(groupSearchEl?.value || '').trim();
@@ -1247,7 +1258,7 @@ export function createCharacterViewerController({
       currentGroup = button.dataset.group || '__ALL__';
       selected = null;
       detail = null;
-      renderGroups();
+      markActiveGroup(button);
       renderEmptyDetail();
       loadPage(0, {anchor: 'top', includeAll: true, resetList: true});
     });

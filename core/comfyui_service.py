@@ -1,4 +1,5 @@
 # core/comfyui_service.py
+import ipaddress
 import uuid
 import requests
 from requests.adapters import HTTPAdapter
@@ -50,19 +51,49 @@ class ComfyUIService:
                           allowed_methods=frozenset({"GET"}), raise_on_status=False, backoff_factor=0)
         for scheme in ("http://", "https://"):
             self._http.mount(scheme, HTTPAdapter(max_retries=get_retry))
+        # 이 서버에서 마지막으로 200 을 받은 때(monotonic). 연결 검사(ensure_connection)를 건너뛸지 가른다.
+        self._last_ok_at: Optional[float] = None
+        # 완료를 알아챈 /history 응답 - 결과 조회가 같은 것을 한 번 더 묻지 않게 한 장만 들고 있는다.
+        self._completed_entry: Optional[tuple] = None
 
     POLL_INTERVAL_SECONDS = 0.5
     # 같은 PC 의 엔진(관리형 ANIMA · 로컬 ComfyUI)은 자주 물어도 비용이 거의 없다. 0.5초 간격은 끝난 그림을 평균 0.25초,
     # 많게는 0.5초 늦게 알아챘다 - Turbo(1024² 8스텝 3.1초)에선 한 장의 11%(12-08 실측: 3.55 -> 3.18초/장).
-    # 터널 · 다른 PC 너머의 서버는 요청 하나가 비싸므로 0.5초 그대로.
+    # Tailscale 너머 서버(*.ts.net · 100.64.0.0/10)도 같다 - 연결을 이어 쓰므로 묻기 한 번이 왕복 8~13ms 다. 연결 검사 · 결과
+    # 재조회를 덜어 낸 것과 함께 서버가 다음 요청을 기다리는 공백(서버 시계)이 중앙값 834 -> 538ms(12-12 실측 · Turbo 한 장 1.5초).
+    # cloudflared 같은 터널 · 그 밖의 원격 서버는 0.5초 그대로.
     LOCAL_POLL_INTERVAL_SECONDS = 0.05
     _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+    _TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 
     def _poll_interval(self) -> float:
         host = (urlparse(self.server_url).hostname or "").lower()
-        if host in self._LOCAL_HOSTS or host.startswith("127."):
+        if host in self._LOCAL_HOSTS:
             return self.LOCAL_POLL_INTERVAL_SECONDS
+        if host.endswith(".ts.net"):
+            return self.LOCAL_POLL_INTERVAL_SECONDS
+        try:
+            address = ipaddress.ip_address(host)
+            if address.is_loopback or address in self._TAILSCALE_NET:
+                return self.LOCAL_POLL_INTERVAL_SECONDS
+        except ValueError:
+            pass
         return self.POLL_INTERVAL_SECONDS
+
+    # 연결 검사(/system_stats)를 건너뛰는 한도(초). 이 안에 같은 서버에서 200 을 받았으면 연결이 살아 있다.
+    # 예전엔 매 장 검사해 연속 생성마다 왕복 하나(10ms)를 더 썼다. 한도를 짧게 두는 까닭: 검사(GET, 끊긴 연결이면 새로
+    # 맺어 다시 읽음)가 다시 보내지 않는 POST /prompt 앞에서 오래 쉰 연결을 갈아 주는 몫도 한다(__init__ 의 Retry 설명).
+    CONNECTION_FRESH_SECONDS = 5.0
+
+    def _mark_ok(self) -> None:
+        self._last_ok_at = time.monotonic()
+
+    def ensure_connection(self) -> bool:
+        """방금(CONNECTION_FRESH_SECONDS 안) 이 서버가 답했으면 검사를 건너뛰고, 아니면 test_connection 으로 묻는다."""
+        last = getattr(self, "_last_ok_at", None)
+        if last is not None and time.monotonic() - last < self.CONNECTION_FRESH_SECONDS:
+            return True
+        return self.test_connection()
 
     def set_progress_callback(self, callback: Callable[[int, int], None]):
         """진행률 콜백 함수 설정"""
@@ -70,9 +101,11 @@ class ComfyUIService:
     
     def test_connection(self) -> bool:
         """ComfyUI 서버 연결 테스트"""
+        self._last_ok_at = None
         try:
             response = self._http.get(f"{self.server_url}/system_stats", timeout=5)
             if response.status_code == 200:
+                self._mark_ok()
                 print("✅ ComfyUI 서버 연결 성공")
                 return True
             else:
@@ -108,13 +141,16 @@ class ComfyUIService:
                     return prompt_id
                 else:
                     print("❌ 응답에서 prompt_id를 찾을 수 없음")
+                    self._last_ok_at = None
                     return None
             else:
                 print(f"❌ 워크플로우 큐 등록 실패: {response.status_code} - {response.text}")
+                self._last_ok_at = None   # 다음 시도는 연결 검사부터(예전과 같은 '연결할 수 없습니다' 안내)
                 return None
                 
         except Exception as e:
             print(f"❌ 워크플로우 큐 등록 중 예외 발생: {e}")
+            self._last_ok_at = None
             return None
     
     def wait_for_completion(self, prompt_id: str, timeout: int = 300) -> bool:
@@ -130,6 +166,7 @@ class ComfyUIService:
         시간 초과 · 중단 뒤의 정리(cancel_prompt)는 부르는 쪽(generate_image)이 한다."""
         print(f"🔄 워크플로우 완료 대기 시작 (HTTP 폴링): {prompt_id}")
         self.last_error_detail = ""
+        self._completed_entry = None
         start_time = time.monotonic()
         last_progress = 0
         unlimited = not timeout or timeout <= 0
@@ -149,6 +186,7 @@ class ComfyUIService:
 
                     if response.status_code == 200:
                         history = response.json()
+                        self._mark_ok()
 
                         if prompt_id in history:
                             result = history[prompt_id]
@@ -157,6 +195,9 @@ class ComfyUIService:
                             # 완료 상태 확인
                             if status.get('status_str') == 'success':
                                 print("✅ 워크플로우 실행 완료 (HTTP 폴링)")
+                                # ComfyUI 는 outputs 와 status 를 한 번에 기록한다 - 결과 조회가 이 응답을 그대로 쓴다
+                                # (예전엔 /history 를 한 번 더 물었다).
+                                self._completed_entry = (prompt_id, result)
                                 if self.progress_callback:
                                     self.progress_callback(100, 100)
                                 return "success"
@@ -177,6 +218,8 @@ class ComfyUIService:
                     print(f"⚠️ 폴링 체크 실패: {poll_e}")
 
                 # 묻기에 실패하면(엔진이 죽음 · 응답 오류) 예전 간격으로 - 빠른 간격이면 실패 줄이 초당 20개씩 로그를 덮는다
+                if poll_failed:
+                    self._last_ok_at = None
                 interval = self.POLL_INTERVAL_SECONDS if poll_failed else self._poll_interval()
                 if unlimited:
                     delay = interval
@@ -306,28 +349,58 @@ class ComfyUIService:
                 return True
         return False
 
+    def _take_completed_entry(self, prompt_id: str) -> Optional[Dict[str, Any]]:
+        """wait_for_prompt 가 완료를 알아챈 /history 항목(그 prompt_id 의 것일 때만, 한 번만)."""
+        held = getattr(self, "_completed_entry", None)
+        if not held or held[0] != prompt_id:
+            return None
+        self._completed_entry = None
+        return held[1]
+
+    @staticmethod
+    def _has_final_image(entry, preferred_output_node_id) -> bool:
+        # 성공 상태에도 PreviewImage나 다른 노드의 출력만 먼저 올 수 있다.
+        # 선호 노드가 지정됐다면 그 노드의 완성본이 있을 때만 재조회를 생략한다.
+        outputs = entry.get("outputs") if isinstance(entry, dict) else None
+        if not isinstance(outputs, dict):
+            return False
+        for node_id, node in outputs.items():
+            if preferred_output_node_id and str(node_id) != str(preferred_output_node_id):
+                continue
+            if not isinstance(node, dict) or not isinstance(node.get("images"), list):
+                continue
+            if any(isinstance(img, dict) and img.get("filename") and img.get("type", "output") == "output"
+                   for img in node["images"]):
+                return True
+        return False
+
     def get_generation_result(
         self,
         prompt_id: str,
         workflow: Optional[Dict[str, Any]] = None,
         preferred_output_node_id: Optional[str] = None,
+        history_entry: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
         생성 결과를 조회하고, SaveImage/output 결과를 우선하여 반환합니다.
+        history_entry: 완료 확인 때 받은 /history 항목. 선호 출력이 없거나 임시 그림뿐이면 한 번 더 조회한다.
         """
         image_results = []
         try:
-            response = self._http.get(f"{self.server_url}/history/{prompt_id}", timeout=10)
-            
-            if response.status_code != 200:
-                print(f"❌ 생성 결과 조회 실패: {response.status_code}")
-                return []
+            if self._has_final_image(history_entry, preferred_output_node_id):
+                result = history_entry
+            else:
+                response = self._http.get(f"{self.server_url}/history/{prompt_id}", timeout=10)
 
-            history = response.json()
-            if prompt_id not in history:
-                return []
+                if response.status_code != 200:
+                    print(f"❌ 생성 결과 조회 실패: {response.status_code}")
+                    return []
 
-            result = history[prompt_id]
+                history = response.json()
+                if prompt_id not in history:
+                    return []
+
+                result = history[prompt_id]
             outputs = result.get('outputs', {})
             
             node_types = {}
@@ -342,9 +415,11 @@ class ComfyUIService:
             # 1. 이미지를 실제로 생성한 노드들만 후보로 수집합니다.
             candidates = []
             for node_id, node_output in outputs.items():
-                if 'images' in node_output and isinstance(node_output['images'], list):
+                if isinstance(node_output, dict) and isinstance(node_output.get('images'), list):
                     node_type = node_types.get(str(node_id), "")
                     for image_info in node_output['images']:
+                        if not isinstance(image_info, dict) or not image_info.get('filename'):
+                            continue
                         candidates.append({
                             'filename': image_info.get('filename'),
                             'subfolder': image_info.get('subfolder', ''),
@@ -404,6 +479,7 @@ class ComfyUIService:
             )
             
             if response.status_code == 200:
+                self._mark_ok()
                 image = Image.open(BytesIO(response.content))
                 raw_bytes = response.content
                 print(f"✅ 이미지 다운로드 성공: {filename}")
@@ -481,6 +557,7 @@ class ComfyUIService:
             prompt_id,
             workflow=workflow,
             preferred_output_node_id=preferred_output_node_id,
+            history_entry=self._take_completed_entry(prompt_id),
         )
         if not result_infos:
             return {'status': 'error', 'message': '생성 결과 조회 실패'}

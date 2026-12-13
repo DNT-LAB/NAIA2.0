@@ -40,7 +40,7 @@ from core.event_corpus_index import (
 # 집계 청크. 피크 메모리가 이 값에 비례해 상한이 생긴다.
 CHUNK = 50_000
 
-# 결과 캐시: (partition, include, exclude) -> counts 벡터. 검색어 타이핑/페이지 이동마다
+# 결과 캐시: (epoch, partition, include, exclude) -> counts 벡터, 일치 수, 전체 수. 검색어 타이핑/페이지 이동마다
 # 전 코퍼스를 재집계하지 않기 위한 것이다.
 DEFAULT_RESULT_CACHE_ENTRIES = 24
 
@@ -70,7 +70,7 @@ class EventCorpusSearchService:
         cache_entries: int = DEFAULT_RESULT_CACHE_ENTRIES,
     ) -> None:
         self._index = index
-        self._cache: "OrderedDict[tuple, tuple[Any, int]]" = OrderedDict()
+        self._cache: "OrderedDict[tuple, tuple[Any, int, int]]" = OrderedDict()
         self._cache_entries = int(cache_entries)
         self._cache_lock = threading.RLock()
 
@@ -237,6 +237,65 @@ class EventCorpusSearchService:
         search = normalize_tag(payload.get("search"))
 
         index = self._index
+        # invalidate는 매핑을 새 dict로 교체한다. 같은 epoch에서 확보한 참조만으로
+        # 집계와 정렬을 마치므로 긴 연산 동안 색인 잠금을 잡을 필요가 없다.
+        for _ in range(3):
+            epoch = index.epoch
+            try:
+                include, exclude, unknown_exclude = self._resolve_filters(name, raw_include, raw_exclude)
+                cache_key = (epoch, name, tuple(sorted(include)), tuple(sorted(exclude)))
+                cached = self._cache_get(cache_key)
+                if cached is None:
+                    store = index.store(name)
+                    num_tags = index.num_tags
+                    table = index.tag_to_id
+                id_to_tag = index.id_to_tag
+            except (QueryError, CorpusUnavailable) as exc:
+                if index.epoch != epoch:
+                    continue
+                if isinstance(exc, QueryError):
+                    raise
+                raise QueryError("partition_unavailable", str(exc), partition=name) from exc
+            if index.epoch == epoch:
+                break
+        else:
+            raise QueryError("partition_unavailable", f"partition not available: {name}", partition=name)
+
+        if cached is None:
+            inc_ids = [table[t] for t in include]
+            exc_ids = [table[t] for t in exclude]
+            sel = self._select(store, inc_ids, exc_ids)
+            num_events = int(getattr(store, "num_events", 0) or 0)
+            match_count = num_events if sel is None else int(sel.size)
+            try:
+                counts = self._tag_counts(store, sel, num_tags, should_abort=should_abort)
+            except _Aborted:
+                raise QueryError("aborted", "superseded by a newer query")
+            self._cache_put(cache_key, (counts, match_count, num_events))
+        else:
+            counts, match_count, num_events = cached
+
+        rows = self._rank(counts, include, exclude, search, id_to_tag)
+        total = len(rows)
+        page = rows[offset:offset + limit]
+
+        return {
+            "ok": True,
+            "partition": name,
+            "matchCount": match_count,
+            "totalEvents": num_events,
+            "tags": page,
+            "tagTotal": total,
+            "hasMore": offset + len(page) < total,
+            "warnings": (
+                {"unknownExclude": unknown_exclude} if unknown_exclude else {}
+            ),
+        }
+
+    def _resolve_filters(
+        self, name: str, raw_include: list[str], raw_exclude: list[str],
+    ) -> tuple[list[str], list[str], list[str]]:
+        index = self._index
         status = index.status()
         if status["state"] != "ready":
             raise QueryError(
@@ -266,66 +325,20 @@ class EventCorpusSearchService:
         conflict = sorted(set(include) & set(exclude))
         if conflict:
             raise QueryError("conflicting_tags", "tag is both included and excluded", tags=conflict)
+        return include, exclude, unknown_exclude
 
-        try:
-            store = index.store(name)
-        except CorpusUnavailable as exc:
-            raise QueryError("partition_unavailable", str(exc), partition=name) from exc
-
-        num_tags = index.num_tags
-        table = index.tag_to_id
-        inc_ids = [table[t] for t in include]
-        exc_ids = [table[t] for t in exclude]
-
-        # 캐시 키에 epoch 를 넣는다. 계산 중 invalidate() 가 지나가면 구 코퍼스 결과가
-        # 새 캐시에 되살아나 새 store 의 totalEvents 와 섞이거나, 태그 ID 매핑이 바뀐 뒤
-        # 엉뚱한 태그에 counts 가 붙는다.
-        epoch = index.epoch
-        cache_key = (epoch, name, tuple(sorted(include)), tuple(sorted(exclude)))
-        cached = self._cache_get(cache_key)
-        if cached is None:
-            sel = self._select(store, inc_ids, exc_ids)
-            num_events = int(getattr(store, "num_events", 0) or 0)
-            match_count = num_events if sel is None else int(sel.size)
-            try:
-                counts = self._tag_counts(store, sel, num_tags, should_abort=should_abort)
-            except _Aborted:
-                raise QueryError("aborted", "superseded by a newer query")
-            if index.epoch == epoch:
-                self._cache_put(cache_key, (counts, match_count))
-        else:
-            counts, match_count = cached
-            num_events = int(getattr(store, "num_events", 0) or 0)
-
-        rows = self._rank(counts, include, exclude, search)
-        total = len(rows)
-        page = rows[offset:offset + limit]
-
-        return {
-            "ok": True,
-            "partition": name,
-            "matchCount": match_count,
-            "totalEvents": num_events,
-            "tags": page,
-            "tagTotal": total,
-            "hasMore": offset + len(page) < total,
-            "warnings": (
-                {"unknownExclude": unknown_exclude} if unknown_exclude else {}
-            ),
-        }
-
+    @staticmethod
     def _rank(
-        self,
         counts: Any,
         include: Iterable[str],
         exclude: Iterable[str],
         search: str,
+        id_to_tag: dict[int, str],
     ) -> list[dict[str, Any]]:
         """빈도 내림차순 + 태그 오름차순.
 
         tie-break 가 계약에 없으면 페이지네이션 순서가 비결정적이 된다.
         """
-        id_to_tag = self._index.id_to_tag
         skip = set(include) | set(exclude)
         nonzero = np.nonzero(counts)[0]
         rows: list[tuple[int, str]] = []
@@ -343,15 +356,17 @@ class EventCorpusSearchService:
     # 결과 캐시
     # ------------------------------------------------------------------
 
-    def _cache_get(self, key: tuple) -> tuple[Any, int] | None:
+    def _cache_get(self, key: tuple) -> tuple[Any, int, int] | None:
         with self._cache_lock:
             value = self._cache.get(key)
             if value is not None:
                 self._cache.move_to_end(key)
             return value
 
-    def _cache_put(self, key: tuple, value: tuple[Any, int]) -> None:
+    def _cache_put(self, key: tuple, value: tuple[Any, int, int]) -> None:
         with self._cache_lock:
+            if self._index.epoch != key[0]:
+                return
             self._cache[key] = value
             self._cache.move_to_end(key)
             while len(self._cache) > self._cache_entries:

@@ -207,11 +207,9 @@ const MODULE_REGISTRY = {
     category: 'assistant_tools',
     action: 'artist_tags',
   },
-  // LoRA 학습 준비(사용자 결정 2026-12-05 = 최소 진입로) - 학습 요구사항을 보여 주고 ComfyUI 주소를 점검하는 떠 있는 창
-  // (loraTrainCheckPanel). 학습 노드는 사용자가 자기 ComfyUI 에 설치한다.
   lora_train: {
-    label: 'LoRA 학습 준비',
-    title: 'LoRA 학습 준비 - 학습 요구사항을 보고 ComfyUI 주소를 점검합니다',
+    label: 'LoRA 학습 태그 정제',
+    title: '생성물의 긍정 프롬프트에서 학습용 general 태그만 추출합니다',
     category: 'assistant_tools',
     action: 'lora_train',
   },
@@ -337,6 +335,9 @@ export function createModuleLauncher({
   let updateQueued = false;
   let tooltipEl = null;
   let tooltipOwner = null;
+  // 안내가 떠 있는 동안만 창 크기 · 스크롤을 듣는다(P3). 프레임당 한 번만 다시 앉힌다.
+  let tooltipViewportTracking = false;
+  let tooltipRepositionFrame = 0;
   let eventStreamState = {active: false};
   // Extensions 퀵 버튼(placement=카테고리)이 주입하는 동적 항목.
   // [{id, label, title, category: 'prompt_tools'|'assistant_tools', enabled}]
@@ -376,6 +377,47 @@ export function createModuleLauncher({
     tooltipEl.style.top = `${Math.round(top)}px`;
   }
 
+  // 키보드(focusin)로 띄운 안내는 루트 pointermove 가 오지 않아 창 크기가 바뀌어도 예전 좌표에 남았다
+  // (P3 · 2026-12-13: 1562x687 -> 800x500 에서 단추는 (192,343) 으로 갔는데 안내는 (300,494) 에 남아
+  // 28px 중 22px 이 잘렸다). 떠 있는 동안 resize · scroll 이 오면 지금 단추 자리로 다시 앉히고,
+  // 단추가 사라졌거나(DOM 제거 · 숨김) 화면 밖이면 닫는다.
+  function isTooltipTargetOnScreen(target) {
+    // DOM 에서 끊어졌거나 display:none 인 단추는 원점의 0x0 상자를 돌려준다 - 아래 검사가 '화면 밖' 으로 본다.
+    const rect = target.getBoundingClientRect();
+    const win = document.defaultView;
+    const viewportWidth = document.documentElement.clientWidth || win.innerWidth;
+    const viewportHeight = document.documentElement.clientHeight || win.innerHeight;
+    return rect.bottom > 0 && rect.right > 0 && rect.top < viewportHeight && rect.left < viewportWidth;
+  }
+
+  function onTooltipViewportChange() {
+    if (!tooltipOwner || tooltipRepositionFrame) return;
+    tooltipRepositionFrame = document.defaultView.requestAnimationFrame(() => {
+      tooltipRepositionFrame = 0;
+      const target = tooltipOwner;
+      if (!target) return;
+      if (isTooltipTargetOnScreen(target)) positionTooltip(target);
+      else hideTooltip();
+    });
+  }
+
+  function trackTooltipViewport(on) {
+    if (tooltipViewportTracking === on) return;
+    tooltipViewportTracking = on;
+    const win = document.defaultView;
+    if (on) {
+      win.addEventListener('resize', onTooltipViewportChange);
+      win.addEventListener('scroll', onTooltipViewportChange, true);
+      return;
+    }
+    win.removeEventListener('resize', onTooltipViewportChange);
+    win.removeEventListener('scroll', onTooltipViewportChange, true);
+    if (tooltipRepositionFrame) {
+      win.cancelAnimationFrame(tooltipRepositionFrame);
+      tooltipRepositionFrame = 0;
+    }
+  }
+
   function showTooltip(target) {
     if (!target || !root?.contains(target)) return;
     const text = target.dataset.moduleTooltip || '';
@@ -384,6 +426,7 @@ export function createModuleLauncher({
     tooltipOwner = target;
     tooltip.textContent = text;
     tooltip.classList.add('open');
+    trackTooltipViewport(true);
     document.defaultView.requestAnimationFrame(() => {
       if (tooltipOwner === target) positionTooltip(target);
     });
@@ -392,6 +435,7 @@ export function createModuleLauncher({
   function hideTooltip(target = null) {
     if (target && tooltipOwner && target !== tooltipOwner) return;
     tooltipOwner = null;
+    trackTooltipViewport(false);
     if (tooltipEl) tooltipEl.classList.remove('open');
   }
 

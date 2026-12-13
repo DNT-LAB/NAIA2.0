@@ -23,6 +23,12 @@ export function createInstantWildcardPanel({
     return lastState ? lastState.current_key : '';
   }
 
+  // 확인 창 앞에서 잡아 둔 대상(파일 · 키)이 지금 상태의 것과 같은가. 상태에는 판 번호가 없어
+  // 파일과 키 값으로 비교한다(같은 파일 · 키로 다시 그려진 것은 같은 대상이다).
+  function sameTarget(file, key) {
+    return currentFile() === file && currentKey() === key;
+  }
+
   function renderFileOption(file) {
     return `<option value="${attr(file.name)}" ${file.selected ? 'selected' : ''}>${escHtml(file.group)} (${file.count})</option>`;
   }
@@ -132,6 +138,8 @@ export function createInstantWildcardPanel({
   }
 
   async function rename() {
+    // 입력 창을 띄우기 전에 파일 · 키를 함께 잡는다. 명령은 잡아 둔 값으로만 만든다.
+    const file = currentFile();
     const oldKey = currentKey();
     if (!oldKey) return;
     const newKey = await Promise.resolve(promptDialog('New key name', {
@@ -141,14 +149,20 @@ export function createInstantWildcardPanel({
       defaultValue: oldKey,
     }));
     if (!newKey || newKey === oldKey) return;
+    if (!sameTarget(file, oldKey)) {
+      if (showToast) showToast('이름을 입력하는 사이 선택한 항목이 바뀌어 이름 변경을 취소합니다.', 'error');
+      return;
+    }
     setModuleParam('instant_wildcard', 'rename', JSON.stringify({
-      file: currentFile(),
+      file,
       old_key: oldKey,
       new_key: newKey,
     }));
   }
 
   async function deleteCurrent() {
+    // 확인 창을 띄우기 전에 파일 · 키를 함께 잡는다. 명령은 잡아 둔 값으로만 만든다.
+    const file = currentFile();
     const key = currentKey();
     if (!key) return;
     const confirmed = await Promise.resolve(confirmDialog(`Delete '${key}'?`, {
@@ -157,8 +171,12 @@ export function createInstantWildcardPanel({
       cancelText: '취소',
     }));
     if (!confirmed) return;
+    if (!sameTarget(file, key)) {
+      if (showToast) showToast('확인하는 사이 선택한 항목이 바뀌어 삭제를 취소합니다.', 'error');
+      return;
+    }
     setModuleParam('instant_wildcard', 'delete', JSON.stringify({
-      file: currentFile(),
+      file,
       key,
     }));
   }

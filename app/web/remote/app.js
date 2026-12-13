@@ -282,6 +282,7 @@ let cloudflaredControls = null;
 let generationProgress = null;
 let setupController = null;
 let naiAccountPanel = null;
+let pendingAccountUsage = null;
 window.__naiaSetupControllerReady = false;
 let promptDrawerControl = null;
 let eventPresetPanel = null;
@@ -357,8 +358,15 @@ function initNaiaTitleTooltips() {
       if (owner === element) hideTooltip();
       return;
     }
+    const adopted = element.dataset.naiaTitle;
     element.dataset.naiaTitle = title;
-    if (!element.getAttribute('aria-label')) element.setAttribute('aria-label', title);
+    // aria-label 이 없거나, **앞선 title 에서 베껴 온 것**이면 새 설명으로 맞춘다. 예전에는 없을 때만 채워서,
+    // 설명이 바뀌는 단추(`Seed 고정: 꺼짐` -> `켜짐`)의 접근성 이름이 첫 값에 굳었다(감사 2026-12-13).
+    // 원래 있던 aria-label(= 화면이 직접 단 이름)은 건드리지 않는다.
+    const aria = element.getAttribute('aria-label');
+    if (!aria || (adopted !== undefined && aria === adopted)) {
+      if (aria !== title) element.setAttribute('aria-label', title);
+    }
   };
 
   const scanTitles = root => {
@@ -468,15 +476,29 @@ function initNaiaTitleTooltips() {
     const delay = (isGuide && !isGuideButton) ? GUIDE_SHOW_DELAY : (thumb ? THUMB_SHOW_DELAY : 0);
     if (delay) {
       pendingTarget = target;
-      showTimer = setTimeout(open, delay);
+      showTimer = setTimeout(() => {
+        // **예약한 대상을 아직 가리키고 있을 때만 연다**(F2 · 2026-12-13). 예전에는 DOM 연결만 보고 열어서,
+        // 이미 떠난 대상(이벤트 맵에 포커스를 둔 채 Memo 를 90ms 스치고 나감)의 안내가 700ms 뒤에 떠 남았다.
+        // 이탈 처리기가 예약을 못 거둔 경우의 마지막 확인이다 - 포인터가 위에 있거나 포커스를 쥐고 있어야 한다.
+        if (!target.matches(':hover') && !target.contains(document.activeElement)) {
+          cancelPending();
+          return;
+        }
+        open();
+      }, delay);
     } else {
       open();
     }
   };
 
+  // 표시 중인 대상(owner)과 대기 대상(pendingTarget)은 따로 거둔다(F2 · 2026-12-13).
+  // ⚠️ 예전에는 "소유자와 다르다" 며 **예약을 거두기 전에** 돌아서서, 다른 안내가 떠 있는 동안 스친
+  //    대상의 예약이 살아남아 뒤늦게 열렸다(그 안내는 소유자가 이미 떠난 뒤라 클릭 · Esc 로도 안 닫혔다).
+  //    대상을 주면: 그 대상의 예약만 거두고(소유자가 누구든), 그 대상이 소유자일 때만 닫는다.
+  //    대상이 없으면(resize · scroll · DOM 제거): 둘 다 거둔다.
   const hideTooltip = target => {
+    if (!target || target === pendingTarget) cancelPending();
     if (target && owner && target !== owner) return;
-    cancelPending();
     owner = null;
     tooltip.classList.remove('open');
   };
@@ -1084,7 +1106,7 @@ import('./js/features/artistLinkPanel.mjs?v=20261206-bypassanima2')
   .catch(error => {
     console.error('Failed to initialize artist link panel', error);
   });
-const artistThumbReady = import('./js/features/artistThumbTab.mjs?v=20261114-pause1')
+const artistThumbReady = import('./js/features/artistThumbTab.mjs?v=20261213-audit')
   .then(({createArtistThumbController}) => {
     artistThumbControl = createArtistThumbController({
       document,
@@ -1149,7 +1171,7 @@ const artistThumbReady = import('./js/features/artistThumbTab.mjs?v=20261114-pau
   .catch(error => {
     console.error('Failed to initialize Artist Thumb tab module', error);
   });
-const characterViewerReady = import('./js/features/characterViewerTab.mjs?v=20261022-chw1')
+const characterViewerReady = import('./js/features/characterViewerTab.mjs?v=20261213-audit')
   .then(({createCharacterViewerController}) => {
     characterViewerControl = createCharacterViewerController({
       document,
@@ -1710,7 +1732,7 @@ import('./js/features/fastSearch.mjs?v=20260928-review2')
   .catch(error => console.error('Failed to initialize Fast Search', error));
 // Ctrl+E 이벤트 맵. 핀을 쌓아 함께 달린 태그를 따라간다. **삽입과 복사 둘 다** 한다 -
 // Fast Search 와 계약이 다르다(사용자 지시 2026-09-11). 삽입은 Tag Search 와 같은 커서 삽입.
-import('./js/features/eventMapPanel.mjs?v=20261123-pins2')
+import('./js/features/eventMapPanel.mjs?v=20261213-audit')
   .then(({initEventMap}) => {
     window.eventMap = initEventMap({
       // 색인을 받고 나면 Draft 의 '색인 없음' 을 새로 묻는다(알약 툴팁 · 켜기).
@@ -1772,7 +1794,7 @@ function syncPermanentExcludeField(text) {
 }
 // Draft Mode(사용자 구상 2026-11-07) - 투명 BG 옆 [Draft]. 메인 칸을 포함 · 제외 · Extra 칩 판으로 바꾼다. 상태 · 셈 · 뽑기는
 // 서버(/api/event-map/draft*)가 하고, 판은 서버가 보낸 스냅숏을 그린다. 메인 칸 글은 서버가 확정한 글로 늘 맞춘다(재검수 C3).
-import('./js/features/draftMode.mjs?v=20261202-xmode2')
+import('./js/features/draftMode.mjs?v=20261213-audit')
   .then(({initDraftMode}) => {
     window.draftMode = initDraftMode({
       host: promptEdit ? promptEdit.closest('.prompt-highlight-wrap') : null,
@@ -1920,7 +1942,7 @@ const resultHistoryReady = import('./js/features/resultHistory.mjs?v=20261123-no
   .catch(error => {
     console.error('Failed to initialize result history module', error);
   });
-const resultEnhanceReady = import('./js/features/resultEnhance.mjs?v=20260903-mobile1')
+const resultEnhanceReady = import('./js/features/resultEnhance.mjs?v=20261213-audit')
   .then(({createResultEnhanceController}) => {
     resultEnhance = createResultEnhanceController({
       document,
@@ -1932,6 +1954,7 @@ const resultEnhanceReady = import('./js/features/resultEnhance.mjs?v=20260903-mo
       getWebUiHiresSettings: () => getWebUiResultEnhanceSettings(),
       setWebUiHiresSetting: (key, value) => setWebUiResultEnhanceSetting(key, value),
       getWebUiHiresUpscalerOptions: () => getWebUiResultEnhanceUpscalerOptions(),
+      getDisplayedSourcePath: () => (preview?.dataset?.source === 'current' ? String(preview.dataset.path || '') : ''),
     });
     if (pendingResultEnhanceConfig) resultEnhance.setConfig(pendingResultEnhanceConfig);
   })
@@ -1948,7 +1971,7 @@ function callResultImageAction(methodName, ...args) {
   return method(...args);
 }
 
-const resultImageActionsReady = import('./js/features/resultImageActions.mjs?v=20261206-dropslop')
+const resultImageActionsReady = import('./js/features/resultImageActions.mjs?v=20261213-audit')
   .then(({createResultImageActions}) => {
     resultImageActions = createResultImageActions({
       document,
@@ -1984,13 +2007,14 @@ const resultImageActionsReady = import('./js/features/resultImageActions.mjs?v=2
       onLoadPrompt,
       applyMetadataSettings,
       switchRightTab,
+      onPendingChange: () => updateNaiDirectorButton(),
     });
     resultImageActions.bindDragSource();
   })
   .catch(error => {
     console.error('Failed to initialize result image actions module', error);
   });
-const metadataViewerReady = import('./js/features/metadataViewer.mjs?v=20261123-loadgate')
+const metadataViewerReady = import('./js/features/metadataViewer.mjs?v=20261213-audit')
   .then(({createMetadataViewer}) => {
     metadataViewer = createMetadataViewer({
       document,
@@ -2282,6 +2306,10 @@ import('./js/features/downloadDock.mjs?v=20261022-dock1')
     }, 15000);
   })
   .catch(error => console.error('Failed to initialize download dock module', error));
+// Tools & Assistants 줄의 더보기(⋯)(사용자 지정 2026-12-13) - 줄이 모자랄 때만 넘치는 칩을 메뉴로 옮긴다.
+import('./js/features/assistantsOverflow.mjs?v=20261213-more')
+  .then(({createAssistantsOverflow}) => createAssistantsOverflow({document, window}))
+  .catch(error => console.error('Failed to initialize assistants overflow module', error));
 // 모바일 전체화면(사용자 지시 2026-10-30) - 히스토리 머리줄의 ⛶. 랜덤 · 생성 · 자동은 진짜 단추의 거울이다.
 import('./js/features/mobileFullscreen.mjs?v=20261030-mfs4')
   .then(({createMobileFullscreen}) => createMobileFullscreen({document, window}))
@@ -2398,7 +2426,7 @@ let interactiveAssetsPanel = null;
 let interactiveScenePanel = null;
 // Interactive 전용 캐릭터 레퍼런스. NAI 모듈과 상태가 독립이다.
 let interactiveReferencePanel = null;
-const interactiveReferenceReady = import('./js/features/interactiveReferencePanel.mjs?v=20260805-iref4')
+const interactiveReferenceReady = import('./js/features/interactiveReferencePanel.mjs?v=20261213-audit')
   .then(({createInteractiveReferencePanel}) => {
     interactiveReferencePanel = createInteractiveReferencePanel({
       document, escHtml, showToast,
@@ -2420,7 +2448,7 @@ const interactivePanelReady = import('./js/features/interactivePanel.mjs?v=20261
       onEventCorpusStatusResult, onEventCorpusQueryResult, resetEventCorpusClient,
     } = await import('./js/features/eventCorpusClient.mjs?v=20260723-ia1');
     const {createInteractiveAutocomplete} =
-      await import('./js/features/interactiveAutocomplete.mjs?v=20260724-iac1');
+      await import('./js/features/interactiveAutocomplete.mjs?v=20261213-audit');
     const {createInteractiveAssetsPanel} =
       await import('./js/features/interactiveAssetsPanel.mjs?v=20260823-thumbrev1');
     eventCorpusHandlers = {onStatus: onEventCorpusStatusResult, onQuery: onEventCorpusQueryResult};
@@ -2956,7 +2984,7 @@ const setupControllerReady = import('./js/features/setupController.mjs?v=2026092
     });
     window.__naiaSetupControllerReady = true;
     // 계정 패널은 설정 대화상자를 열 수 있어야 해서 setupController 뒤에 만든다.
-    return import('./js/features/naiAccountPanel.mjs?v=20261022-extra3')
+    return import('./js/features/naiAccountPanel.mjs?v=20261213-usage')
       .then(({createNaiAccountPanel}) => {
         naiAccountPanel = createNaiAccountPanel({
           document,
@@ -2970,6 +2998,10 @@ const setupControllerReady = import('./js/features/setupController.mjs?v=2026092
             setupController.switchSetupTab('nai');
           },
         });
+        if (pendingAccountUsage) {
+          naiAccountPanel.onUsageUpdate(pendingAccountUsage);
+          pendingAccountUsage = null;
+        }
         naiAccountPanel.requestAccounts();
       })
       .catch(error => console.error('Failed to initialize NAI account panel', error));
@@ -2989,7 +3021,7 @@ const grokConnectPanelReady = import('./js/features/grokConnectPanel.mjs?v=20260
   });
 // --- Grok I2I 모달 (제거 가능): 우클릭 → 이미지 변형 ---
 let grokI2iModal = null;
-const grokI2iModalReady = import('./js/features/grokI2iModal.mjs?v=20260602-grok14')
+const grokI2iModalReady = import('./js/features/grokI2iModal.mjs?v=20261213-audit')
   .then(({createGrokI2iModal}) => {
     grokI2iModal = createGrokI2iModal({document, getWs: () => ws, WebSocket, showToast, escHtml});
   })
@@ -3047,7 +3079,7 @@ const grokVideoHistoryReady = import('./js/features/grokVideoHistory.mjs?v=20260
     console.error('Failed to initialize grok video history module', error);
   });
 let dataMigrationPanel = null;
-const dataMigrationReady = import('./js/features/dataMigrationPanel.mjs?v=20260606-migration7')
+const dataMigrationReady = import('./js/features/dataMigrationPanel.mjs?v=20261213-audit')
   .then(({createDataMigrationPanel}) => {
     dataMigrationPanel = createDataMigrationPanel({document, showToast});
   })
@@ -3300,7 +3332,7 @@ const characterPanelReady = import('./js/features/characterPanel.mjs?v=20261021-
 // ⚠️ `?v=` 는 이 파일을 고칠 때마다 **함께 바꾼다.** 안 바꾸면 브라우저가 옛
 //    모듈을 계속 쓴다 - 서버가 새 코드를 줘도 import 는 URL 로 캐시된다(실측:
 //    ResizeObserver 를 넣었는데 새로고침해도 안 붙었다).
-const characterQuickPanelReady = import('./js/features/characterQuickPanel.mjs?v=20261130-nw')
+const characterQuickPanelReady = import('./js/features/characterQuickPanel.mjs?v=20261213-audit')
   .then(({createCharacterQuickPanel}) => {
     characterQuickPanel = createCharacterQuickPanel({
       document, escHtml,
@@ -3338,7 +3370,7 @@ const characterQuickPanelReady = import('./js/features/characterQuickPanel.mjs?v
   });
 // REF & VIBE - Character Reference · Vibe Transfer 를 한 창에서(사용자 지시 2026-10-23). 런처 단추 · 결과 우클릭 ·
 // 메타데이터 복원 · 요약 칩은 전부 openModule 을 지나고, openModule 이 이 창으로 돌린다.
-const refVibeWindowReady = import('./js/features/refVibeWindow.mjs?v=20261130-rv2')
+const refVibeWindowReady = import('./js/features/refVibeWindow.mjs?v=20261212-r2')
   .then(({createRefVibeWindow}) => {
     refVibeWindow = createRefVibeWindow({
       document, window, escHtml, setModuleParam,
@@ -3631,7 +3663,7 @@ const wildcardManagerPanelReady = import('./js/features/wildcardManagerPanel.mjs
   .catch(error => {
     console.error('Failed to initialize wildcard manager panel module', error);
   });
-const instantWildcardPanelReady = import('./js/features/instantWildcardPanel.mjs?v=20260512-api-dialog-fallback1')
+const instantWildcardPanelReady = import('./js/features/instantWildcardPanel.mjs?v=20261213-audit')
   .then(({createInstantWildcardPanel}) => {
     instantWildcardPanel = createInstantWildcardPanel({
       document,
@@ -5166,7 +5198,7 @@ const paramFlags   = $('paramFlags');
 const paramEls = {
   model: $('pModel'), sampler: $('pSampler'), scheduler: $('pScheduler'),
   resolution: $('pResolution'), steps: $('pSteps'), cfg_scale: $('pCfgScale'),
-  cfg_rescale: $('pCfgRescale'), seed: $('pSeed'),
+  cfg_rescale: $('pCfgRescale'), rescale_cfg: $('pRescaleCfg'), seed: $('pSeed'),
   hr_scale: $('pHrScale'), hr_upscaler: $('pHrUpscaler'),
   denoising_strength: $('pDenoise'), hires_steps: $('pHiresSteps'), hr_cfg: $('pHrCfg'),
 };
@@ -5892,6 +5924,8 @@ const wsMessageHandlers = {
     if (extensionsPanel) extensionsPanel.onApiModeChanged?.();
   },
   result_enhance_state: m => { if (resultEnhance) resultEnhance.handleState(m); },
+  result_upscale_state: m => { resultImageActions?.handleActionState?.('upscale', m); },
+  result_outpaint_state: m => { resultImageActions?.handleActionState?.('outpaint', m); },
   grok_i2i_state: m => { if (grokI2iModal) grokI2iModal.onState(m); },
   nai_director_state: m => { if (naiDirectorModal) naiDirectorModal.onState(m); },
   grok_i2v_state: m => { if (grokI2vModal) grokI2vModal.onState(m); },
@@ -6055,7 +6089,8 @@ const remoteWsClientReady = import('./js/core/remoteWsClient.mjs?v=20260829-mark
         socket.send = data => {
           if (typeof data === 'string' && data.startsWith('{')) {
             const payload = JSON.parse(data);
-            if (temporarySearchPreview?.isRestoring()) return;
+            // 보내지 않고 삼킨 것을 false 로 알린다(진짜 WebSocket.send 는 undefined) - 결과 보정 잠금이 끝 상태를 기다리며 남지 않게.
+            if (temporarySearchPreview?.isRestoring()) return false;
             payload._search_workspace = temporarySearchWorkspace;
             data = JSON.stringify(payload);
           }
@@ -6112,6 +6147,9 @@ const remoteWsClientReady = import('./js/core/remoteWsClient.mjs?v=20260829-mark
         if (window._randomTimeout) { clearTimeout(window._randomTimeout); window._randomTimeout = null; }
         if (typeof btnRnd !== 'undefined' && btnRnd) btnRnd.disabled = false;
         if (typeof stopRndTimer === 'function') stopRndTimer();  // Auto Boost 경과시간 라벨 복원(Codex INFO)
+        // 결과 보정(Upscale · Outpaint · Enhance) 잠금 - 끊긴 요청의 끝은 이 소켓으로 오지 않는다(겹침은 서버가 합친다).
+        resultImageActions?.resetPendingActions?.();
+        resultEnhance?.resetPending?.();
       },
     });
   })
@@ -9157,7 +9195,7 @@ function openOutputSearch(scope = 'session') {
   if (outputSearchWindow) { outputSearchWindow.toggle(scope); return; }
   if (outputSearchLoading) return;
   // 이번 세션의 손(삭제 · 저장 · 메인에 띄우기 · 바인딩)은 히스토리 컨트롤러가 쥔다 - 그것이 뜬 뒤에 만든다.
-  outputSearchLoading = Promise.all([import('./js/features/outputSearchWindow.mjs?v=20261209-histacts'), resultHistoryReady])
+  outputSearchLoading = Promise.all([import('./js/features/outputSearchWindow.mjs?v=20261213-audit'), resultHistoryReady])
     .then(([{createOutputSearchWindow}]) => {
       outputSearchWindow = createOutputSearchWindow({
         document, window, showToast,
@@ -9235,7 +9273,8 @@ function fetchImageMeta(url) {
   }
   return promise;
 }
-const METADATA_SETTING_KEYS = ['resolution', 'steps', 'cfg_scale', 'cfg_rescale', 'seed', 'sampler', 'scheduler', 'model',
+const METADATA_SETTING_KEYS = ['resolution', 'steps', 'cfg_scale', 'cfg_rescale', 'rescale_cfg', 'seed',
+  'sampler', 'scheduler', 'model',
   'enable_hr', 'hr_scale', 'hr_upscaler', 'denoising_strength', 'hires_steps', 'hr_cfg', 'sm', 'sm_dyn', 'VAR+'];
 async function buildImageLoadPayload(ref) {
   if (!ref?.metadataUrl) throw new Error('불러올 메타데이터가 없습니다.');
@@ -9525,7 +9564,9 @@ function updateNaiDirectorButton() {
   const upscaleBtn = $('resultUpscaleBtn');
   if (upscaleBtn) {
     upscaleBtn.disabled = !naiConfigured
-      || (currentMode || modeSelect?.value || '') !== 'NAI';
+      || (currentMode || modeSelect?.value || '') !== 'NAI'
+      // 누른 Upscale 이 끝나기 전에는 다시 못 누른다(연타 = 연쇄 · 이중 과금 · 감사 2026-12-13).
+      || !!resultImageActions?.isActionPending?.('upscale');
   }
   // 인페인트도 NAI 전용이다(라우트가 그렇게 막는다). 다만 계정 등록이 아니라
   // **결과 이미지가 있는지**가 조건이다 - 없으면 열어도 보여 줄 게 없다.
@@ -9891,6 +9932,7 @@ function applyMetadataSettings(payload, options = {}) {
     ['steps', params.steps],
     ['cfg_scale', params.cfg_scale],
     ['cfg_rescale', params.cfg_rescale],
+    ['rescale_cfg', params.rescale_cfg],
     ['seed', params.seed],
     ['sampler', params.sampler],
     ['scheduler', params.scheduler],
@@ -11547,6 +11589,24 @@ function setOption(key, value) {
     applyOptionState(key, next);
     return;
   }
+  if (optionExtras?.owns(key)) {
+    // 서버 답을 기다리는 동안 두 Enter가 같이 켜지면 먼저 검사하는 [생성]으로 잘못 나간다.
+    // 전송에 성공한 뒤 화면도 enforce_extension_option_rules와 함께 바꾼다. 다음 options가 최종값이다.
+    if (key === 'enter_random_generate' && next && !getOptionChecked('generate_on_random')) return;
+    try {
+      if (!ws || ws.readyState !== WebSocket.OPEN) throw new Error('offline');
+      ws.send(JSON.stringify({type: 'set_option', key, value: next}));
+    } catch {
+      showToast('확장 기능을 변경하지 못했습니다. 연결을 확인해 주세요.', 'error');
+      return;
+    }
+    if (key === 'enter_random_generate' && next) applyOptionState('enter_to_generate', false);
+    if ((key === 'enter_to_generate' && next) || (key === 'generate_on_random' && !next)) {
+      applyOptionState('enter_random_generate', false);
+    }
+    applyOptionState(key, next);
+    return;
+  }
   if (!applyOptionState(key, next, {clearPending: false})) return;
   if (ws && ws.readyState === WebSocket.OPEN) {
     const payload = {type: 'set_option', key, value: next};
@@ -12465,6 +12525,7 @@ function onNaiUsageUpdate(m) {
   const pill = $('naiUsagePill');
   const value = $('naiUsageValue');
   if (naiAccountPanel) naiAccountPanel.onUsageUpdate(m);
+  else pendingAccountUsage = m;
   // 무료 풀이 말랐는가. 값이 안 오면(옛 백엔드·조회 실패) **경고하지 않는다** -
   // 모르는 것을 소진으로 읽으면 멀쩡한 무료 생성에 가짜 금액이 뜬다.
   const nextExhausted = !!(m && m.quota_exhausted);
@@ -13320,7 +13381,7 @@ async function peReweightArtist({artist, weight = 1, sources = []} = {}) {
   return `${changed.join(' · ')} 의 ${name} 가중치를 ${shown} 로 바꿨습니다 - 다음 Random 부터 나갑니다`;
 }
 
-// [자동화 / 고급 기능] > [LoRA 학습 준비](사용자 결정 2026-12-05) - 요구사항 + ComfyUI 주소 점검 창. 처음 누를 때 불러온다.
+// 생성물의 학습용 general 태그를 추출하는 창은 처음 열 때 불러온다.
 let loraTrainPanel = null;
 let loraTrainPanelLoading = null;
 function openLoraTrainTool() {
@@ -13329,7 +13390,7 @@ function openLoraTrainTool() {
     return;
   }
   if (loraTrainPanelLoading) return;
-  loraTrainPanelLoading = import('./js/features/loraTrainCheckPanel.mjs?v=20261205-entry')
+  loraTrainPanelLoading = import('./js/features/loraTrainCheckPanel.mjs?v=20261212-general')
     .then(({createLoraTrainCheckPanel}) => {
       loraTrainPanel = createLoraTrainCheckPanel({
         document,
@@ -13340,8 +13401,8 @@ function openLoraTrainTool() {
       return loraTrainPanel.open();
     })
     .catch(error => {
-      console.error('Failed to open LoRA train check panel', error);
-      showToast('LoRA 학습 준비 창을 열지 못했습니다', 'error');
+      console.error('Failed to open LoRA caption panel', error);
+      showToast('LoRA 학습 태그 정제 창을 열지 못했습니다', 'error');
     })
     .finally(() => { loraTrainPanelLoading = null; });
 }
@@ -13484,7 +13545,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261212-tools')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261213-tip')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,
@@ -13639,7 +13700,7 @@ const promptEngineeringWindowReady = peUsesWindow
       console.error('Failed to initialize prompt engineering window', error);
     })
   : Promise.resolve();
-const promptEngineeringPanelReady = import('./js/features/promptEngineeringPanel.mjs?v=20261207-eyesync')
+const promptEngineeringPanelReady = import('./js/features/promptEngineeringPanel.mjs?v=20261212-r1')
   .then(({createPromptEngineeringPanel}) => {
     promptEngineeringPanelControl = createPromptEngineeringPanel({
       document,
@@ -13658,7 +13719,7 @@ const promptEngineeringPanelReady = import('./js/features/promptEngineeringPanel
   .catch(error => {
     console.error('Failed to initialize Prompt Engineering panel module', error);
   });
-const promptEngineeringActionsReady = import('./js/features/promptEngineeringActions.mjs?v=20261206-dbw2')
+const promptEngineeringActionsReady = import('./js/features/promptEngineeringActions.mjs?v=20261212-r1')
   .then(({createPromptEngineeringActions}) => {
     promptEngineeringActions = createPromptEngineeringActions({
       document,
@@ -14322,7 +14383,7 @@ const boostV2PanelReady = import('./js/features/boostV2Panel.mjs?v=20261017-auxf
   .catch(error => {
     console.error('Failed to initialize Boost v2 panel module', error);
   });
-const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261206-dbw2')
+const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261212-r1')
   .then(({createPromptEngineeringPopupRenderers}) => {
     promptEngineeringPopupRenderers = createPromptEngineeringPopupRenderers({
       renderBoostV2: (host, m) => { if (boostV2Panel) boostV2Panel.render(host, m); },
@@ -16597,9 +16658,9 @@ function peAuxInWindow(panel) {
   return Boolean(panel && panel.closest && panel.closest('.dragpanel'));
 }
 
-// 보조 창의 처음 높이 - 내용 높이(실측 2026-10-15: Add 251 · e621 344 · AI 부스트 439 · Danbooru 515)에 맞춘다.
+// 보조 창의 처음 높이. e621은 v2의 태그 상한과 저장 버튼까지 보이게 한다.
 // Setting & Preview · Manage 는 내용이 길어(879 · 972) 창 안에서 구른다. 크기는 사용자가 잡을 수 있다.
-const PE_AUX_HEIGHTS = {presetAdd: 300, e621: 400, ollamaBoost: 480, danbooru: 560, presetManage: 760, debug: 620};
+const PE_AUX_HEIGHTS = {presetAdd: 300, e621: 560, ollamaBoost: 480, danbooru: 560, presetManage: 760, debug: 620};
 // 처음 너비 - 다른 창은 420. Setting & Preview 도 420(사용자 지시 2026-10-15 "너무 넓다" - 붙는 팝업 시절 520 은 행 오른쪽이
 // 비었다. 420 아래로는 Auto Hide 칩 줄이 한 줄 더 접힌다 - 실측). Manage 는 프리셋 표라 520 그대로.
 const PE_AUX_WIDTHS = {presetManage: 900};
@@ -17257,7 +17318,7 @@ paintTouchPlacementSetting();
 import('./js/features/refHoverCard.mjs?v=20261125-refhover')
   .then(({createRefHoverCard}) => createRefHoverCard({document, window, fetchFn: window.fetch.bind(window), escHtml}))
   .catch(error => console.warn('[refHoverCard] load failed', error));
-const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261130-sym2')
+const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261213-tip')
   .then(({createTagAssistController}) => {
     tagAssist = createTagAssistController({
       document,

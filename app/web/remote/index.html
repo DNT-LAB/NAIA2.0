@@ -6,7 +6,7 @@
 <title>NAIA Remote</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500&family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261209-unsavedpos">
+<link rel="stylesheet" href="style.css?v=20261213-narrow">
 <script>
 // 텍스트 입력창 폰트(--font-editor) 를 첫 페인트 전에 복원한다. 이 스크립트가 없으면
 // 저장된 폰트가 모듈 로드 후에야 적용돼 화면이 한 번 튄다.
@@ -862,6 +862,13 @@
                       data-naia-guide="와일드카드 청크. 자주 쓰는 태그 묶음을 $그룹:키 로 저장해 두고 프롬프트 어디서나 불러 씁니다. 키를 만들고 고치고 지우는 것을 여기서 다 합니다.">
                 <span>Chunk</span>
               </button>
+              <!-- 더보기(사용자 지정 2026-12-13) - 줄이 모자랄 때만 뜬다. 넘치는 칩이 오른쪽 끝부터
+                   (Chunk → Memo → Tag) 이 메뉴 안으로 옮겨진다. Snapshot · Interactive 는 늘 밖에 남는다.
+                   칩은 진짜 단추 그대로 옮긴다(js/features/assistantsOverflow.mjs). -->
+              <button type="button" class="ia-mode-toggle assistants-more-btn" id="assistantsMoreBtn"
+                      aria-haspopup="true" aria-expanded="false" aria-controls="assistantsMoreMenu"
+                      aria-label="도구 더보기" title="도구 더보기" hidden>⋯</button>
+              <div class="assistants-more-menu" id="assistantsMoreMenu" hidden></div>
             </div>
           </div>
         <div class="module-bar module-launcher" id="moduleLauncher"></div>
@@ -1687,6 +1694,6 @@ function openInSystemBrowser() {
   <button type="button" class="mobile-remote-item" data-mobile-remote="artists" data-label="Artists"><span class="mobile-remote-icon" aria-hidden="true">&#127912;</span>Artists</button>
   <button type="button" class="mobile-remote-item is-pending" hidden data-mobile-remote="metadata" data-label="Metadata"><span class="mobile-remote-icon" aria-hidden="true">&#128221;</span>Metadata<span class="mobile-remote-note">준비 중</span></button>
 </div>
-<script src="app.js?v=20261212-tools"></script>
+<script src="app.js?v=20261213-tip"></script>
 </body>
 </html>

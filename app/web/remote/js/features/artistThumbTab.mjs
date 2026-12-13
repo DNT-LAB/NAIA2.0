@@ -3549,10 +3549,10 @@ export function createArtistThumbController({
     if (groupsApi) return groupsApi;
     const [{createArtistGroupsStore}, {createArtistGroupWindow}, {dragBrokerFor},
       {createArtistBenchViewsStore}, {createArtistBenchViewWindow}] = await Promise.all([
-      import('./artistGroupsStore.mjs?v=20260919-srvtemp'),
+      import('./artistGroupsStore.mjs?v=20261213-audit'),
       import('./artistGroupWindow.mjs?v=20260926-childalign'),
       import('./dragBroker.mjs?v=20260919-strip'),
-      import('./artistBenchViewsStore.mjs?v=20260926-benchview'),
+      import('./artistBenchViewsStore.mjs?v=20261213-audit'),
       import('./artistBenchViewWindow.mjs?v=20260926-childalign'),
     ]);
     const store = createArtistGroupsStore({fetch});
@@ -4280,7 +4280,7 @@ export function createArtistThumbController({
     if (searchPanel) return searchPanel;
     const remote = getRemoteController?.();
     if (!remote) return null;
-    const mod = await import('./artistSearchPanel.mjs?v=20261104-keep1');
+    const mod = await import('./artistSearchPanel.mjs?v=20261213-audit');
     searchPct = mod.pctText;
     searchPanel = mod.createArtistSearchPanel({
       document, escHtml, showToast, getJson, postJson,

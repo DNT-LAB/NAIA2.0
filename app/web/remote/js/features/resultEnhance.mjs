@@ -8,11 +8,18 @@ export function createResultEnhanceController({
   getWebUiHiresSettings = () => ({}),
   setWebUiHiresSetting = () => {},
   getWebUiHiresUpscalerOptions = () => [],
+  // 'current' 결과가 보고 있는 히스토리 항목(`__history_item__/...`) - 누른 순간의 원본을 서버에 못 박는다.
+  getDisplayedSourcePath = () => '',
 }) {
   const button = document.getElementById('resultEnhanceBtn');
   const settingsButton = document.getElementById('resultEnhanceSettingsBtn');
   let currentMeta = null;
   let running = false;
+  // 보낸 NAI Enhance 가 끝났다는 상태(client_request_id)가 올 때까지의 잠금. `running` 과 달리 새 결과가
+  // 도착해도(setCurrentMeta) 풀리지 않는다 - 풀리면 진행 중에 한 번 더 나가 Anlas 가 두 번 든다(감사 2026-12-13).
+  // 소켓에 묶는다 - 소켓이 바뀌거나 닫혔으면 낡은 잠금이다.
+  let pendingRequest = null;
+  let clientRequestSeq = 0;
   let settingsPopup = null;
   let config = {
     upscale: 1.5,
@@ -105,8 +112,22 @@ export function createResultEnhanceController({
     return `Enhance x${formatUpscale(config.upscale)} | ${config.strength.toFixed(1)}`;
   }
 
+  function hasPendingRequest() {
+    if (!pendingRequest) return false;
+    const socket = getWs();
+    if (pendingRequest.socket !== socket || !socket || socket.readyState !== WebSocket.OPEN) {
+      pendingRequest = null;
+      return false;
+    }
+    return true;
+  }
+
+  function isBusy() {
+    return (running || hasPendingRequest()) && !isWebUiMode();
+  }
+
   function getDisabledReason(meta = currentMeta) {
-    if (running && !isWebUiMode()) return 'Enhance is running';
+    if (isBusy()) return 'Enhance is running';
     if (!meta) return 'No generated image is selected';
     if (!isSupportedMode()) return 'Enhance is available in NAI or WEBUI mode only';
     if (!meta.can_enhance) {
@@ -128,7 +149,7 @@ export function createResultEnhanceController({
     const disabledReason = getDisabledReason();
     button.disabled = !!disabledReason;
     button.classList.toggle('running', running);
-    button.textContent = running && !isWebUiMode() ? 'Enhancing...' : label();
+    button.textContent = isBusy() ? 'Enhancing...' : label();
     button.title = disabledReason || (isWebUiMode()
       ? 'Run WEBUI Hires.fix Enhance on the current result'
       : 'Run NAI Enhance on the current result');
@@ -406,8 +427,18 @@ export function createResultEnhanceController({
     else openNaiSettings();
   }
 
+  function resetPending() {
+    pendingRequest = null;
+    running = false;
+    update();
+  }
+
   function handleState(message = {}) {
     const wasRunning = running;
+    if (!message.running && pendingRequest && message.client_request_id
+        && String(message.client_request_id) === pendingRequest.requestId) {
+      pendingRequest = null;
+    }
     setRunning(!!message.running);
     if (message.running && message.message && showToast) {
       showToast(message.message, 'success');
@@ -431,6 +462,10 @@ export function createResultEnhanceController({
       return;
     }
 
+    clientRequestSeq += 1;
+    const requestId = `enhance-${Date.now().toString(36)}-${clientRequestSeq}-${Math.random().toString(36).slice(2, 8)}`;
+    // WEBUI 는 예전처럼 잠그지 않는다(로컬 · 무료 - 일부러 연달아 보내게 둔 동작).
+    if (!isWebUiMode()) pendingRequest = {requestId, socket};
     running = true;
     update();
     try {
@@ -440,15 +475,28 @@ export function createResultEnhanceController({
         source: requestMeta?.source || '',
         path: requestMeta?.source === 'current' ? '' : (requestMeta?.path || ''),
         file_path: requestMeta?.file_path || requestMeta?.filePath || '',
+        client_request_id: requestId,
       };
+      if (requestMeta?.source === 'current' && !requestMeta?.path) {
+        const sourcePath = String(getDisplayedSourcePath() || '');
+        if (sourcePath.startsWith('__history_item__/')) payload.source_path = sourcePath;
+      }
       if (isWebUiMode()) {
         payload.hires_settings = normalizeWebUiHiresSettings();
       } else {
         Object.assign(payload, normalizeConfig(config));
       }
-      socket.send(JSON.stringify(payload));
+      // false = 화면이 보내지 않고 삼켰다(임시 검색 복원 중) - 끝 상태가 오지 않으니 잠그지 않는다.
+      if (socket.send(JSON.stringify(payload)) === false) {
+        pendingRequest = null;
+        running = false;
+        update();
+        if (showToast) showToast('Enhance request failed', 'error');
+        return;
+      }
       if (showToast) showToast('Enhance request sent to server', 'success');
     } catch (error) {
+      pendingRequest = null;
       running = false;
       update();
       if (showToast) showToast('Enhance request failed', 'error');
@@ -470,6 +518,7 @@ export function createResultEnhanceController({
     clearCurrentMeta,
     handleState,
     request,
+    resetPending,
     setConfig,
     setCurrentMeta,
     setRunning,

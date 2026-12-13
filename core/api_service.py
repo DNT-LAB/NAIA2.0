@@ -2918,11 +2918,16 @@ class APIService:
             comfyui_url = comfyui_url.rstrip('/')
 
             # 2. ComfyUI 서비스 초기화
-            if not self.comfyui_service or self.comfyui_service.server_url != comfyui_url:
-                self.comfyui_service = ComfyUIService(comfyui_url)
+            # 동시에 온 다른 요청이 캐시를 교체하더라도 검사한 서버에만 이 워크플로를 보낸다.
+            service = self.comfyui_service
+            if not service or service.server_url != comfyui_url:
+                service = self.comfyui_service = ComfyUIService(comfyui_url)
 
-            # 3. 연결 테스트
-            if not self.comfyui_service.test_connection():
+            # 3. 연결 테스트 - 몇 초 안에 이 서버가 답했으면 건너뛴다(연속 생성마다 왕복 하나 · ComfyUIService.ensure_connection).
+            #    큐 등록이 실패하면 표식을 지워 다음 시도는 예전처럼 검사부터 한다.
+            ensure_connection = getattr(service, "ensure_connection", None)
+            connected = ensure_connection() if callable(ensure_connection) else service.test_connection()
+            if not connected:
                 raise Exception("ComfyUI 서버에 연결할 수 없습니다.")
 
             # 4. 워크플로우 생성
@@ -2988,7 +2993,7 @@ class APIService:
             # 러너가 실행 중인 요청이면 중단 손잡이가 이 스레드에 묶여 있다(core/local_generation_cancel.py).
             from core.local_generation_cancel import current_handle
             cancel_handle = current_handle()
-            result = self.comfyui_service.generate_image(
+            result = service.generate_image(
                 workflow,
                 _comfyui_progress,
                 extra_pnginfo=extra_pnginfo,

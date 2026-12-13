@@ -55,7 +55,7 @@ const PP_DESCRIPTIONS = {
   remove_object_tags: '사물 태그를 제거합니다.',
   remove_noise_tags: '저빈도(희귀) 노이즈 태그를 제거합니다.',
   closed_eyes_sync: '원본 랜덤 프롬프트에 눈 색 · 눈동자 태그가 없고 안대 · 감은 눈 · 얼굴이 화면 밖 같은 구도일 때, Prefix · Postfix · 와일드카드 · 캐릭터 프롬프트에서 나온 눈 색 · 눈동자 태그를 숨깁니다. 잠든 모습 · 뒷모습은 원본에 다른 눈 · 시선 태그가 없을 때만 숨깁니다.',
-  e621_auto_boost: 'e621 태그에 자동으로 가중치를 적용합니다.',
+  e621_auto_boost: '현재 프롬프트에 어울리는 e621 태그를 추천하고 설정한 강도로 추가합니다.',
   danbooru_auto_weight: 'Danbooru 태그에 빈도 기반 자동 가중치를 적용합니다.',
   tag_implication_compression: '상위 태그가 함의하는 중복 하위 태그를 압축(제거)합니다.',
   category_annotation: '랜덤 프롬프트를 카테고리별로 묶고 #특징: #의상: #표정: 같은 주석을 줄마다 붙여 보여줍니다. 주석은 생성에 나가지 않습니다.',

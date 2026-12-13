@@ -15,12 +15,12 @@ import sys
 from typing import Any
 
 try:
-    from tools.release_manifest_audit import DEFAULT_MANIFEST
-    from tools.release_manifest_audit import audit_release_paths
+    from tools.release_manifest_audit import DEFAULT_MANIFEST, EXCLUSIVE_PAIRS_PATH, audit_exclusive_pairs
+    from tools.release_manifest_audit import BUNDLED_FEATURE_DATA, audit_release_paths
     from tools.stage_release_assets import collect_release_files
 except ModuleNotFoundError:  # pragma: no cover - used when executed as a script.
-    from release_manifest_audit import DEFAULT_MANIFEST
-    from release_manifest_audit import audit_release_paths
+    from release_manifest_audit import DEFAULT_MANIFEST, EXCLUSIVE_PAIRS_PATH, audit_exclusive_pairs
+    from release_manifest_audit import BUNDLED_FEATURE_DATA, audit_release_paths
     from stage_release_assets import collect_release_files
 
 
@@ -33,6 +33,8 @@ REQUIRED_SELECTED_FILES = {
     "data/clothes_list.txt",
     "data/color.txt",
     "data/characteristic_list.txt",
+    EXCLUSIVE_PAIRS_PATH,
+    *(file for group in BUNDLED_FEATURE_DATA.values() for file in group),
 }
 REQUIRED_SELECTED_GLOBS = {
     "data/taglist/*.json",
@@ -98,6 +100,9 @@ def check_release_source_payload(
 ) -> dict[str, Any]:
     files = [path.as_posix() for path in collect_release_files(source_root, manifest_path=manifest_path)]
     violations = validate_selected_release_files(files)
+    if EXCLUSIVE_PAIRS_PATH in files:
+        for violation in audit_exclusive_pairs(Path(source_root) / EXCLUSIVE_PAIRS_PATH):
+            violations.append({"path": violation.path, "reason": violation.reason})
     for violation in audit_release_paths(files, manifest_path=manifest_path):
         violations.append({"path": violation.path, "reason": f"release manifest audit: {violation.reason}"})
     return {

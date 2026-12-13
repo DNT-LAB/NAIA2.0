@@ -206,6 +206,7 @@ export function initEventMap({ insertTag, insertAtCursor = null, showToast, getP
   let browse = null;              // 마지막 browse 결과
   let result = null;              // 마지막 explore
   let suggest = null;             // 마지막 suggest (검색 칸에 글자가 있을 때만)
+  let suggestFor = '';            // 그 suggest 가 답한 글자 - Enter 는 지금 친 글자의 답일 때만 꽂는다
   let samples = null;             // 실제 조합
   // 프롬프트 엔지니어링 설정(Auto-Hide · Remove ...)이 지우는 태그 -> 라운드 이름. **실제 조합에서만**
   // 진한 회색으로 칠하고 넣기·복사에서 뺀다(후보 목록에도 칠했다가 되돌렸다 - 사용자 지정 2026-09-12 밤).
@@ -739,9 +740,13 @@ export function initEventMap({ insertTag, insertAtCursor = null, showToast, getP
     moreRequest = null; moreError = '';
     clearTimeout(timer);
     const q = input.value.trim();
+    // 번호는 **친 순간**에 올린다. 타이머가 돌 때 올리면 그 사이(150ms)에 도착한 앞 글자의 응답이
+    // 가장 최근 번호를 달고 들어와 목록을 덮는다(감사 2026-12-13).
+    const mine = ++suggestSeq;
     if (!q) { suggest = null; render(); return; }
+    // ⚠️ 여기서 목록을 비우지 않는다 - 글자를 칠 때마다 목록이 깜박인다. 앞 글자의 후보는 새 답이 올 때까지
+    //    보여 주고, 그 동안의 Enter 만 `onKeyDown` 이 막는다.
     timer = setTimeout(async () => {
-      const mine = ++suggestSeq;
       try {
         const body = await getJson('/api/event-map/suggest', { q, limit: SUGGEST_LIMIT });
         if (mine !== suggestSeq) return;
@@ -750,6 +755,7 @@ export function initEventMap({ insertTag, insertAtCursor = null, showToast, getP
         if (mine !== suggestSeq) return;
         suggest = { items: [], error: error.message };
       }
+      suggestFor = q;
       render();
     }, DEBOUNCE_MS);
   }
@@ -2275,6 +2281,10 @@ export function initEventMap({ insertTag, insertAtCursor = null, showToast, getP
       event.preventDefault();
       if (!rows.length) return;
       if (simpleMode && isTree() && !input.value.trim()) return;   // 단순 검색 모드 - 탐사하지 않는다(클릭과 같다)
+      // 보이는 후보가 **지금 친 글자의 답**이 아니면 꽂지 않는다(감사 2026-12-13: `sun` 을 치고 답이 오기 전에
+      // Enter 를 누르면 화면에 남아 있던 `forest` 가 꽂혔다). 답이 오면 그때의 Enter 가 꽂는다.
+      const typed = input.value.trim();
+      if (typed && typed !== suggestFor) return;
       pin(rows[active >= 0 ? active : exactRowIndex()]);
       return;
     }

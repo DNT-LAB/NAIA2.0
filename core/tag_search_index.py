@@ -1316,7 +1316,9 @@ class TagSearchIndex:
             candidates.add(query)
 
         start = bisect_left(self._sorted_tags, query)
-        for tag in self._sorted_tags[start:]:
+        # 남은 구간을 `[start:]` 로 자르지 않는다 - 14만 개 튜플을 질의마다 통째로 복사했다(감사 2026-12-13).
+        for pos in range(start, len(self._sorted_tags)):
+            tag = self._sorted_tags[pos]
             if not tag.startswith(query):
                 break
             candidates.add(tag)

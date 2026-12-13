@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from core.web_session_context import WebSessionContext
 from core.headless_payload_utils import is_loopback_host
@@ -185,6 +185,34 @@ def register_module_storage_routes(
         if body.get("kind") != "character_reference":
             return JSONResponse({"error": "Only Character Reference items can be duplicated"}, status_code=400)
         return await library_call("duplicate_character", body.get("file_hash"))
+
+    @app.get("/api/ref-vibe/library/image")
+    async def api_ref_vibe_image(file_hash: str = ""):
+        # 크롭 창이 그리는 원본(썸네일은 640 까지라 원본 픽셀로 자를 수 없다)
+        def work():
+            return get_ref_vibe_library(session_context).character_image_path(file_hash)
+
+        try:
+            image_path = await run_in_thread(work)
+        except LibraryError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        return FileResponse(image_path, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+    @app.post("/api/ref-vibe/library/crop")
+    async def api_ref_vibe_crop(request: Request, body: dict):
+        # 보관 그림 자르기(우클릭 > 이미지 크롭 · 사용자 2026-11-25) - mode new = 새 그림 · replace = 원본 자리(옛 그림을 지운다)
+        if body.get("kind") != "character_reference":
+            return JSONResponse({"error": "Only Character Reference items can be cropped"}, status_code=400)
+        mode = body.get("mode", "new")
+        # 원본을 바꾸는 저장은 옛 그림을 지운다 - 보관함 삭제와 같이 이 기계에서만
+        from app.backend.server.install_manager_routes import _is_local_request
+        if mode == "replace" and not _is_local_request(request):
+            return JSONResponse({"error": "원본을 바꾸는 저장은 이 PC 에서만 됩니다 - 새 그림으로 저장해 주세요"},
+                                status_code=403)
+        try:
+            return await library_call("crop_character", body.get("file_hash"), body.get("box"), mode)
+        except OSError:
+            return JSONResponse({"error": "보관함 파일을 읽거나 저장하지 못했습니다. 파일 사용 여부와 저장 공간을 확인하세요."}, status_code=500)
 
     @app.post("/api/ref-vibe/library/delete")
     async def api_ref_vibe_delete(request: Request, body: dict):

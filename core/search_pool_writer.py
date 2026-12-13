@@ -81,6 +81,7 @@ class SearchPoolWriter:
                 self.last_error = str(exc)
                 print(f"Headless Remote: search pool write failed - {exc}", flush=True)
             finally:
+                del job  # 다음 작업을 기다리기 전에 완료된 프레임 참조를 놓는다.
                 with self._cond:
                     self._busy = False
                     self._cond.notify_all()

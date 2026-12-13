@@ -1,7 +1,7 @@
 import io
 import json
 from copy import deepcopy
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
@@ -505,6 +505,36 @@ def enrich_comfyui_png_bytes(
     enriched_image = Image.open(io.BytesIO(enriched_bytes))
     enriched_image.load()
     return enriched_bytes, enriched_image, True
+
+
+def prepare_comfyui_png_encode(
+    image: Image.Image,
+    *,
+    workflow_api: Optional[Dict[str, Any]] = None,
+    workflow_ui: Optional[Dict[str, Any]] = None,
+    generation_params: Optional[Dict[str, Any]] = None,
+    prompt_context: Optional[Dict[str, Any]] = None,
+    api_metadata: Optional[Dict[str, Any]] = None,
+) -> Callable[[], bytes]:
+    """``enrich_comfyui_png_bytes(None, image, ...)`` 의 PNG 바이트를 두 단계로 나눈다(같은 바이트).
+
+    메타데이터(텍스트 청크)는 **지금** 굳힌다 - 나중에 params · prompt_context 가 바뀌어도 저장본은 이 장이 만들어진 값이다.
+    픽셀 인코딩(832x1216 무손실 WebP 원본에서 368ms 실측 · 12-12)만 돌려준 함수가 부를 때 한다. 그림은 사본을 쥔다.
+    """
+    opened = image.copy()
+    pnginfo = build_pnginfo(
+        dict(getattr(opened, "info", {}) or {}),
+        workflow_api=workflow_api,
+        workflow_ui=workflow_ui,
+        generation_params=generation_params,
+        prompt_context=prompt_context,
+        api_metadata=api_metadata,
+    )
+
+    def encode() -> bytes:
+        return image_to_png_bytes(opened, pnginfo=pnginfo)
+
+    return encode
 
 
 def build_comfyui_extra_pnginfo(

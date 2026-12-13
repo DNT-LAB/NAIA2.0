@@ -81,6 +81,7 @@ export function createImageLightbox({document: doc = document, escHtml = v => St
   let opts = {};
   let edgePending = '';          // '' | 'first' | 'last' - 끝에서 한 번은 막고 알린다
   let loadingMore = false;
+  let listSeq = 0;   // 같은 목록에 뒷장을 붙이는 setItems에서는 유지한다.
   let promptOn = false;
   let flashTimer = 0;
   const seen = new Set();        // 이번에 연 동안 펼쳐 본 그림(item.key) - 닫으면 다시 센다
@@ -241,21 +242,25 @@ export function createImageLightbox({document: doc = document, escHtml = v => St
   // 아직 안 받은 뒷장이 있으면 받아 온 뒤에 간다. 받는 동안 누른 키는 버린다(한 번에 여러 장 튀지 않게).
   async function ensureLoaded(target) {
     if (target < items.length || typeof opts.loadMore !== 'function' || loadingMore) return target < items.length;
+    const mine = listSeq;
     loadingMore = true;
     try {
       while (target >= items.length && items.length < totalCount()) {
         const before = items.length;
         await opts.loadMore();
-        if (items.length <= before) break;
+        if (mine !== listSeq || items.length <= before) break;
       }
     } catch (_) { /* 못 받으면 받은 데까지 */ }
-    finally { loadingMore = false; }
+    finally { if (mine === listSeq) loadingMore = false; }
     return target < items.length;
   }
   async function seek(next) {
     if (!items.length) return;
     const want = Math.max(0, Math.min(totalCount() - 1, next));
-    if (!(await ensureLoaded(want))) { index = items.length - 1; show(); return; }
+    const mine = listSeq;
+    const ready = await ensureLoaded(want);
+    if (mine !== listSeq) return;
+    if (!ready) { index = items.length - 1; show(); return; }
     index = want;
     show();
   }
@@ -340,6 +345,7 @@ export function createImageLightbox({document: doc = document, escHtml = v => St
     root.hidden = true;
     root.querySelector('[data-ilb-img]').removeAttribute('src');
     window.removeEventListener('keydown', onKey, true);
+    listSeq += 1;
     const onClose = opts.onClose;
     opts = {};
     try { onClose?.(index); } catch (_) { /* 닫기는 늘 끝난다 */ }
@@ -356,6 +362,8 @@ export function createImageLightbox({document: doc = document, escHtml = v => St
       items = Array.isArray(nextItems) ? nextItems : [];
       rowStep = typeof options.rowStep === 'function' ? options.rowStep : () => 1;
       if (!items.length) return;
+      listSeq += 1;
+      loadingMore = false;
       opts = options || {};
       root.style.zIndex = opts.zIndex ? String(opts.zIndex) : '';
       root.classList.toggle('has-foot', Boolean(opts.footer));

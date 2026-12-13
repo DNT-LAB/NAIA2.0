@@ -452,8 +452,9 @@ class HeadlessPromptEngineeringService:
             "preprocessing": dict(settings.get("preprocessing_options") or {}),
             # 세션 전용 토글 — store가 아니라 context 세션 플래그에서 직접 읽는다(비영속).
             "ollama_auto_boost": bool(getattr(context, "ollama_auto_boost", False)),
-            "e621_settings": dict(settings.get("e621_settings") or {}),
-            "danbooru_settings": dict(settings.get("danbooru_weight_settings") or {}),
+            # Both engines read global files. A mode or preset may still hold an older snapshot.
+            "e621_settings": store.boost_window_settings("e621_boost_user.json"),
+            "danbooru_settings": store.boost_window_settings("danbooru_auto_weight_user.json"),
             "boost_v2_settings": self._boost_v2_settings(),
             "category_filters": category_filters,
             "debug_snapshot": self.debug_snapshot(),
@@ -707,6 +708,15 @@ class HeadlessPromptEngineeringService:
             settings = json.loads(text_value or "{}")
             if not isinstance(settings, dict):
                 return context._toast("Invalid e621 settings", level="error")
+            from core.prompt_engineering_settings import load_e621_settings
+
+            # Older clients send just mode, weight and hidden_tags. Keep the user's engine and cap.
+            previous = load_e621_settings(save_root=store._save_root)
+            settings = {**previous, **settings}
+            if settings.get("engine") not in ("legacy", "v2"):
+                settings["engine"] = "legacy"
+            limit = settings.get("max_e621")
+            settings["max_e621"] = max(0, min(limit, 6)) if type(limit) is int else 3
             store.save_e621_settings(settings)
             store.apply_settings({"e621_settings": settings})
         elif key == "danbooru_settings":

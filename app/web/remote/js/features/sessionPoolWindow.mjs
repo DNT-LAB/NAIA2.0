@@ -16,7 +16,7 @@
  */
 import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
 import {createSessionPoolHistoryWindow} from './sessionPoolHistoryWindow.mjs?v=20261022-sph2';
-import {createImageLightbox} from './imageLightbox.mjs?v=20261022-sph3';
+import {createImageLightbox} from './imageLightbox.mjs?v=20261213-audit';
 
 /** 지금 출력 옵션 -> 슬롯의 단추 이름 그대로(묶음 [이름+작품만] = drop_features · [이름만] = 그것 + drop_copyright). */
 function optionLabels(options) {

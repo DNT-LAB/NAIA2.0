@@ -13,6 +13,8 @@ export function createArtistBenchViewsStore({
 } = {}) {
   let data = {views: [], group_views: {}, current: null, options: {model: [], sampler: [], scheduler: []}};
   let loaded = false;
+  let loading = null;
+  let writeSeq = 0;
   const subs = new Set();
 
   function notify(reason) {
@@ -36,7 +38,9 @@ export function createArtistBenchViewsStore({
   }
 
   /** 서버 답의 views/group_views 만 갈아 끼운다. current/options 는 GET 만 준다. */
-  function adopt(payload) {
+  function adopt(payload, mine = writeSeq) {
+    // 조회를 기다리는 동안 쓰기가 끝났으면 GET만 주는 두 항목만 받는다.
+    if (mine !== writeSeq) payload = {current: payload.current, options: payload.options};
     if (Array.isArray(payload?.views)) data = {...data, views: payload.views};
     if (payload?.group_views && typeof payload.group_views === 'object') data = {...data, group_views: payload.group_views};
     if (payload?.current) data = {...data, current: payload.current};
@@ -44,14 +48,18 @@ export function createArtistBenchViewsStore({
   }
 
   async function load() {
-    adopt(await call('GET'));
+    const mine = writeSeq;
+    adopt(await call('GET'), mine);
     loaded = true;
     notify('load');
     return data;
   }
 
   async function ensureLoaded() {
-    if (!loaded) await load();
+    if (!loaded) {
+      if (!loading) loading = load().finally(() => { loading = null; });
+      await loading;
+    }
     return data;
   }
 
@@ -65,6 +73,7 @@ export function createArtistBenchViewsStore({
 
   async function mutate(body, reason) {
     const payload = await call('POST', body);
+    writeSeq += 1;
     adopt(payload);
     notify(reason);
     return payload;
@@ -79,7 +88,8 @@ export function createArtistBenchViewsStore({
 
   /** '지금 설정' 을 새로 받는다(갱신 단추 앞에서 - 메인 화면을 고친 뒤일 수 있다). */
   async function refreshCurrent() {
-    adopt(await call('GET'));
+    const mine = writeSeq;
+    adopt(await call('GET'), mine);
     return data.current;
   }
 

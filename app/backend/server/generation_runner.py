@@ -503,11 +503,17 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
     if getattr(context, "headless_generation_runner_active", False):
         return
     context.headless_generation_runner_active = True
+    deferred_save = None
     try:
         loop = asyncio.get_running_loop()
         while True:
             request = await asyncio.to_thread(context.generation_queue_manager.dequeue_request)
             if request is None:
+                if deferred_save is not None:
+                    # 대기열이 비워졌거나 일시 정지됐다. 기다리는 중에 들어온 요청도 한 번 더 확인한다.
+                    await deferred_save.wait_done()
+                    deferred_save = None
+                    continue
                 break
             request_params = getattr(request, "params", {}) or {}
             img2img_service = _img2img_lifecycle_service(context)
@@ -515,6 +521,9 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
             # 러너가 큐 제거보다 먼저 집어간 요청은 톰스톤으로 실행 직전에 건너뛴다.
             consume_cancel = getattr(context.generation_queue_manager, "consume_cancellation", None)
             if callable(consume_cancel) and consume_cancel(request.request_id):
+                if deferred_save is not None:
+                    await deferred_save.wait_done()
+                    deferred_save = None
                 print(f"[QUEUE] 취소 예약 소비 — 실행 건너뜀: {request.request_id[:8]}...", flush=True)
                 img2img_cancelled = bool(
                     img2img_service
@@ -570,6 +579,10 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
                     # 이 장은 끝났다 - 아래 성공 · 실패 · 중단 알림이 싣는 queue_state 에 active 가 남지 않게 **먼저** 푼다
                     # (남으면 마지막 장 뒤 Queue 패널이 '도는 장' 을 단 채 떠 있다).
                     cancel_registry.end(cancel_handle)
+                    # 직전 장의 디스크 쓰기는 이번 생성과 겹치되 완료·중단·실패 알림이 추월하면 안 된다.
+                    if deferred_save is not None:
+                        await deferred_save.wait_done()
+                        deferred_save = None
             except GenerationCancelled as exc:
                 # 사용자가 멈췄다 - 실패가 아니다(오류 토스트 · 자동 재시도 · 연속 실패 수에 넣지 않는다). 다음 대기 장으로 간다.
                 await _broadcast_generation_cancelled(context, clients, request, str(exc))
@@ -628,7 +641,11 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
                 img2img_service
                 and img2img_service.record_generation_completed(request_params, request.request_id)
             )
-            auto_save_result = await _auto_save_generated_history_item(context, stored.item)
+            # 단발·수동 큐 마지막 장은 완료를 알리기 전에 저장한다. 다음 장이 있으면 그 생성과 겹친다.
+            deferred_save = _start_deferred_auto_save(context, clients, stored)
+            save_result = None
+            if deferred_save is None:
+                save_result = await _auto_save_generated_history_item(context, stored.item)
             history_limit_stopped = await _stop_generation_for_history_limit(context, clients, stored)
 
             context.is_generating = False
@@ -700,9 +717,15 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
                     "runtime": "web",
                 })
             await broadcast_image(clients, stored.item.webp_bytes, stored.image_meta)
-            await broadcast_json(clients, context.result_store.viewer_new_image_payload(stored.item))
-            for _evicted in stored.evicted_payloads:
-                await broadcast_json(clients, _evicted)
+            if deferred_save is None:
+                await broadcast_json(clients, context.result_store.viewer_new_image_payload(stored.item))
+                for _evicted in stored.evicted_payloads:
+                    await broadcast_json(clients, _evicted)
+                if getattr(stored.item, "png_payload_factory", None) is not None:
+                    # 자동 저장이 꺼져 있다 - 미뤄 둔 PNG 인코딩은 뒤에서 끝내고 그림 사본을 놓는다(다음 장 요청은 안 막는다)
+                    _keep_background_task(context, asyncio.to_thread(stored.item.resolve_png_payload_override))
+            else:
+                deferred_save.set()   # 레일 알림은 저장이 끝난 뒤 그쪽이 보낸다('저장된 그림' 으로 도착)
             # ComfyUI 자동 EPS↔ANIMA 스왑이 3회차에 성공했으면 모드를 확정한다 —
             # 프런트 UI 플래그 + 백엔드 remote_params(Auto Gen 연속 SSOT) 갱신 + 노란 경고.
             await _commit_comfyui_mode_swap(context, clients, getattr(stored, "comfyui_mode_swap", None))
@@ -716,7 +739,8 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
             # (future01 패리티; 5분 폴링/재연결을 기다리지 않음). NAI 모드 한정 — 다른 백엔드는
             # Anlas와 무관해 불필요한 브로드캐스트만 낸다. build_anlas_payload가 NAI+토큰일 때만
             # 실측 조회하고, 프런트는 값이 감소했을 때만 pill을 점멸시킨다(소비 시각 피드백).
-            if str(context.get_api_mode() or "").upper() == "NAI":
+            if (str(context.get_api_mode() or "").upper() == "NAI"
+                    and str(request_params.get("api_mode") or "NAI").upper() == "NAI"):
                 # 이번 세션에 **무료로** 나간 장수. 배지가 퍼센트 대신 이 값을 쓴다 -
                 # 퍼센트는 정수라 1% 가 약 17장이어서 한 장 뽑아도 안 움직인다.
                 try:
@@ -735,10 +759,8 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
                 else:
                     # V5 가 아니면 예전 그대로 Anlas 만. 메시지 수가 바뀌지 않아야
                     # 릴리즈 웹 스모크의 생성 커맨드 계약이 어긋나지 않는다.
-                    try:
-                        await broadcast_anlas(context, clients)
-                    except Exception:
-                        pass
+                    # 기다리지 않는다 - 구독 조회(NAI 왕복 하나)가 끝나야 다음 장 요청이 나가던 것(12-12). 보내는 알림은 같다.
+                    _schedule_anlas_refresh(context, clients)
             # 직전 생성에 사용된 와일드카드(순차/종속 카운터 + Used)를 라이브 반영.
             # auto-continue 가 다음 프롬프트로 context 를 덮어쓰기 전에 push 한다.
             await _broadcast_wildcard_state(context, clients)
@@ -795,17 +817,19 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
                     await _maybe_continue_auto_generation(context, clients, request)
             except Exception as exc:
                 await _broadcast_generation_error(context, clients, request, str(exc), exc)
+            was_deferred = deferred_save is not None
+            if was_deferred and _generation_queue_is_empty(context):
+                # 이을 요청이 없다(마지막 장 · 멈춤) - 겹칠 것이 없으니 저장 · 레일 알림을 마치고 대기 상태를 알린다(예전 순서).
+                await deferred_save.wait_done()
+                deferred_save = None
             await broadcast_json(clients, context.queue_state_payload())
-            await broadcast_json(clients, context.auto_save_state_payload())
-            if isinstance(auto_save_result, dict) and auto_save_result.get("error"):
-                await broadcast_json(clients, {
-                    "type": "toast",
-                    "level": "error",
-                    "message": f"Auto Save failed: {auto_save_result['error']}",
-                })
+            if not was_deferred:
+                await _announce_auto_save(context, clients, save_result)
             if img2img_completed:
                 await _broadcast_img2img_generation_state(context, clients)
     finally:
+        if deferred_save is not None:
+            deferred_save.set()  # 중간에 오류가 나도 알림 태스크가 문 앞에서 30초를 보내지 않게 한다.
         context.is_generating = False
         context.headless_generation_runner_active = False
         # 손잡이를 세운 뒤 실행 전에 러너가 넘어졌으면 남아 있다 - 도는 장이 없는데 active 가 실리지 않게 비운다.
@@ -1938,10 +1962,166 @@ async def _broadcast_character_instant_preview(clients, stored, params) -> None:
 async def _auto_save_generated_history_item(context: WebSessionContext, item):
     if not context._coerce_bool(context.auto_save_state.get("auto_save", True)):
         return None
-    try:
-        return await asyncio.to_thread(context.save_history_item, item)
-    except Exception as exc:
-        return {"error": str(exc)}
+    return await asyncio.shield(_schedule_auto_save(context, item))
+
+
+async def _announce_auto_save(context, clients, result):
+    await broadcast_json(clients, context.auto_save_state_payload())
+    if isinstance(result, dict) and result.get("error"):
+        await broadcast_json(clients, {
+            "type": "toast", "level": "error", "message": f"Auto Save failed: {result['error']}",
+        })
+
+
+def _save_as_auto_save_owner(context: WebSessionContext, item):
+    from core.headless_save_service import auto_save_owner
+
+    with auto_save_owner():
+        return context.save_history_item(item)
+
+
+def _keep_background_task(context: WebSessionContext, coro) -> asyncio.Task:
+    """기다리지 않는 태스크를 띄우고 끝날 때까지 붙든다(붙들지 않으면 중간에 거둬질 수 있다)."""
+    tasks = getattr(context, "_runner_background_tasks", None)
+    if tasks is None:
+        tasks = context._runner_background_tasks = set()
+    task = asyncio.create_task(coro)
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return task
+
+
+def _schedule_anlas_refresh(context, clients):
+    """구독 조회가 생성보다 오래 걸려도 한 번에 한 요청만 보낸다. 마지막 생성 뒤 잔액도 다시 읽는다."""
+    active = getattr(context, "_runner_anlas_task", None)
+    if active is not None and not active.done():
+        context._runner_anlas_pending = True
+        return
+
+    async def refresh():
+        while True:
+            context._runner_anlas_pending = False
+            try:
+                if str(context.get_api_mode() or "").upper() != "NAI" or usage_badge_active(context):
+                    return
+                await broadcast_anlas(context, clients)
+            except Exception as exc:
+                print(f"[Anlas] refresh failed: {type(exc).__name__}", flush=True)
+            if not context._runner_anlas_pending:
+                return
+
+    context._runner_anlas_task = _keep_background_task(context, refresh())
+
+
+# 자동 저장을 다음 장 요청과 겹친다(12-12). ComfyUI 무손실 WebP 결과는 저장용 메타 PNG 인코딩이 368ms(832x1216 실측)라,
+# 기다리면 그만큼 서버가 다음 요청 없이 놀았다(외부 ComfyUI 서버 공백 중앙값 538ms 중 399ms).
+#  · 한 줄(asyncio.Lock, 먼저 온 순서)로 저장한다 - 파일 번호 · 저장 순서는 생성 순서 그대로.
+#  · 레일 알림(viewer_new_image · 퇴출 · auto_save_state · 실패 토스트)은 저장이 끝난 뒤 이쪽이 보낸다 - 예전처럼 '저장된
+#    그림' 으로 도착해 Output Search 가 안 저장으로 세지 않는다. 러너가 제 자리(그림 브로드캐스트 뒤)에 오면 문을 연다.
+#  · 같은 그림을 손 저장 · Ctrl+S · 일괄 저장하면 이 저장을 기다린다(HeadlessSaveService.wait_pending_auto_save).
+_DEFERRED_SAVE_GATE_SECONDS = 30.0
+_DEFERRED_SAVE_DRAIN_SECONDS = 15.0
+
+
+class _DeferredAutoSave:
+    def __init__(self) -> None:
+        self.gate = asyncio.Event()
+        self.task: asyncio.Task | None = None
+
+    def set(self) -> None:
+        self.gate.set()
+
+    async def wait_done(self) -> None:
+        """저장과 그 알림이 끝날 때까지(한도 있음). 저장 실패는 그쪽이 토스트로 알린다."""
+        self.gate.set()
+        if self.task is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(self.task), _DEFERRED_SAVE_DRAIN_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[AutoSave] deferred save drain: {ascii(str(exc) or type(exc).__name__)}", flush=True)
+
+
+def _generation_queue_is_empty(context: WebSessionContext) -> bool:
+    manager = getattr(context, "generation_queue_manager", None)
+    is_empty = getattr(manager, "is_empty", None)
+    return bool(is_empty()) if callable(is_empty) else True
+
+
+def _schedule_auto_save(context, item):
+    """완료 시점에 이미 결정된 저장이다. 줄을 기다리는 동안 옵션을 바꿔도 건너뛰지 않는다."""
+    import threading
+
+    pending = threading.Event()
+    item.auto_save_pending = pending
+    lock = getattr(context, "_deferred_auto_save_lock", None)
+    if lock is None:
+        lock = context._deferred_auto_save_lock = asyncio.Lock()
+
+    async def save():
+        try:
+            async with lock:
+                if context.result_store.get_item(item.history_id) is not item:
+                    return None
+                return await asyncio.to_thread(_save_as_auto_save_owner, context, item)
+        except Exception as exc:
+            return {"error": str(exc) or type(exc).__name__}
+        finally:
+            pending.set()
+
+    tasks = getattr(context, "_runner_save_tasks", None)
+    if tasks is None:
+        tasks = context._runner_save_tasks = set()
+    task = _keep_background_task(context, save())
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return task
+
+
+async def drain_auto_saves(context, timeout: float = 5.0) -> bool:
+    """종료 시 디스크 쓰기만 기다린다. 느린 구독 조회와 알림은 종료를 붙들지 않는다."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        tasks = [task for task in getattr(context, "_runner_save_tasks", ()) if not task.done()]
+        if not tasks:
+            return True
+        # 이번 저장을 기다리는 사이 다음 장이 도착해도 시한을 늘리지 않는다.
+        _, pending = await asyncio.wait(tasks, timeout=max(0.0, deadline - loop.time()))
+        if pending:
+            print(f"[AutoSave] shutdown timed out with {len(pending)} pending saves", flush=True)
+            return False
+
+
+def _start_deferred_auto_save(context: WebSessionContext, clients: set[WebSocket], stored):
+    if not context._coerce_bool(context.auto_save_state.get("auto_save", True)):
+        return None
+    if (not context._coerce_bool(context.get_options().get("auto_generate", False))
+            and _generation_queue_is_empty(context)):
+        return None
+    item = stored.item
+    handle = _DeferredAutoSave()
+    save_task = _schedule_auto_save(context, item)
+
+    async def run() -> None:
+        result = await asyncio.shield(save_task)
+        # 알림 대기는 잠금 밖에서 - 러너가 넘어져 문이 안 열려도 다음 저장은 막히지 않는다
+        try:
+            # 러너가 이 장의 그림을 보낸 뒤에 레일 알림이 나가게(러너가 넘어졌으면 한도 뒤 그냥 보낸다)
+            await asyncio.wait_for(handle.gate.wait(), _DEFERRED_SAVE_GATE_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+        try:
+            if context.result_store.get_item(item.history_id) is item:
+                await broadcast_json(clients, context.result_store.viewer_new_image_payload(item))
+            for evicted in stored.evicted_payloads:
+                await broadcast_json(clients, evicted)
+            await _announce_auto_save(context, clients, result)
+        except Exception as exc:  # noqa: BLE001 - 알림 실패가 다음 저장을 막으면 안 된다
+            print(f"[AutoSave] deferred broadcast failed: {ascii(str(exc))}", flush=True)
+
+    handle.task = _keep_background_task(context, run())
+    return handle
 
 
 async def _stop_generation_for_history_limit(context, clients, stored) -> bool:

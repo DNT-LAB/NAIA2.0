@@ -95,6 +95,8 @@
       "id": "prompt_boost_static_data",
       "patterns": [
         "data/e621_boost_static.py",
+        "data/e621_boost_v2.pack",
+        "data/e621_boost_banned_tags.json",
         "data/danbooru_tag_counts_by_rating.json",
         "data/danbooru_tag_weight_stats.npz",
         "data/danbooru_tag_implications.json",
@@ -105,6 +107,8 @@
       "release_action": "include",
       "release_include_patterns": [
         "data/e621_boost_static.py",
+        "data/e621_boost_v2.pack",
+        "data/e621_boost_banned_tags.json",
         "data/danbooru_tag_counts_by_rating.json",
         "data/danbooru_tag_weight_stats.npz",
         "data/danbooru_tag_implications.json",
@@ -112,6 +116,16 @@
       ],
       "owner": "core/headless_prompt_boost_service.py",
       "notes": "Static lookup tables the e621 Auto-Boost (recommend_detailed) and Danbooru Auto-Weight (rating-conditional tag counts) features load at generation time from the resource root's data/ dir. They are not rebuildable on a clean machine and total ~2.9 MB, so they ship as read-only bootstrap data. Previously excluded as dead code (the desktop-only algorithms had no headless reach); bundling them is required now that the headless boost service drives both features."
+    },
+    {
+      "id": "tag_relation_exclusive_pairs",
+      "patterns": ["data/tag_exclusive_pairs.json"],
+      "decision": "bundle_source_bootstrap",
+      "runtime_destination": "resource_root",
+      "release_action": "include",
+      "release_include_patterns": ["data/tag_exclusive_pairs.json"],
+      "owner": "core/tag_relation_ranker.py",
+      "notes": "tools/build_exclusive_pairs.py builds the read-only list of unlikely co-occurrences. The ranker loads it beside the installed code to filter related suggestions. Missing data silently disables this filter."
     },
     {
       "id": "clean_machine_tag_dictionaries",

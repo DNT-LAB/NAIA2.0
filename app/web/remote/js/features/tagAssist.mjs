@@ -1,4 +1,6 @@
-import { PALETTES, SLIDERS } from './interactiveAxes.mjs';
+// ⚠️ 주소(`?v=`)까지 다른 모듈들과 같아야 한다 - 쿼리가 다르면 브라우저가 같은 파일(1.6MB)을 한 벌 더 받아
+//    따로 평가한다(감사 2026-12-13). `tests/test_module_single_address.py` 가 지킨다.
+import { PALETTES, SLIDERS } from './interactiveAxes.mjs?v=20260913-gap3385';
 import { applyRecommendation, promptTagList, promptTagSet, recommendRowsHtml } from './tagRecommendRows.mjs?v=20260927-nohint2';
 
 // 캐릭터 정보 카드의 칩 가지치기.
@@ -265,6 +267,7 @@ export function createTagAssistController({
    *  정보 툴팁은 tagLookupReadOnly 여부에 따라 두 요소를 쓴다 — 둘 다 닫아야 한다.
    *  (자동완성은 ac-mode 로 같은 tagTooltip 을 쓰므로 acMode 일 때는 건드리지 않는다.) */
   function closeTagInfoTooltips() {
+    cancelTagLookup();
     hidePromptInfoTooltip();
     if (!acMode) {
       tagTooltip.classList.remove(
@@ -277,8 +280,21 @@ export function createTagAssistController({
   // shirt 로 옮기면 조회를 건너뛰어 카드가 안 떴다. 메인만 추천 줄을 그리니 칸이 다르면 카드도 다르다).
   let lastLookupTarget = null;
   let tagLookupTimer = null;
+  // 같은 태그를 다시 보낸 경우도 구분한다. 취소할 때도 번호를 넘겨 다음 전송 전까지 옛 응답을 막는다.
+  let lookupSeq = 0;
+  function cancelTagLookup() {
+    window.clearTimeout(tagLookupTimer);
+    window.clearTimeout(tagLookupRetryTimer);
+    tagLookupRetryTries = 0;
+    lastLookupTag = '';
+    lastLookupTarget = null;
+    tagLookupReadOnly = false;
+    lookupSeq++;
+  }
   let tagLookupReadOnly = false;
   let tagChipInfoTooltip = null;
+  let chipRowsSpan = null;              // 올린 칩의 카드에서 누를 수 있는 것들의 세로 범위(chipRowsSpanFor)
+  let unsavedActionsWatch = null;       // 저장 · 삭제 줄이 뜨고 지는 것을 보는 관찰자(unsavedActionsRect)
   let promptInfoTooltip = null;
   let promptInfoAnchor = null;
   let lastPromptInfoRawTag = '';
@@ -320,6 +336,10 @@ export function createTagAssistController({
   function sendWs(payload) {
     const ws = getWs();
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (payload.type === 'tag_lookup') {
+      if (!tagLookupReadOnly && suppressedTagInfo()) { closeTagInfoTooltips(); return false; }
+      payload.req_id = ++lookupSeq;
+    }
     ws.send(JSON.stringify(payload));
     return true;
   }
@@ -732,6 +752,22 @@ export function createTagAssistController({
     tagTooltip.style.maxHeight = `${Math.round(maxHeight)}px`;
   }
 
+  // 결과 뷰어의 저장 · 삭제 줄(#resultUnsavedActions). 떠 있을 때만 자리를 돌려준다.
+  // 이 줄이 나타나거나 사라지면 떠 있는 카드의 자리를 다시 잡는다(생성이 끝나며 줄이 생기는 경우).
+  function unsavedActionsRect() {
+    const row = document.getElementById('resultUnsavedActions');
+    if (!row) return null;
+    if (!unsavedActionsWatch && typeof MutationObserver === 'function') {
+      unsavedActionsWatch = new MutationObserver(() => {
+        if (tagTooltip?.classList.contains('open') && !acMode) positionTagTooltip();
+      });
+      unsavedActionsWatch.observe(row, {attributes: true, attributeFilter: ['hidden', 'class', 'style']});
+    }
+    if (row.hidden) return null;
+    const rect = row.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? rect : null;
+  }
+
   function positionTagTooltip() {
     if (syncTooltipHost()) {
       setPhoneDock(false);
@@ -887,6 +923,23 @@ export function createTagAssistController({
 
     tagTooltip.style.setProperty('--tag-tooltip-left', `${Math.round(Math.max(safeGap, left))}px`);
     tagTooltip.style.setProperty('--tag-tooltip-max-width', `${Math.round(maxWidth)}px`);
+
+    // **저장 · 삭제 줄을 덮지 않는다**(사용자 승인 2026-12-13). 기본 자리(뷰어 왼쪽 위)는 그 줄과 같은 높이라
+    // 카드가 단추를 통째로 가렸고, 카드는 pointer-events: none 이라 **안 보이는 단추가 클릭을 받았다**
+    // (삭제를 모르고 누른다). 줄이 떠 있고 카드와 겹칠 때만 카드를 그 줄 아래에서 시작한다 - 폭을 줄여
+    // 비키면 1024 폭에서 308px 밖에 안 남는다. 위에서 기본 top 을 먼저 써 두고 재므로 매번 같은 답이 나온다.
+    const unsaved = unsavedActionsRect();
+    if (unsaved) {
+      const card = tagTooltip.getBoundingClientRect();
+      const covers = card.width > 0 && card.left < unsaved.right && card.right > unsaved.left
+        && card.top < unsaved.bottom && card.bottom > unsaved.top;
+      if (covers) {
+        const lowered = Math.ceil(unsaved.bottom) + 8;
+        const room = Math.max(180, viewportHeight - (lowered - viewportTop) - safeGap);
+        tagTooltip.style.setProperty('--tag-tooltip-top', `${lowered}px`);
+        tagTooltip.style.setProperty('--tag-tooltip-max-height', `${Math.round(room)}px`);
+      }
+    }
   }
 
   function ensurePromptInfoTooltip() {
@@ -899,6 +952,7 @@ export function createTagAssistController({
   }
 
   function hidePromptInfoTooltip() {
+    if (tagLookupReadOnly) cancelTagLookup();
     if (promptInfoTooltip) promptInfoTooltip.classList.remove('open');
   }
 
@@ -1101,13 +1155,13 @@ export function createTagAssistController({
       return;
     }
     acMode = false;
+    cancelTagLookup();
     acTarget = null;
     lastLookupTag = lookupTag;
     tagLookupReadOnly = true;
     promptInfoAnchor = lookupOptions?.anchor || null;
     lastPromptInfoRawTag = String(lookupOptions?.rawTag || tag || lookupTag).trim();
     hideTagChipInfoTooltip();
-    window.clearTimeout(tagLookupTimer);
     tagTooltip.classList.remove('open', 'ac-mode', 'left-side', 'preset-event-mode', 'preset-event-observed-mode', 'preset-event-staged-mode', 'preset-event-expression-mode');
     const promptPopup = ensurePromptInfoTooltip();
     placePromptInfoTooltip(lookupOptions?.host || null);
@@ -1134,13 +1188,14 @@ export function createTagAssistController({
 
   function showPresetEventTooltipLoading(token, {readOnly = false, anchor = null, rawTag = ''} = {}) {
     acMode = false;
+    cancelTagLookup();
     acTarget = readOnly ? null : acTarget;
     lastLookupTag = token;
+    lastLookupTarget = acTarget;
     tagLookupReadOnly = !!readOnly;
     promptInfoAnchor = anchor || null;
     lastPromptInfoRawTag = String(rawTag || token).trim();
     hideTagChipInfoTooltip();
-    window.clearTimeout(tagLookupTimer);
     tagTooltip.classList.remove('open', 'ac-mode', 'left-side', 'preset-event-mode', 'preset-event-observed-mode', 'preset-event-staged-mode', 'preset-event-expression-mode');
     const root = presetEventTooltipRoot(readOnly);
     root.innerHTML = '<div class="tag-tooltip-main"><span class="tag-tooltip-tag">Loading preset...</span></div>';
@@ -1585,11 +1640,30 @@ export function createTagAssistController({
   }
 
   function hideTagChipInfoTooltip() {
+    chipRowsSpan = null;
     if (tagChipInfoTooltip) tagChipInfoTooltip.classList.remove('open');
   }
 
   function isPresetEventInfoAnchor(anchor) {
     return !!anchor.closest?.('.tag-tooltip.preset-event-mode');
+  }
+
+  // 일반 설명 카드에서 누를 수 있는 것(추천 칩 · 유형 단추)들이 차지한 세로 범위.
+  // 올린 칩 하나에 한 번만 잰다 - 이 자리 계산은 포인터를 따라가지 않아 mousemove 마다 다시 잴 것이 없다.
+  function chipRowsSpanFor(anchor) {
+    if (chipRowsSpan?.anchor === anchor) return chipRowsSpan;
+    const card = anchor.closest?.('.tag-tooltip, .result-info-tag-popup');
+    if (!card) return null;
+    let top = Infinity;
+    let bottom = -Infinity;
+    card.querySelectorAll('.tag-tooltip-extra-tag, [data-reco-tab]').forEach(el => {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      if (r.top < top) top = r.top;
+      if (r.bottom > bottom) bottom = r.bottom;
+    });
+    chipRowsSpan = Number.isFinite(top) ? {anchor, top, bottom} : null;
+    return chipRowsSpan;
   }
 
   function positionTagChipInfoTooltip(anchor, event = null) {
@@ -1632,8 +1706,15 @@ export function createTagAssistController({
       : (acRect ? rect.top : rect.bottom + gap);
     if (presetEventInfo || acRect) {
       top = Math.min(top, bottomLimit - tipRect.height);
-    } else if (top + tipRect.height > bottomLimit) {
-      top = rect.top - tipRect.height - gap;
+    } else {
+      // **추천 줄이 끝난 아래에 놓는다**(사용자 승인 2026-12-13). 칩 바로 아래(7px)에 두면 다음 줄의 칩을 덮어,
+      // 첫 추천을 읽는 동안 그 아래 선택지를 못 골랐다. 아래에 자리가 없으면 추천 줄들 **위**로 올린다 -
+      // 거기는 설명 글이라 덮여도 누를 것이 없다. 카드 밖의 칩(외부 소비자)은 예전대로 칩 바로 아래.
+      const span = chipRowsSpanFor(anchor);
+      if (span) top = span.bottom + gap;
+      if (top + tipRect.height > bottomLimit) {
+        top = (span ? span.top : rect.top) - tipRect.height - gap;
+      }
     }
     top = Math.max(viewport.offsetTop + margin, top);
     tagChipInfoTooltip.style.left = `${Math.round(left)}px`;
@@ -1762,24 +1843,15 @@ export function createTagAssistController({
 
   function checkTagHint() {
     if (acMode) return;
-    if (!autocompleteOn(acTarget || promptEdit)) { closeTagInfoTooltips(); lastLookupTag = ''; return; }
-    // 호스트가 억제 중이면 조회 자체를 하지 않는다(WS 왕복도 아낀다).
-    if (suppressedTagInfo()) { closeTagInfoTooltips(); lastLookupTag = ''; return; }
     const target = acTarget || promptEdit;
+    if (!autocompleteOn(target) || suppressedTagInfo()) return closeTagInfoTooltips();
     const tag = getTagAtCursor(target);
     if (tag === lastLookupTag && target === lastLookupTarget) return;
+    closeTagInfoTooltips();
+    hideTagChipInfoTooltip();
+    if (!tag) return;
     lastLookupTag = tag;
     lastLookupTarget = target;
-    tagLookupReadOnly = false;
-    hidePromptInfoTooltip();
-    if (!tag) {
-      hideTagChipInfoTooltip();
-      tagTooltip.classList.remove('open', 'ac-mode', 'preset-event-mode', 'preset-event-observed-mode', 'preset-event-staged-mode', 'preset-event-expression-mode');
-      return;
-    }
-    hideTagChipInfoTooltip();
-    tagTooltip.classList.remove('open', 'ac-mode', 'preset-event-mode', 'preset-event-observed-mode', 'preset-event-staged-mode', 'preset-event-expression-mode');
-    window.clearTimeout(tagLookupTimer);
     tagLookupTimer = window.setTimeout(() => {
       if (!autocompleteOn(target)) return;                 // 기다리는 사이에 꺼졌다
       if (isLocalPresetQuery(tag)) {
@@ -1797,9 +1869,6 @@ export function createTagAssistController({
     const info = getActiveTokenInfo(target);
     if (!info || !isLocalPresetQuery(info.stripped)) return false;
     acTarget = target;
-    lastLookupTag = '';
-    tagLookupReadOnly = false;
-    window.clearTimeout(tagLookupTimer);
     hidePromptInfoTooltip();
     hideTagChipInfoTooltip();
     presetEventSearch = '';
@@ -1808,25 +1877,19 @@ export function createTagAssistController({
   }
 
   function onTagLookupResult(m) {
-    if (acMode) return;
-    if (m.pending) {
-      scheduleTagLookupRetry(m.tag);
-      return;
-    }
+    if (acMode || !lastLookupTag || (m.req_id !== undefined && m.req_id !== lookupSeq)) return;
+    if (!tagLookupReadOnly && suppressedTagInfo()) { closeTagInfoTooltips(); return; }
+    if (m.pending) { scheduleTagLookupRetry(m.tag); return; }
     window.clearTimeout(tagLookupRetryTimer);
     tagLookupRetryTries = 0;
-    // 조회를 보낸 뒤 억제 상태가 됐거나 응답이 늦게 도착한 경우에도 띄우지 않는다.
-    if (suppressedTagInfo() && !tagLookupReadOnly) { closeTagInfoTooltips(); return; }
     hideTagChipInfoTooltip();
     if (!m.tag) {
-      if (tagLookupReadOnly) {
-        hidePromptInfoTooltip();
-      } else {
-        tagTooltip.classList.remove('open', 'ac-mode', 'preset-event-mode', 'preset-event-observed-mode', 'preset-event-staged-mode', 'preset-event-expression-mode');
-      }
+      if (tagLookupReadOnly) hidePromptInfoTooltip();
+      else tagTooltip.classList.remove('open', 'ac-mode', 'preset-event-mode', 'preset-event-observed-mode', 'preset-event-staged-mode', 'preset-event-expression-mode');
       return;
     }
-    if (m.tag.toLowerCase() !== lastLookupTag.toLowerCase()) return;
+    const renderedTag = m.tag.toLowerCase();
+    if (renderedTag !== lastLookupTag.toLowerCase()) return;
     const groupText = [m.group, m.subgroup].filter(Boolean).join(' / ');
     const extraTagInfo = m.extra_tag_info || {};
     let html = '<div class="tag-tooltip-main">' +
@@ -1921,7 +1984,9 @@ export function createTagAssistController({
         }
         const target = acTarget || promptEdit;
         const info = getActiveTokenInfo(target);
-        if (!info) return;
+        if (target !== recoTarget || info?.stripped.toLowerCase() !== renderedTag) {
+          return checkTagHint();
+        }
         const _st = target.scrollTop, _sl = target.scrollLeft; // value 재대입 scrollTop 리셋 → 복원
         // 추천 칩의 data-op="replace"(Siblings·Variations·no X) 는 지금 태그를 갈아 끼운다. 나머지는 뒤에 더한다.
         const next = applyRecommendation(target.value, info, tag, el.dataset.op === 'replace' ? 'replace' : 'add');
@@ -2097,7 +2162,7 @@ export function createTagAssistController({
     tagLookupRetryTimer = window.setTimeout(() => {
       tagLookupRetryTimer = null;
       if (acMode || String(lastLookupTag).toLowerCase() !== String(tag).toLowerCase()) return;
-      sendWs(tagLookupRequest(lastLookupTag, lastLookupTarget || promptEdit));
+      sendWs(tagLookupRequest(lastLookupTag, lastLookupTarget));
     }, AC_PENDING_RETRY_MS);
   }
 
@@ -2242,7 +2307,7 @@ export function createTagAssistController({
     lastAcQuery = query;
     scheduleAutocompleteTranslation(query, allowTriggers);
     window.clearTimeout(acTimer);
-    window.clearTimeout(tagLookupTimer);
+    cancelTagLookup();
     acTimer = window.setTimeout(() => {
       // 기다리는 사이에 다른 연결이 끄기를 켰다 - 프리셋 · 종속 와일드카드는 서버를 거치지 않아 응답 가드로 못 막는다(P2-1).
       if (!autocompleteOn(target)) return;
@@ -2380,7 +2445,7 @@ export function createTagAssistController({
     if (!normalized) return false;
     lastAcQuery = normalized.startsWith('$') ? normalized : `$${normalized}`;
     window.clearTimeout(acTimer);
-    window.clearTimeout(tagLookupTimer);
+    cancelTagLookup();
     return sendWs({type: 'autocomplete_chunk', query: lastAcQuery.slice(1).trim()});
   }
 
@@ -2394,7 +2459,7 @@ export function createTagAssistController({
     }
     lastAcQuery = nextQuery;
     window.clearTimeout(acTimer);
-    window.clearTimeout(tagLookupTimer);
+    cancelTagLookup();
     if (isLocalPresetQuery(lastAcQuery)) {
       void requestEventPresetAutocomplete(lastAcQuery);
       return true;
@@ -3468,6 +3533,7 @@ export function createTagAssistController({
   }
 
   function hideAutocomplete() {
+    if (!tagLookupReadOnly) cancelTagLookup();
     acMode = false;
     acResults = [];
     acSel = -1;
@@ -3699,6 +3765,7 @@ export function createTagAssistController({
    *  요점이다 - ON/OFF 상태가 두 곳이 되면 반드시 어긋난다. */
   function openSlashEntry(textarea, caret, options = {}) {
     closeSlashEntry({restoreFocus: false});
+    cancelTagLookup();
     acTarget = textarea;
     const point = getInputCaretPoint(textarea);
     const rect = textarea.getBoundingClientRect();
@@ -4155,7 +4222,9 @@ export function createTagAssistController({
       checkTagHint();
     });
     textarea.addEventListener('keyup', e => {
-      if (['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) {
+      if (imeState.composing || e.isComposing || e.keyCode === 229) return;
+      if (acMode && acResults.length && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
+      if (['ArrowLeft','ArrowRight','Home','End','ArrowUp','ArrowDown','PageUp','PageDown'].includes(e.key)) {
         if (acMode) hideAutocomplete();
         if (openPresetAutocompleteAtCursor(textarea)) return;
         checkTagHint();
@@ -4192,11 +4261,9 @@ export function createTagAssistController({
     });
     textarea.addEventListener('blur', () => {
       window.setTimeout(() => {
-        if (document.activeElement !== textarea && !tagTooltip.contains(document.activeElement)
+        if (acTarget === textarea && document.activeElement !== textarea && !tagTooltip.contains(document.activeElement)
             && !(slashEntry && slashEntry.el.contains(document.activeElement))) {
           hideAutocomplete();
-          hideTagChipInfoTooltip();
-          tagTooltip.classList.remove('open', 'ac-mode', 'preset-event-mode', 'preset-event-observed-mode', 'preset-event-staged-mode', 'preset-event-expression-mode');
         }
       }, 200);
     });
@@ -4303,13 +4370,12 @@ export function createTagAssistController({
     }
     if (acTarget && acTarget._acSearchField) return;
     window.clearTimeout(acTimer);
-    window.clearTimeout(tagLookupTimer);
     stopAutocompletePendingRetry();
     clearAutocompleteTranslationTimer();
     if (!slashEntry) hideAutocomplete();
     // 생성 정보에서 연 명시적 조회(읽기 전용 · promptInfoTooltip)는 끄기와 상관없다 - 응답을 기다리는 중이어도
     // 조회 표식을 지우지 않는다. 지우면 답이 태그 대조에서 떨어져 'loading...' 만 남았다(Codex 재리뷰 F1).
-    if (!tagLookupReadOnly) lastLookupTag = '';
+    if (slashEntry && !tagLookupReadOnly) cancelTagLookup();
   }
 
   /** 칸의 주인이 칸을 감출 때 - 그 칸의 자동완성 목록 · 태그 정보 판 · 기다리는 요청을 지금 끝낸다(Draft PE 패널 · Codex 리뷰 11-21:
@@ -4319,10 +4385,7 @@ export function createTagAssistController({
     if (!tagTooltip || !textarea || acTarget !== textarea || slashEntry) return false;
     acDismissSeq += 1;                    // 기다리는 비동기 고르기(옷 무작위)를 무효로
     const wasOpen = tagTooltip.classList.contains('open');
-    window.clearTimeout(tagLookupTimer);
     hideAutocomplete();
-    tagTooltip.classList.remove('open');
-    lastLookupTag = '';
     return wasOpen;
   }
 

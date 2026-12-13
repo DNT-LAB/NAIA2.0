@@ -833,8 +833,25 @@ export function createPromptEngineeringPopupRenderers({
     if (!body) return;
     const e621 = m.e621_settings || {};
     const weight = Number(e621.weight ?? 0);
+    const useV2 = e621.engine === 'v2';
+    const maxTags = Number.isInteger(e621.max_e621) ? Math.min(6, Math.max(0, e621.max_e621)) : 3;
     const e621Hidden = Array.isArray(e621.hidden_tags) ? e621.hidden_tags.join(', ') : '';
     body.innerHTML = `
+    <div class="mod-boost-block">
+      <div class="mod-boost-head"><label class="mod-boost-name" for="modE621Engine">추천 방식</label></div>
+      <select class="mod-select" id="modE621Engine" style="width:100%">
+        <option value="legacy"${useV2 ? '' : ' selected'}>기존 추천</option>
+        <option value="v2"${useV2 ? ' selected' : ''}>v2 · 인원과 태그 조합 반영</option>
+      </select>
+      <div id="modE621Limit"${useV2 ? '' : ' hidden'}>
+        <div class="mod-boost-head" style="margin-top:10px">
+          <label class="mod-boost-name" for="modE621Max">추가할 태그 상한</label>
+          <output class="mod-boost-val" for="modE621Max">${maxTags}</output>
+        </div>
+        <input type="range" class="mod-boost-slider" id="modE621Max" min="0" max="6" step="1" value="${maxTags}">
+        <div class="mod-boost-caption">0으로 설정하면 태그를 추가하지 않습니다.</div>
+      </div>
+    </div>
     <div class="mod-boost-block">
       <div class="mod-boost-head">
         <span class="mod-boost-name">부스트 강도</span>
@@ -860,6 +877,13 @@ export function createPromptEngineeringPopupRenderers({
       <button type="button" class="pe-aux-save" onclick="savePromptEngineeringE621Settings()">저장</button>
     </div>
   `;
+    const engine = body.querySelector('#modE621Engine');
+    const limit = body.querySelector('#modE621Limit');
+    const maxInput = body.querySelector('#modE621Max');
+    engine.addEventListener('change', () => { limit.hidden = engine.value !== 'v2'; });
+    maxInput.addEventListener('input', () => {
+      limit.querySelector('output').value = maxInput.value;
+    });
   }
 
   function renderDanbooru(m) {

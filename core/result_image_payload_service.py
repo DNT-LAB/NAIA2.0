@@ -112,7 +112,9 @@ def history_item_png_payload(item, label: str = "") -> tuple[bytes, str]:
 
     # 비-PNG(WEBP 등) ComfyUI 결과: raw_bytes는 원본 보존용이라 PNG가 아니다. 저장/PNG 경로는
     # add_api_result가 만든 메타데이터-임베드 PNG(png_payload_override)를 우선 사용한다.
-    override = _coerce_bytes(getattr(item, "png_payload_override", None))
+    # 미뤄 둔 인코딩이면 여기서 만든다 - 건너뛰면 아래로 떨어져 메타 없는 PNG 가 나간다(12-12).
+    resolve = getattr(item, "resolve_png_payload_override", None)
+    override = _coerce_bytes(resolve() if callable(resolve) else getattr(item, "png_payload_override", None))
     if override and is_png_bytes(override):
         return override, result_png_filename(label)
 
@@ -147,24 +149,41 @@ def memory_history_thumbnail_payload(
     max_side: int = 0,
     on_error: Callable[[Exception], None] | None = None,
 ) -> bytes:
-    image = getattr(item, "image", None)
+    return memory_thumbnail_payload(getattr(item, "image", None), max_side, on_error)
+
+
+def memory_thumbnail_payload(
+    image: Any,
+    max_side: int = 0,
+    on_error: Callable[[Exception], None] | None = None,
+) -> bytes:
     if image is None:
         return b""
     try:
-        from PIL import Image
-
-        thumb = image.copy()
-        if max_side <= 0:
-            max_side = 256
-        max_side = min(max(max_side, 50), 1024)
-        thumb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        thumb.save(buf, format="WEBP", quality=85, method=4)
-        return buf.getvalue()
+        return _thumbnail_webp(image, 256 if max_side <= 0 else max_side)
     except Exception as exc:
         if on_error:
             on_error(exc)
         return b""
+
+
+def viewer_thumbnail_payload(data: bytes, max_side: int) -> bytes:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as image:
+        image.load()
+        return _thumbnail_webp(image, max_side or 256)
+
+
+def _thumbnail_webp(image: Any, max_side: int) -> bytes:
+    from PIL import Image
+
+    thumb = image.copy()
+    max_side = min(max(max_side, 50), 1024)
+    thumb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    thumb.save(buf, format="WEBP", quality=85, method=4)
+    return buf.getvalue()
 
 
 def image_generation_mode(image, extracted: dict) -> str:

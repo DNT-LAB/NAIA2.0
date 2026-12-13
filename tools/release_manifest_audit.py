@@ -98,6 +98,15 @@ FORBIDDEN_PATH_GLOBS = (
     "*/app/electron/dist/*",
     "*/app/electron/node_modules/*",
 )
+EXCLUSIVE_PAIRS_PATH = "data/tag_exclusive_pairs.json"
+# A clean installation cannot recreate these from the user's files.
+BUNDLED_FEATURE_DATA = {
+    "core/lora_trainer/contract.py": ("core/lora_trainer/general_tags.txt",),
+    "core/e621_boost_v2.py": ("data/e621_boost_v2.pack", "data/e621_boost_banned_tags.json"),
+    "core/danbooru_weight_stats.py": ("data/danbooru_tag_weight_stats.npz",),
+    "core/danbooru_weight_post.py": ("data/danbooru_tag_implications.json",),
+    "core/danbooru_weight_variable.py": ("data/danbooru_variable_skip.json",),
+}
 ALLOWED_BOOTSTRAP_DATA_GLOBS = (
     "data/clothes_list.txt",
     "data/color.txt",
@@ -130,6 +139,8 @@ ALLOWED_BOOTSTRAP_DATA_GLOBS = (
     # loaded at generation time from the resource root; see prompt_boost_static_data
     # in runtime_asset_classification.json.
     "data/e621_boost_static.py",
+    "data/e621_boost_v2.pack",
+    "data/e621_boost_banned_tags.json",
     "data/danbooru_tag_counts_by_rating.json",
     # Danbooru Auto-Weight v2: rating x person 16-cell table (build_danbooru_tag_weight_stats.py).
     "data/danbooru_tag_weight_stats.npz",
@@ -147,6 +158,7 @@ ALLOWED_BOOTSTRAP_DATA_GLOBS = (
     "data/interactive_tags.json",
     "data/interactive_thumbnails.json",
     "data/tag_cooccurrence.json",
+    EXCLUSIVE_PAIRS_PATH,
     "data/character_presets.json",
     "data/outfit_presets.json",
     "data/event_presets.json",
@@ -201,6 +213,8 @@ ALLOWED_BOOTSTRAP_DATA_GLOBS = (
     "*/data/e621_relations.pack",
     "*/data/tag_bucket_dates.json",
     "*/data/e621_boost_static.py",
+    "*/data/e621_boost_v2.pack",
+    "*/data/e621_boost_banned_tags.json",
     "*/data/danbooru_tag_counts_by_rating.json",
     "*/data/danbooru_tag_weight_stats.npz",
     "*/data/danbooru_tag_implications.json",
@@ -208,6 +222,7 @@ ALLOWED_BOOTSTRAP_DATA_GLOBS = (
     "*/data/interactive_tags.json",
     "*/data/interactive_thumbnails.json",
     "*/data/tag_cooccurrence.json",
+    f"*/{EXCLUSIVE_PAIRS_PATH}",
     "*/data/character_presets.json",
     "*/data/outfit_presets.json",
     "*/data/event_presets.json",
@@ -321,6 +336,24 @@ def _has_forbidden_path_pattern(relative: Path) -> str | None:
     return None
 
 
+def audit_exclusive_pairs(data_file: Path, relative_path: str = EXCLUSIVE_PAIRS_PATH) -> list[ReleaseViolation]:
+    """Check the builder's output before the ranker can silently fall back to no exclusions."""
+    try:
+        payload = json.loads(data_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [ReleaseViolation(relative_path, f"cannot read tag exclusion table: {exc}")]
+    pairs = payload.get("pairs") if isinstance(payload, dict) else None
+    if not isinstance(pairs, list) or not pairs or payload.get("count") != len(pairs):
+        return [ReleaseViolation(relative_path, "expected non-empty tag pairs matching the declared count")]
+    seen = set()
+    for index, pair in enumerate(pairs):
+        parts = pair.split("\t") if isinstance(pair, str) else []
+        if len(parts) != 2 or not parts[0] or parts[0] >= parts[1] or pair in seen:
+            return [ReleaseViolation(relative_path, f"invalid or duplicate tag pair at index {index}")]
+        seen.add(pair)
+    return []
+
+
 def audit_release_directory(
     release_root: str | Path,
     *,
@@ -332,7 +365,19 @@ def audit_release_directory(
     if not root.is_dir():
         return [ReleaseViolation(str(root), "release root is not a directory")]
 
-    return audit_release_paths(_relative_files(root), manifest_path=manifest_path)
+    violations = audit_release_paths(_relative_files(root), manifest_path=manifest_path)
+    for backend in (root, root / "resources" / "naia-backend"):
+        for owner, required in BUNDLED_FEATURE_DATA.items():
+            if not (backend / owner).is_file():
+                continue
+            for name in required:
+                path = backend / name
+                if not path.is_file() or not path.stat().st_size:
+                    violations.append(ReleaseViolation(path.relative_to(root).as_posix(), f"missing data required by {owner}"))
+        if (backend / "core/tag_relation_ranker.py").is_file():
+            table = backend / EXCLUSIVE_PAIRS_PATH
+            violations.extend(audit_exclusive_pairs(table, table.relative_to(root).as_posix()))
+    return violations
 
 
 def audit_release_paths(

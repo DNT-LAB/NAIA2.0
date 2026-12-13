@@ -30,6 +30,8 @@ export function createArtistGroupsStore({
 } = {}) {
   let groups = [];
   let loaded = false;
+  let loading = null;
+  let writeSeq = 0;
   const subs = new Set();
 
   function notify(reason) {
@@ -53,7 +55,8 @@ export function createArtistGroupsStore({
     return data || {};
   }
 
-  function adopt(data) {
+  function adopt(data, fromLoad = false) {
+    if (!fromLoad) writeSeq += 1;
     if (Array.isArray(data?.groups)) groups = data.groups;
   }
 
@@ -64,14 +67,20 @@ export function createArtistGroupsStore({
   const isTemp = id => !!get(id)?.temp;
 
   async function load() {
-    adopt(await call('GET'));
+    const mine = writeSeq;
+    const data = await call('GET');
     loaded = true;
+    if (mine !== writeSeq) return all();
+    adopt(data, true);
     notify('load');
     return all();
   }
 
   async function ensureLoaded() {
-    if (!loaded) await load();
+    if (!loaded) {
+      if (!loading) loading = load().finally(() => { loading = null; });
+      await loading;
+    }
     return all();
   }
 

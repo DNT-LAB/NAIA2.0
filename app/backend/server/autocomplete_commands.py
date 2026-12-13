@@ -261,7 +261,8 @@ def _pending_reply(context: WebSessionContext, command_type: str, command: dict[
         raw = getattr(context, "kr_tags_raw", None)
         if (isinstance(raw, dict) and raw) or _warming_count(context) <= 0:
             return None
-        return {"type": "tag_lookup_result", "tag": str(command.get("tag") or ""), "pending": True}
+        return {"type": "tag_lookup_result", "tag": str(command.get("tag") or ""), "pending": True,
+                **({"req_id": command["req_id"]} if "req_id" in command else {})}
     return None
 
 
@@ -1219,5 +1220,7 @@ async def handle_autocomplete_command(
     lookup = partial(tag_lookup_info, recommend=bool(command.get("recommend")),
                      prompt_tags=prompt_tags if isinstance(prompt_tags, list) else None)
     info = await run_in_thread(lookup, context, str(command.get("tag") or ""))
-    await _send_json(ws, {"type": "tag_lookup_result", **info})
+    # req_id = 프론트가 실은 요청 번호. 있으면 그대로 돌려준다(옛 프론트는 안 싣는다).
+    echo = {"req_id": command["req_id"]} if "req_id" in command else {}
+    await _send_json(ws, {"type": "tag_lookup_result", **info, **echo})
     return True

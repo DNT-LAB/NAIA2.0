@@ -220,7 +220,7 @@ export function createRefVibeWindow({
         initial: {x: 520, y: 90},
         escHtml,
         onOpen: () => { seedFrameSigs(); paintPill(); },
-        onClose: () => { closeMenu(); closePreview(); paintPill(); },
+        onClose: () => { closeMenu(); closePreview(); cropWindow?.close(); paintPill(); },
       });
       panel.slot.innerHTML = `<span class="rvw-tabs" data-nodrag-tabs>`
         + `<button type="button" class="rvw-tab" data-rvw-tab="vibe"></button>`
@@ -321,6 +321,7 @@ export function createRefVibeWindow({
     if (next !== 'vibe' && next !== 'cr') return;
     if (next === 'vibe' && vibeHidden()) next = 'cr';
     const changed = next !== tab;
+    if (changed) cropWindow?.close();
     tab = next;
     try { storage?.setItem(TAB_KEY, tab); } catch (_) { /* 기억 못 해도 된다 */ }
     if (!panel) return;
@@ -1172,6 +1173,57 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
       showToast(`복제본을 만들었습니다: ${itemName(made)}`, 'info');
     } catch (error) {
       showToast(`복제본을 못 만들었습니다: ${error.message || error}`, 'error');
+    }
+  }
+
+  let cropWindow = null;
+  async function cropSelected() {
+    const item = selectedItem();
+    if (!item || tab !== 'cr') return;
+    try {
+      if (!cropWindow) {
+        const [{createRefCropWindow}, createDraggablePanel] = await Promise.all([
+          import('./refCropWindow.mjs?v=20261212-r2'), loadDraggablePanel()]);
+        cropWindow ??= createRefCropWindow({
+          document: doc, window: win, createDraggablePanel, escHtml, api, showToast, confirmDialog,
+          onSaved: async (made, mode, originalHash) => {
+            const state = lib.cr;
+            state.loaded = false;
+            const hash = String(made.file_hash);
+            if (mode === 'replace') {
+              nameCache.delete(originalHash);
+              requestModuleState(KINDS.cr);
+            }
+            if (made.name) nameCache.set(hash, String(made.name));
+            if (tab === 'cr' && isOpen()) {
+              const stillSelected = state.selected === originalHash;
+              if (stillSelected) state.selected = hash;
+              if (stillSelected && state.q === originalHash) state.q = hash;
+              // A crop can be on a later page, or outside the current favourites/search filter.
+              const previousCount = state.items.length;
+              await loadLibrary(true);
+              while (stillSelected && tab === 'cr' && isOpen() && !state.error && !state.loading &&
+                     state.items.length < Math.min(previousCount + 1, state.total) && !state.selected &&
+                     !state.items.some(row => row.file_hash === hash)) {
+                const count = state.items.length;
+                await loadLibrary();
+                if (state.items.length <= count) break;
+              }
+              if (stillSelected && tab === 'cr' && !state.selected && state.items.some(row => row.file_hash === hash)) {
+                state.selected = hash;
+                renderStore();
+              }
+            }
+            showToast(mode === 'replace' ? '보관함 원본을 교체했습니다.' : '자른 그림을 보관함에 추가했습니다.', 'info');
+            if (made.cleanup_pending) showToast('이전 그림의 임시 파일이 남았습니다.', 'warning');
+          },
+        });
+      }
+      if (tab === 'cr' && isOpen() && selectedItem()?.file_hash === item.file_hash) {
+        cropWindow.open(item, itemName(item));
+      }
+    } catch (error) {
+      showToast('크롭 창을 열지 못했습니다. ' + (error.message || error), 'error');
     }
   }
 
@@ -2264,7 +2316,8 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
       : `<button type="button" class="rvw-menu-i" data-rvw-menu="apply"><span class="rvw-menu-mark">▶</span>적용</button>`
         + (hasPrompt ? `<button type="button" class="rvw-menu-i" data-rvw-menu="cp:both"><span class="rvw-menu-mark">▶</span>REF+프롬프트 적용</button>` : ''))
       + `<button type="button" class="rvw-menu-i" data-rvw-menu="rename"><span class="rvw-menu-mark"></span>이름 바꾸기</button>`
-      + (tab === 'cr' ? `<button type="button" class="rvw-menu-i" data-rvw-menu="dup"><span class="rvw-menu-mark">⧉</span>복제본 만들기</button>` : '')
+      + (tab === 'cr' ? `<button type="button" class="rvw-menu-i" data-rvw-menu="dup"><span class="rvw-menu-mark">⧉</span>복제본 만들기</button>`
+        + `<button type="button" class="rvw-menu-i" data-rvw-menu="crop"><span class="rvw-menu-mark">⌗</span>이미지 크롭</button>` : '')
       + `<button type="button" class="rvw-menu-i" data-rvw-menu="fav"><span class="rvw-menu-mark">★</span>${item.favorite ? '즐겨찾기 풀기' : '즐겨찾기'}</button>`
       + groupRows(item)
       + `<div class="rvw-menu-sep"></div><div class="rvw-menu-h">카테고리로 옮기기</div>` + cats
@@ -2283,6 +2336,7 @@ const DND_ROW = 'application/x-naia-refvibe-row';      // ANIMA 활성 칸 순�
       else if (op === 'release') releaseSelected();
       else if (op === 'rename') renameSelected();
       else if (op === 'dup') duplicateSelected();
+      else if (op === 'crop') cropSelected();
       else if (op === 'fav') setFavorite(item.file_hash, !item.favorite);
       else if (op === 'delete') deleteSelected();
       else if (op === 'newcat') { const made = await newCategory(); if (made) moveTo([item.file_hash], made); }

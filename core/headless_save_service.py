@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime
+import os
 from pathlib import Path
+import threading
 from typing import Any
 import re
 
@@ -73,9 +76,32 @@ NAI_FAMILY_FOLDERS = {
 }
 
 
+# 뒤에서 도는 자동 저장(generation_runner._start_deferred_auto_save) - 같은 그림을 다른 길로 저장하면 그 저장을 기다린다.
+# 안 기다리면 손 저장 · Ctrl+S 가 메모리 바이트로 파일을 하나 더 만든다(예전엔 저장이 끝난 뒤에야 화면에 떴다).
+PENDING_AUTO_SAVE_WAIT_SECONDS = 60.0
+_AUTO_SAVE_OWNER = threading.local()
+
+
+@contextmanager
+def auto_save_owner():
+    """이 스레드가 그 자동 저장 자신이다 - 제 저장을 기다리지 않는다."""
+    previous = getattr(_AUTO_SAVE_OWNER, "active", False)
+    _AUTO_SAVE_OWNER.active = True
+    try:
+        yield
+    finally:
+        _AUTO_SAVE_OWNER.active = previous
+
+
+def auto_save_in_flight(item: Any) -> bool:
+    pending = getattr(item, "auto_save_pending", None)
+    return pending is not None and not pending.is_set()
+
+
 class HeadlessSaveService:
     def __init__(self, context: Any):
         self.context = context
+        self._counter_lock = threading.Lock()
 
     def enforce_history_limit(self) -> tuple[list[Any], str]:
         """Apply the live/restored policy at insertion, under pool -> commit -> store locks.
@@ -100,6 +126,8 @@ class HeadlessSaveService:
             evicted = []
             while store.history_total() > limit:
                 oldest = store._items[-1]
+                if auto_save_in_flight(oldest):
+                    break   # 뒤의 저장이 이 잠금을 기다린다 - 여기서 기다리면 서로 막힌다. 다음 장에서 다시 줄인다.
                 if action == 1:
                     try:
                         context.save_history_item(oldest)
@@ -319,6 +347,9 @@ class HeadlessSaveService:
         directory.mkdir(parents=True, exist_ok=True)
         saved_paths: list[str] = []
         for item in list(items):
+            self.wait_pending_auto_save(item)
+            if str(getattr(item, "filepath", "") or ""):
+                continue   # 뒤에서 돌던 자동 저장이 방금 저장했다 - 두 번째 파일을 만들지 않는다
             target = self._save_history_item_to_directory(item, directory, save_as_webp=save_as_webp)
             saved_paths.append(str(target))
         return {
@@ -328,8 +359,19 @@ class HeadlessSaveService:
             "current_save_directory": str(directory),
         }
 
+    def wait_pending_auto_save(self, item: Any) -> None:
+        """이 그림의 자동 저장이 뒤에서 도는 중이면 끝날 때까지 기다린다(그 저장 자신 · history_mutation 안이면 안 기다린다)."""
+        if not auto_save_in_flight(item) or getattr(_AUTO_SAVE_OWNER, "active", False):
+            return
+        holds = getattr(self.context.result_store, "holds_history_mutation", None)
+        if callable(holds) and holds():
+            return
+        if not item.auto_save_pending.wait(PENDING_AUTO_SAVE_WAIT_SECONDS):
+            raise TimeoutError("자동 저장이 아직 끝나지 않았습니다. 저장이 끝난 뒤 다시 시도하세요.")
+
     def save_history_item(self, item: Any) -> dict[str, Any]:
         context = self.context
+        self.wait_pending_auto_save(item)
         existing_path = str(getattr(item, "filepath", "") or "")
         if existing_path and Path(existing_path).is_file():
             return {
@@ -368,6 +410,7 @@ class HeadlessSaveService:
         import shutil
 
         context = self.context
+        self.wait_pending_auto_save(item)   # 자동 저장된 원본을 복사하도록(메모리 바이트로 따로 쓰지 않게)
         mode = str(context.auto_save_state.get("quicksave_mode") or "copy")
         if not allow_move and mode == "move":
             mode = "copy"
@@ -485,12 +528,13 @@ class HeadlessSaveService:
             if not history_id or history_id in seen_ids:
                 continue
             seen_ids.add(history_id)
-            # 이미 디스크에 있는 것은 다시 쓰지 않는다(단건 save_history_item 과 같은 판정).
-            existing = str(getattr(item, "filepath", "") or "")
-            if existing and Path(existing).is_file():
-                skipped.append(existing)
-                continue
             try:
+                self.wait_pending_auto_save(item)
+                # 이미 디스크에 있는 것은 다시 쓰지 않는다(단건 save_history_item 과 같은 판정).
+                existing = str(getattr(item, "filepath", "") or "")
+                if existing and Path(existing).is_file():
+                    skipped.append(existing)
+                    continue
                 target = self._save_history_item_to_directory(
                     item,
                     directory,
@@ -545,7 +589,9 @@ class HeadlessSaveService:
 
     def next_save_filename(self, item: Any, extension: str) -> str:
         context = self.context
-        counter = int(context.save_directory_state.get("save_counter", 1) or 1)
+        with self._counter_lock:
+            counter = int(context.save_directory_state.get("save_counter", 1) or 1)
+            context.save_directory_state["save_counter"] = counter + 1
         filename_format = str(context.save_directory_state.get("filename_format") or "number_only")
         if filename_format == "time_number":
             stem = f"{datetime.now().strftime('%H%M%S')}_{counter:05d}"
@@ -561,7 +607,6 @@ class HeadlessSaveService:
             stem = self.safe_filename_stem(Path(getattr(item, "filename", "") or "wildcard").stem)
         else:
             stem = f"{counter:05d}"
-        context.save_directory_state["save_counter"] = counter + 1
         return f"{stem}.{extension}"
 
     def _classification_subfolder_for_item(self, item: Any) -> str | None:
@@ -668,14 +713,13 @@ class HeadlessSaveService:
             directory.mkdir(parents=True, exist_ok=True)
         extension = "webp" if save_as_webp else "png"
         filename = self.next_save_filename(item, extension)
-        target = self.unique_output_path(directory / filename)
         if save_as_webp:
             from core.output_index.webp_exif import webp_bytes_for_disk
 
-            target.write_bytes(webp_bytes_for_disk(item))
+            data = webp_bytes_for_disk(item)
         else:
-            png_bytes, _ = result_images.history_item_png_payload(item, label=item.filename)
-            target.write_bytes(png_bytes)
+            data, _ = result_images.history_item_png_payload(item, label=item.filename)
+        target = self._write_unique_output(directory / filename, data)
         self._note_index_saved(target)
         context.result_store.mark_saved(item, target)
         context.save_remote_ui_state()
@@ -688,15 +732,28 @@ class HeadlessSaveService:
         return (clean[:max_length].strip(" ._") or "naia-result")
 
     @staticmethod
-    def unique_output_path(path: Path) -> Path:
-        if not path.exists():
-            return path
-        stem = path.stem
-        suffix = path.suffix
-        parent = path.parent
-        index = 1
+    def _write_unique_output(path: Path, data: bytes) -> Path:
+        """인코딩이 끝난 뒤 이름을 배타적으로 확보한다. 동시에 같은 이름을 고른 다른 저장은 번호를 붙인다."""
+        index = 0
         while True:
-            candidate = parent / f"{stem} ({index}){suffix}"
-            if not candidate.exists():
-                return candidate
-            index += 1
+            target = path if not index else path.with_name(f"{path.stem} ({index}){path.suffix}")
+            try:
+                stream = target.open("xb")
+            except FileExistsError:
+                index += 1
+                continue
+            created = None
+            try:
+                with stream:
+                    created = os.fstat(stream.fileno())
+                    if stream.write(data) != len(data):
+                        raise OSError("이미지 파일을 끝까지 쓰지 못했습니다.")
+            except OSError:
+                # 미완성 파일만 정리한다. 다른 프로세스가 경로를 바꿔 놓았으면 건드리지 않는다.
+                try:
+                    if created is not None and os.path.samestat(created, target.stat(follow_symlinks=False)):
+                        target.unlink()
+                except OSError:
+                    pass
+                raise
+            return target

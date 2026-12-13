@@ -1,3 +1,5 @@
+// 주소(`?v=`)는 app.js 가 이 모듈을 부르는 값과 같아야 한다 - 다르면 같은 파일을 두 번 받는다.
+import {metadataRescaleKey, metadataRescaleValue} from './metadataViewer.mjs?v=20261213-audit';
 export function createResultImageActions({
   document,
   window,
@@ -25,6 +27,8 @@ export function createResultImageActions({
   onLoadPrompt = () => {},
   applyMetadataSettings = () => {},
   switchRightTab = () => {},
+  // 돈이 드는 결과 보정(Upscale · Outpaint)의 '진행 중' 이 바뀌었다 - 화면이 단추를 다시 잰다.
+  onPendingChange = () => {},
 }) {
   let dragSourceBound = false;
   const dragGhostSize = 50;
@@ -107,6 +111,7 @@ export function createResultImageActions({
   }
 
   function buildMetadataActionPayload(data, context = {}) {
+    const rescaleKey = metadataRescaleKey(data);
     const width = findMetadataActionValue(data, ['width']);
     const height = findMetadataActionValue(data, ['height']);
     const resolution = width && height
@@ -117,7 +122,7 @@ export function createResultImageActions({
       ['resolution', resolution],
       ['steps', findMetadataActionValue(data, ['steps'])],
       ['cfg_scale', findMetadataActionValue(data, ['cfg_scale', 'scale', 'cfg'])],
-      ['cfg_rescale', findMetadataActionValue(data, ['cfg_rescale'])],
+      [rescaleKey, metadataRescaleValue(data, rescaleKey, findMetadataActionValue(data, [rescaleKey]))],
       ['seed', findMetadataActionValue(data, ['seed'])],
       ['sampler', findMetadataActionValue(data, ['sampler', 'sampler_name'])],
       ['scheduler', findMetadataActionValue(data, ['noise_schedule', 'scheduler'])],
@@ -664,9 +669,72 @@ export function createResultImageActions({
     }
   }
 
-  function upscaleFromContext(context = {}) {
-    if (currentMode() !== 'NAI') {
-      showToast('NAI upscale is only available in NAI mode', 'error');
+  // ---- 돈이 드는 결과 보정의 중복 요청 막기 (감사 2026-12-13) ----
+  // 연타하면 요청이 둘 나가고, 같은 소켓의 둘째 요청은 첫째가 끝난 뒤 처리돼 **방금 만든 결과**를 원본으로
+  // 잡았다(1024 -> 2048 -> 4096). 보낸 요청이 끝났다는 상태(result_*_state 의 client_request_id)가 올 때까지
+  // 같은 동작을 다시 보내지 않는다. 잠금은 보낸 소켓에 묶는다 - 소켓이 바뀌거나 닫혔으면 낡은 잠금으로 보고 푼다
+  // (끊긴 요청은 이 소켓으로 끝을 알릴 수 없다. 다른 소켓의 겹침은 서버가 합친다).
+  const pendingActions = new Map();
+  let clientRequestSeq = 0;
+
+  function newClientRequestId(kind) {
+    clientRequestSeq += 1;
+    return `${kind}-${Date.now().toString(36)}-${clientRequestSeq}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function setActionPending(kind, pending) {
+    if (pending) pendingActions.set(kind, pending);
+    else pendingActions.delete(kind);
+    try {
+      onPendingChange(kind, !!pending);
+    } catch (error) {
+      console.warn('Result action pending refresh failed', error);
+    }
+  }
+
+  function isActionPending(kind) {
+    const pending = pendingActions.get(kind);
+    if (!pending) return false;
+    const ws = getWs();
+    if (pending.ws !== ws || !ws || ws.readyState !== window.WebSocket.OPEN) {
+      pendingActions.delete(kind);
+      return false;
+    }
+    return true;
+  }
+
+  /** `result_upscale_state` · `result_outpaint_state` - 내가 보낸 요청이 끝났으면 잠금을 푼다(실패 · 합쳐짐 포함). */
+  function handleActionState(kind, message = {}) {
+    if (!message || message.running) return;
+    const pending = pendingActions.get(kind);
+    const requestId = String(message.client_request_id || '');
+    if (pending && requestId && requestId === pending.requestId) setActionPending(kind, null);
+  }
+
+  function resetPendingActions() {
+    for (const kind of [...pendingActions.keys()]) setActionPending(kind, null);
+  }
+
+  function hasResultImage(context = {}) {
+    return Boolean(context.path || context.filePath || context.imageSrc || context.blob
+      || getLatestResultBlob() || getPreviewImageUrl());
+  }
+
+  // 'current' 는 서버가 처리하는 순간의 최신 결과다 - 화면이 보고 있는 히스토리 항목을 함께 실어 못 박는다.
+  // `path` 의 뜻은 그대로 두고 더한 필드로 보낸다(옛 서버는 모르는 필드라 버린다).
+  function pinnedSourcePath(context = {}) {
+    if (context.source !== 'current') return '';
+    const path = String(context.path || '');
+    return path.startsWith('__history_item__/') ? path : '';
+  }
+
+  function sendPaidResultAction(kind, type, context, {runningMessage, requestedToast, failedToast, logLabel}) {
+    if (!hasResultImage(context)) {
+      showToast('Result image is unavailable', 'error');
+      return;
+    }
+    if (isActionPending(kind)) {
+      showToast(runningMessage, 'info');
       return;
     }
     const ws = getWs();
@@ -674,17 +742,42 @@ export function createResultImageActions({
       showToast('Remote connection is not open', 'error');
       return;
     }
+    const requestId = newClientRequestId(kind);
+    const payload = {
+      type,
+      source: context.source || '',
+      path: context.source === 'current' ? '' : (context.path || ''),
+      client_request_id: requestId,
+    };
+    const sourcePath = pinnedSourcePath(context);
+    if (sourcePath) payload.source_path = sourcePath;
+    setActionPending(kind, {requestId, ws});
     try {
-      ws.send(JSON.stringify({
-        type: 'result_upscale',
-        source: context.source || '',
-        path: context.source === 'current' ? '' : (context.path || ''),
-      }));
-      showToast('NAI 2x upscale requested', 'success');
+      // false = 화면이 보내지 않고 삼켰다(임시 검색 복원 중) - 끝 상태가 오지 않으니 잠그지 않는다.
+      if (ws.send(JSON.stringify(payload)) === false) {
+        setActionPending(kind, null);
+        showToast(failedToast, 'error');
+        return;
+      }
+      showToast(requestedToast, 'success');
     } catch (error) {
-      console.error('NAI upscale request failed', error);
-      showToast('NAI upscale request failed', 'error');
+      setActionPending(kind, null);
+      console.error(logLabel, error);
+      showToast(failedToast, 'error');
     }
+  }
+
+  function upscaleFromContext(context = {}) {
+    if (currentMode() !== 'NAI') {
+      showToast('NAI upscale is only available in NAI mode', 'error');
+      return;
+    }
+    sendPaidResultAction('upscale', 'result_upscale', context || {}, {
+      runningMessage: 'NAI 2x upscale running',
+      requestedToast: 'NAI 2x upscale requested',
+      failedToast: 'NAI upscale request failed',
+      logLabel: 'NAI upscale request failed',
+    });
   }
 
   function outpaintFromContext(context = {}) {
@@ -692,22 +785,12 @@ export function createResultImageActions({
       showToast('Outpaint is only available in NAI mode', 'error');
       return;
     }
-    const ws = getWs();
-    if (!ws || ws.readyState !== window.WebSocket.OPEN) {
-      showToast('Remote connection is not open', 'error');
-      return;
-    }
-    try {
-      ws.send(JSON.stringify({
-        type: 'result_outpaint',
-        source: context.source || '',
-        path: context.source === 'current' ? '' : (context.path || ''),
-      }));
-      showToast('Outpaint 요청됨', 'success');
-    } catch (error) {
-      console.error('Outpaint request failed', error);
-      showToast('Outpaint request failed', 'error');
-    }
+    sendPaidResultAction('outpaint', 'result_outpaint', context || {}, {
+      runningMessage: 'Outpainting running',
+      requestedToast: 'Outpaint 요청됨',
+      failedToast: 'Outpaint request failed',
+      logLabel: 'Outpaint request failed',
+    });
   }
 
   function resultContextCommandPayload(context = {}) {
@@ -948,6 +1031,9 @@ export function createResultImageActions({
     copyImageFromContext,
     upscaleFromContext,
     outpaintFromContext,
+    isActionPending,
+    handleActionState,
+    resetPendingActions,
     requestContextImageAction,
     showMetadataInTab,
     handleInternalImageDrop,

@@ -145,15 +145,17 @@ def _legacy_save_fallback_enabled() -> bool:
 def _save_read_roots(save_root: str | Path | None = None) -> list[Path]:
     primary = _coerce_save_root(save_root)
     roots = [primary]
+    if not _legacy_save_fallback_enabled():
+        return roots
     legacy = Path("save").resolve()
-    if _legacy_save_fallback_enabled() and legacy != primary.resolve():
+    if legacy != primary.resolve():
         roots.append(legacy)
     return roots
 
 
 def _existing_save_file(relative: str | Path, save_root: str | Path | None = None) -> Path:
     primary = _coerce_save_root(save_root) / relative
-    if primary.exists():
+    if not _legacy_save_fallback_enabled() or primary.exists():
         return primary
     for root in _save_read_roots(save_root)[1:]:
         candidate = root / relative
@@ -256,13 +258,33 @@ def save_mode_settings(mode: str | None, settings: dict[str, Any], *, save_root:
     )
 
 
-def load_e621_settings(*, save_root: str | Path | None = None) -> dict[str, Any]:
-    path = _existing_save_file("e621_boost_user.json", save_root)
+_BOOST_DEFAULTS = {
+    "e621_boost_user.json": {"weight": 0.0, "hidden_tags": [], "mode": "stable"},
+    "danbooru_auto_weight_user.json": {"magnitude": 3},
+}
+
+
+def _read_boost_settings(path: Path, cache=None) -> dict[str, Any]:
+    """Only the UI passes a cache. Generation always reads the current file."""
     try:
+        if cache is not None:
+            stat = path.stat()
+            signature = (path.absolute(), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino, stat.st_dev)
+            hit = cache.get(path.name)
+            if hit and hit[0] == signature:
+                return copy.deepcopy(hit[1])
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {"weight": 0.0, "hidden_tags": [], "mode": "stable"}
+        if not isinstance(data, dict):
+            return {}
+        if cache is not None:
+            cache[path.name] = signature, copy.deepcopy(data)
+        return data
+    except (OSError, ValueError, RecursionError):
+        return copy.deepcopy(_BOOST_DEFAULTS[path.name])
+
+
+def load_e621_settings(*, save_root: str | Path | None = None) -> dict[str, Any]:
+    return _read_boost_settings(_existing_save_file("e621_boost_user.json", save_root))
 
 
 def save_e621_settings(settings: dict[str, Any], *, save_root: str | Path | None = None) -> None:
@@ -272,12 +294,7 @@ def save_e621_settings(settings: dict[str, Any], *, save_root: str | Path | None
 
 
 def load_danbooru_weight_settings(*, save_root: str | Path | None = None) -> dict[str, Any]:
-    path = _existing_save_file("danbooru_auto_weight_user.json", save_root)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {"magnitude": 3}
+    return _read_boost_settings(_existing_save_file("danbooru_auto_weight_user.json", save_root))
 
 
 def save_danbooru_weight_settings(settings: dict[str, Any], *, save_root: str | Path | None = None) -> None:
@@ -910,6 +927,7 @@ class PromptEngineeringHeadlessStore:
         self._mode_getter = mode_getter or (lambda: "NAI")
         self._save_root = _coerce_save_root(save_root)
         self._states: dict[str, dict[str, Any]] = {}
+        self._boost_view_cache: dict[str, tuple[tuple, dict[str, Any]]] = {}
         self._snapshot_stores: dict[str, Any] = {}
         self._dirty_modes: set[str] = set()
 
@@ -1148,9 +1166,16 @@ class PromptEngineeringHeadlessStore:
 
     def save_e621_settings(self, settings: dict[str, Any]) -> None:
         save_e621_settings(settings, save_root=self._save_root)
+        self._boost_view_cache.pop("e621_boost_user.json", None)
 
     def save_danbooru_weight_settings(self, settings: dict[str, Any]) -> None:
         save_danbooru_weight_settings(settings, save_root=self._save_root)
+        self._boost_view_cache.pop("danbooru_auto_weight_user.json", None)
+
+    def boost_window_settings(self, filename: str) -> dict[str, Any]:
+        if filename not in _BOOST_DEFAULTS:
+            raise ValueError("Unknown boost settings file")
+        return _read_boost_settings(_existing_save_file(filename, self._save_root), self._boost_view_cache)
 
     def state(self, mode: str | None = None) -> dict[str, Any]:
         mode_key = self.mode(mode)

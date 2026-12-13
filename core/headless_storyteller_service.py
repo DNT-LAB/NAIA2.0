@@ -55,6 +55,7 @@ class HeadlessStorytellerService:
     def __init__(self, context: Any):
         self.context = context
         self._steps_cache: list[dict[str, str]] | None = None
+        self._steps_draft: list[dict[str, Any]] | None = None
         # carry(의상/배경 유지) vs PE 제거 옵션 충돌 경고는 종류별 1회만(사용자 요청).
         self._carry_conflict_warned: set[str] = set()
 
@@ -65,6 +66,7 @@ class HeadlessStorytellerService:
         event_stream = getattr(self.context, "event_stream_runtime", None)
         target = int(runtime.get("target_count") or 0) if runtime else 0
         completed = int(runtime.get("completed_count") or 0) if runtime else 0
+        draft = self._steps_draft
         return self.context._module_state_payload("storyteller", {
             "available": True,
             "runtime": "web",
@@ -75,7 +77,7 @@ class HeadlessStorytellerService:
             "remaining_count": max(0, target - completed) if running else 0,
             "event_stream_active": bool(event_stream and getattr(event_stream, "is_active", False)),
             "status": self._status_text(runtime),
-            "steps": self.load_steps(),
+            "steps": [dict(step) for step in draft] if draft is not None else self.load_steps(),
         })
 
     def set_param(self, key: str, value: Any) -> dict[str, Any] | None:
@@ -87,7 +89,8 @@ class HeadlessStorytellerService:
             return self.disarm_manual()
         if key == "steps":
             steps = self._parse_steps_value(value)
-            self.save_steps(steps)
+            if error := self._save_steps_or_error(steps):
+                return error
             state = self.state()
             conflicts = self._carry_conflict_messages(steps) + self._use_vibe_mode_messages(steps)
             if conflicts:
@@ -207,10 +210,9 @@ class HeadlessStorytellerService:
                 "시퀀스 연속 생성이 실행 중입니다. 정지한 뒤 시작하세요."
             )
         steps = self._parse_steps_value(value)
-        if steps:
-            self.save_steps(steps)
-        else:
-            steps = self.load_steps()
+        if steps and (error := self._save_steps_or_error(steps)):
+            return error
+        steps = steps or self.load_steps()
         nodes = self._build_step_nodes(steps, max(1, len(steps)))
         event_stream = self.context._create_event_stream_runtime()
         from core.event_map.draft import exit_for_owner
@@ -257,7 +259,8 @@ class HeadlessStorytellerService:
         count, overrides, ratings, steps = self._parse_cycle_request(value)
         if steps:
             # The authored step sequence IS the cycle: one page per step.
-            self.save_steps(steps)
+            if error := self._save_steps_or_error(steps):
+                return error
             count = len(steps)
         count = max(1, min(_MAX_STORYTELLER_PAGES, count))
 
@@ -481,32 +484,29 @@ class HeadlessStorytellerService:
         return self._normalize_steps(data)
 
     def load_steps(self) -> list[dict[str, str]]:
-        if self._steps_cache is not None:
-            return [dict(step) for step in self._steps_cache]
-        steps: list[dict[str, str]] = []
-        try:
-            path = self.context._existing_save_path(_STORYTELLER_SETTINGS_FILE)
-            if path and Path(path).exists():
-                data = json.loads(Path(path).read_text(encoding="utf-8"))
-                steps = self._normalize_steps(data.get("steps") if isinstance(data, dict) else None)
-        except Exception:
-            steps = []
-        self._steps_cache = steps
-        return [dict(step) for step in steps]
+        if self._steps_cache is None:
+            try:
+                path = self.context._existing_save_path(_STORYTELLER_SETTINGS_FILE)
+                data = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+                self._steps_cache = self._normalize_steps(data.get("steps") if isinstance(data, dict) else None)
+            except Exception:
+                self._steps_cache = []
+        return [dict(step) for step in self._steps_cache]
 
     def save_steps(self, steps: list[dict[str, str]]) -> list[dict[str, str]]:
-        normalized = self._normalize_steps(steps)
-        try:
-            path = Path(self.context._save_path(_STORYTELLER_SETTINGS_FILE))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps({"steps": normalized}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-        except Exception:
-            pass
-        self._steps_cache = normalized
+        normalized = self._steps_draft = self._normalize_steps(steps)
+        path = Path(self.context._save_path(_STORYTELLER_SETTINGS_FILE))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"steps": normalized}, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._steps_cache, self._steps_draft = normalized, None
         return [dict(step) for step in normalized]
+
+    def _save_steps_or_error(self, steps: list[dict[str, str]]) -> dict[str, Any] | None:
+        try:
+            self.save_steps(steps)
+        except OSError as exc:
+            return self._error_state(f"저장 실패: {exc.strerror or exc}")
+        return None
 
     def validate_steps(self, value: Any) -> dict[str, Any]:
         """1.5 EV.A의 스텝 검증: 각 스텝 조건이 현재 검색에서 몇 건과 매칭되는지 센다

@@ -1,97 +1,191 @@
-"""LoRA 학습 최소 진입로 계약 - NAIA 와 ComfyUI 커스텀 노드가 함께 지키는 값.
-
-⚠️ 노드 쪽 사본 = comfyui_node/naia_lora_trainer/node_contract.py. 노드는 NAIA 를 import 하지 않으므로
-값을 두 곳에 적고, 시험(tests/lora_trainer/test_node_health.py)이 둘이 같은지 지킨다.
-
-수치의 근거(원격 RTX 4090 · 2026-12-03~05 실측):
-- 학습 VRAM ≈ 8.4GB(batch 2 · 1024 · gradient checkpointing) → 카드 12GB 미만은 막고, 여유 10GB 미만은 경고만.
-- 50장 한 번 학습 ≈ 데이터 225MB + 16에폭 출력 1.4GB → 2GB 미만은 막고, 5GB 미만은 경고.
-- sd-scripts 88ff6b5 + torch 2.11 에서만 끝까지 돌려 봤다 → 다른 torch(2.4 이상)는 '미검증' 경고.
-"""
+"""Positive prompts to Danbooru general-tag captions. No image, model or settings writes."""
 from __future__ import annotations
 
-import copy
+from functools import lru_cache
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
+import re
+import struct
+import unicodedata
+from zipfile import ZIP_DEFLATED, ZipFile
 
-NODE_CONTRACT = "naia.lora_train"
-NODE_CONTRACT_VERSION = 1
-NODE_FOLDER = "naia_lora_trainer"
-HEALTH_PATH = "/naia/lora-train/health"
-SD_SCRIPTS_COMMIT = "88ff6b5391e89822d0463df8769591273d0d28b1"
-NODE_SOURCE_DIR = Path(__file__).resolve().parent / "comfyui_node" / NODE_FOLDER
+from core.output_index.head_reader import read_head_stream
+from core.output_index.tags import _tokens, _unweight, normalize_tag
+from utils.image_info import parse_metadata_texts
 
-GIB = 1024 ** 3
-VRAM_TOTAL_MIN_GB = 12
-VRAM_FREE_WARN_GB = 10
-DISK_FAIL_GB = 2
-DISK_WARN_GB = 5
-PYTHON_MIN = (3, 10)
-TORCH_MIN = (2, 4)                 # bitsandbytes(AdamW8bit) 가 요구
-TORCH_VERIFIED = ((2, 11),)        # 실제로 학습을 끝까지 돌려 본 판
-
-MODELS = {
-    "model_dit": {"loader": "UNETLoader", "field": "unet_name", "filename": "anima-base-v1.0.safetensors",
-                  "folder": "models/diffusion_models"},
-    "model_te": {"loader": "CLIPLoader", "field": "clip_name", "filename": "qwen_3_06b_base.safetensors",
-                 "folder": "models/text_encoders"},
-    "model_vae": {"loader": "VAELoader", "field": "vae_name", "filename": "qwen_image_vae.safetensors",
-                  "folder": "models/vae"},
-}
-
-_INSTALL = "ComfyUI 를 켠 파이썬으로 custom_nodes/naia_lora_trainer/install.py 를 한 번 실행하세요."
-
-# 화면은 이 표를 그대로 그린다 - 글을 화면에서 짓지 않는다. hint 는 상태별(fail/warn).
-REQUIREMENTS = [
-    {"id": "comfyui", "group": "ComfyUI", "label": "ComfyUI 연결", "need": "주소가 열려 있고 /system_stats 가 답한다",
-     "hint": {"fail": "ComfyUI 가 켜져 있는지, 주소 · 포트가 맞는지 확인하세요. 원격이면 터널 · 방화벽도 확인하세요."}},
-    {"id": "gpu", "group": "GPU", "label": "NVIDIA GPU", "need": "CUDA 로 도는 NVIDIA 그래픽카드",
-     "hint": {"fail": "CUDA 를 쓰는 NVIDIA 카드에서만 학습할 수 있습니다(CPU · AMD · Apple 은 안 됨)."}},
-    {"id": "vram", "group": "GPU", "label": "VRAM",
-     "need": f"카드 {VRAM_TOTAL_MIN_GB}GB 이상 · 학습 중 여유 {VRAM_FREE_WARN_GB}GB",
-     "hint": {"fail": f"학습에 약 8.4GB 가 듭니다 - {VRAM_TOTAL_MIN_GB}GB 미만 카드는 지원하지 않습니다.",
-              "warn": "지금 다른 작업이 VRAM 을 쥐고 있습니다. 학습 전에 생성 · 다른 ComfyUI 를 멈추세요."}},
-    {"id": "python", "group": "ComfyUI", "label": "Python", "need": "3.10 이상",
-     "hint": {"fail": "sd-scripts 는 Python 3.10 이상이 필요합니다. 최신 ComfyUI 로 바꾸세요."}},
-    {"id": "torch", "group": "ComfyUI", "label": "PyTorch", "need": "CUDA 판 2.4 이상 (검증한 판: 2.11)",
-     "hint": {"fail": "CUDA 판 PyTorch 2.4 이상이 필요합니다(AdamW8bit · bitsandbytes).",
-              "warn": "이 판에서는 아직 학습을 끝까지 돌려 보지 않았습니다 - 돌 가능성이 높지만 확인되지 않았습니다."}},
-    {"id": "model_dit", "group": "모델", "label": "학습 기준 모델",
-     "need": f"{MODELS['model_dit']['filename']} → {MODELS['model_dit']['folder']}",
-     "hint": {"fail": "Hugging Face circlestone-labs/Anima 에서 받아 diffusion_models 에 넣으세요(비상업 라이선스)."}},
-    {"id": "model_te", "group": "모델", "label": "텍스트 인코더",
-     "need": f"{MODELS['model_te']['filename']} → {MODELS['model_te']['folder']}",
-     "hint": {"fail": "ANIMA 생성에 쓰는 것과 같은 파일입니다. text_encoders 에 넣으세요."}},
-    {"id": "model_vae", "group": "모델", "label": "VAE",
-     "need": f"{MODELS['model_vae']['filename']} → {MODELS['model_vae']['folder']}",
-     "hint": {"fail": "ANIMA 생성에 쓰는 것과 같은 파일입니다. vae 에 넣으세요."}},
-    {"id": "node", "group": "학습 노드", "label": "NAIA 학습 노드",
-     "need": f"custom_nodes/{NODE_FOLDER} (계약 v{NODE_CONTRACT_VERSION})",
-     "hint": {"fail": f"{NODE_FOLDER} 폴더를 ComfyUI/custom_nodes 에 넣고 ComfyUI 를 다시 켜세요."}},
-    {"id": "sd_scripts", "group": "학습 노드", "label": "sd-scripts", "need": f"커밋 {SD_SCRIPTS_COMMIT[:7]} 고정",
-     "hint": {"fail": _INSTALL}},
-    {"id": "deps", "group": "학습 노드", "label": "학습 패키지",
-     "need": "노드의 _deps 에 따로 설치(ComfyUI 패키지는 건드리지 않음)",
-     "hint": {"fail": _INSTALL}},
-    {"id": "disk", "group": "학습 노드", "label": "디스크 여유", "need": f"{DISK_WARN_GB}GB 이상 (한 번 학습 ≈ 1.6GB)",
-     "hint": {"fail": f"노드가 있는 드라이브에 {DISK_FAIL_GB}GB 도 남지 않았습니다.",
-              "warn": f"{DISK_WARN_GB}GB 미만 - 한두 번 학습하면 찹니다."}},
-]
+# baton4ik/danbooru-tag-metadata-snapshot, 2026-04-08 (MIT).
+# names with category == 0, is_deprecated == 0, post_count > 0. See docs/recovery_20261212/lora.md.
+GENERAL_TAGS = Path(__file__).with_name("general_tags.txt")
+GENERAL_SHA256 = "80853e91d30f9e643567ae2039abfe3b9b9ad56800aa9f9dcdedbd1d785b985e"
+MAX_IMAGE = 32 * 1024 * 1024
+MAX_TEXT = 65536
+MAX_METADATA = 4 * 1024 * 1024
+MAX_FILES = 500
+MAX_ARCHIVE_REQUEST = 4 * 1024 * 1024
 
 
-def requirements() -> list[dict]:
-    """상태 없이 요구사항 줄만(점검 전 화면 · 안내용)."""
-    out = []
-    for row in REQUIREMENTS:
-        item = {k: v for k, v in row.items() if k != "hint"}
-        out.append(copy.deepcopy(item))
-    return out
+class CaptionError(ValueError):
+    """The message contains only fixed, user-facing text."""
 
 
-def contract_summary() -> dict:
-    return {
-        "node_contract": NODE_CONTRACT,
-        "node_contract_version": NODE_CONTRACT_VERSION,
-        "node_folder": NODE_FOLDER,
-        "health_path": HEALTH_PATH,
-        "sd_scripts_commit": SD_SCRIPTS_COMMIT,
-    }
+class VocabularyError(RuntimeError):
+    pass
+
+
+@lru_cache(maxsize=1)
+def vocabulary() -> frozenset[str]:
+    try:
+        data = GENERAL_TAGS.read_bytes().replace(b"\r\n", b"\n")
+    except OSError as exc:
+        raise VocabularyError from exc
+    if sha256(data).hexdigest() != GENERAL_SHA256:
+        raise VocabularyError
+    return frozenset(data.decode("utf-8").splitlines())
+
+
+# A negative NAI weight suppresses the entire group, including comma-separated members.
+_NUMBER = r"[+-]?(?:\d{1,12}(?:\.\d{0,12})?|\.\d{1,12})"
+_WEIGHT = re.compile(
+    rf"(?P<open>(?<![\w.]){_NUMBER}\s*::)|(?P<close>::)|(?P<paren>\()|(?P<end>(?::\s*{_NUMBER})?\))"
+)
+_STOP = re.compile(r"(?im)(?:^|[,\n])\s*(?:negative(?: prompt)?|uc|steps)\s*:")
+_SKIP = frozenset({"old", "quality", "negative"})
+
+
+def _positive_groups(text: str) -> str:
+    # Parse before comma splitting so (blue hair, smile:-1) cannot leak its first tag.
+    opened = {"nai": [], "sd": []}
+    hidden = bytearray(len(text))
+    for match in _WEIGHT.finditer(text):
+        if len(opened["nai"]) + len(opened["sd"]) > 64:
+            raise CaptionError("가중치 묶음이 너무 깊습니다.")
+        start, end = match.span()
+        if start and text[start - 1] == "\\":
+            continue
+        kind = match.lastgroup
+        if kind == "open":
+            weight = float(match[0][:-2])
+            opened["nai"].append((start, weight))
+            hidden[start:end] = b"\1" * (end - start)
+        elif kind == "close" and opened["nai"]:
+            first, weight = opened["nai"].pop()
+            first = first if weight <= 0 else start
+            hidden[first:end] = b"\1" * (end - first)
+        elif kind == "paren":
+            opened["sd"].append(start)
+        elif kind == "end" and opened["sd"]:
+            first = opened["sd"].pop()
+            if match[0].startswith(":") and float(match[0][1:-1]) <= 0:
+                hidden[first:end] = b"\1" * (end - first)
+    for first, weight in opened["nai"]:
+        if weight <= 0:
+            hidden[first:] = b"\1" * (len(text) - first)
+            break
+    return "".join(" " if hidden[i] else c for i, c in enumerate(text))
+
+
+def caption(*prompts: str) -> dict:
+    if sum(map(len, prompts)) > MAX_TEXT:
+        raise CaptionError("긍정 프롬프트가 너무 깁니다. 65,536자까지 읽을 수 있습니다.")
+    if not any(p.strip() for p in prompts):
+        raise CaptionError("긍정 프롬프트를 찾지 못했습니다. 원본 생성물이나 텍스트를 넣어 주세요.")
+    known = vocabulary()
+    tags = {}
+    for prompt in prompts:
+        positive = _STOP.split(prompt, maxsplit=1)[0]
+        lines = [line for line in positive.splitlines() if not line.lstrip().startswith("#")]
+        for raw in _tokens(_positive_groups(",".join(lines))):
+            if "__" in raw or "\0" in raw or len(raw) > 512:
+                continue
+            raw = raw.strip().lower().replace(r"\(", "(").replace(r"\)", ")")
+            # Try the exact tag first. A suffix such as :3 can itself be a face.
+            key = "_".join(raw.split())
+            if key not in known:
+                key = "_".join(_unweight(raw).split())
+            if key in known and key not in _SKIP:
+                tags[key] = normalize_tag(key)
+    if not tags:
+        raise CaptionError("학습에 쓸 general 태그가 없습니다.")
+    return {"ok": True, "caption": ", ".join(tags.values()), "count": len(tags)}
+
+
+def _text(*values) -> str:
+    return next((v for v in values if isinstance(v, str) and v.strip()), "")
+
+
+def _mapping(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def from_metadata(meta: dict) -> dict:
+    """Use the recorded positive fields only. A replay's original character list may be stale."""
+    params = _mapping(meta.get("generation_params"))
+    ctx = _mapping(meta.get("prompt_context"))
+    v4 = _mapping(_mapping(meta.get("v4_prompt")).get("caption"))
+    prompt = _text(ctx.get("final_prompt"), meta.get("prompt"), v4.get("base_caption"),
+                   ctx.get("main_prompt"), params.get("input"), meta.get("Description"), meta.get("ImageDescription"))
+    fields = [prompt]
+    for slots in (params.get("_executed_characters"), v4.get("char_captions"), meta.get("characters"),
+                  ctx.get("character_prompts"), params.get("character_prompts"), params.get("characters")):
+        if not isinstance(slots, list):
+            continue
+        for slot in slots:
+            obj = _mapping(slot)
+            if obj.get("active") is not False:
+                fields.append(_text(slot, obj.get("char_caption"), obj.get("prompt")))
+        break
+    return caption(*fields)
+
+
+def from_image(data: bytes) -> dict:
+    try:
+        head = read_head_stream(BytesIO(data), png_text_budget=MAX_METADATA)
+        if sum(map(len, head.texts.values())) + len(head.exif_user_comment or "") > MAX_METADATA:
+            raise CaptionError("그림 메타데이터가 너무 큽니다.")
+        meta = parse_metadata_texts(head.texts, head.exif_user_comment, (head.width, head.height)) or {}
+        # The shared parser retains the raw Comfy graph when no positive encoder can be found.
+        # Its JSON must never be treated as a prompt.
+        raw = meta.get("prompt")
+        if (isinstance(raw, str) and raw.lstrip().startswith("{") and "prompt_api" in meta
+                and raw == head.texts.get("prompt")):
+            meta.pop("prompt")
+    except CaptionError:
+        raise
+    except (ValueError, TypeError, AttributeError, IndexError, KeyError, OverflowError, RecursionError, struct.error) as exc:
+        raise CaptionError("이미지 메타데이터를 읽지 못했습니다. PNG, WebP, JPEG 원본을 확인해 주세요.") from exc
+    return from_metadata(meta)
+
+
+_BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)', re.I)
+
+
+def _stem(name: str) -> str:
+    if (not isinstance(name, str) or not name or name.startswith(".") or _BAD_NAME.search(name)
+            or len(name.encode("utf-8", "replace")) > 240 or re.search(r"[\ud800-\udfff]", name)):
+        raise CaptionError("캡션 파일 이름을 확인해 주세요. 폴더와 특수 문자는 사용할 수 없습니다.")
+    stem = name.rsplit(".", 1)[0]
+    if stem != stem.strip(" ."):
+        raise CaptionError("캡션 파일 이름의 앞뒤 공백이나 점을 지워 주세요.")
+    return stem
+
+
+def archive(items: list) -> bytes:
+    """Re-validate all rows. A ZIP can only contain flat UTF-8 captions or our duplicate folders."""
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_FILES:
+        raise CaptionError("한 번에 캡션을 1~500개까지 묶을 수 있습니다.")
+    out = BytesIO()
+    seen = {}
+    with ZipFile(out, "w", compression=ZIP_DEFLATED) as bundle:
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("caption"), str):
+                raise CaptionError("캡션 형식을 확인해 주세요.")
+            stem = _stem(item.get("name"))
+            key = unicodedata.normalize("NFC", stem).casefold()
+            seen[key] = seen.get(key, 0) + 1
+            folder = f"duplicate-{seen[key]}/" if seen[key] > 1 else ""
+            clean = caption(item["caption"])["caption"]
+            if clean != item["caption"]:
+                raise CaptionError("정제 결과가 바뀌었습니다. 그림을 다시 선택해 주세요.")
+            bundle.writestr(f"{folder}{stem}.txt", clean.encode("utf-8"))
+    return out.getvalue()

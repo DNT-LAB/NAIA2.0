@@ -38,6 +38,7 @@ export function createInteractiveAutocomplete({
   let lastAcReqId = '';    // 최신 autocomplete 요청 id — 이것만 유효
   let lastRelReqId = '';   // 최신 related 요청 id
   let lastQuery = null;
+  let lastAcText = '';     // lastAcReqId 로 보낸 글자 - 응답이 왔을 때 칸의 글자와 대조한다
 
   // IME 상태 (textarea 대신 input 하나만 추적하므로 WeakMap 불필요)
   const ime = {composing: false, active: false, base: '', start: 0, end: 0, data: '', stableTimer: null, settleTimer: null};
@@ -132,11 +133,22 @@ export function createInteractiveAutocomplete({
     return String(input?.value || '');
   }
 
+  // 보낸 질의를 전부 무효로 돌린다 - 예약된 것은 취소하고, 이미 보낸 것의 응답은 `onResult` 가 버린다.
+  // 입력을 지웠을 때 · 초점이 떠났을 때 · Esc 로 닫았을 때 · 슬롯이 바뀌었을 때 부른다.
+  // ⚠️ 한글 조합(IME) 상태는 건드리지 않는다 - 조합은 브라우저의 것이고, 여기서 끊으면 다음 글자가 깨진다.
+  function dropQueries() {
+    win.clearTimeout(debounceTimer);
+    lastQuery = null;
+    lastAcReqId = '';
+    lastRelReqId = '';
+  }
+
   function scheduleQuery({force = false} = {}) {
     const text = currentText().trim();
     // 빈 입력이면 진행 중 debounce 까지 취소한다. 안 그러면 예약된 옛 query 가 나중에 발사돼
-    // 지운 입력창에 팝업을 다시 연다(Codex H1).
-    if (!text) { win.clearTimeout(debounceTimer); hide(); lastQuery = ''; return; }
+    // 지운 입력창에 팝업을 다시 연다(Codex H1). 이미 **보낸** 질의의 응답도 같은 일을 했다 -
+    // 식별자까지 거둔다(감사 2026-12-13).
+    if (!text) { dropQueries(); hide(); lastQuery = ''; return; }
     if (text === lastQuery && !force) return;
     lastQuery = text;
     win.clearTimeout(debounceTimer);
@@ -147,6 +159,7 @@ export function createInteractiveAutocomplete({
     if (typeof send !== 'function') return;
     const requestId = `iac_${++reqSeq}`;
     lastAcReqId = requestId;   // 이 응답만 유효(H1: 슬롯 전환/삭제 후 옛 응답 폐기)
+    lastAcText = text;
     try {
       send({type: 'interactive_autocomplete', query: text, axis, requestId});
     } catch (error) { /* offline — 조용히 무시, 다음 입력에서 재시도 */ }
@@ -167,12 +180,20 @@ export function createInteractiveAutocomplete({
   // seq 를 올려 stale 처리하는 문제가 없다(Codex H1).
   function onResult(message) {
     if (!input) return;
+    // 초점이 떠난 칸에는 그리지 않는다 - blur 가 닫은 목록을 늦게 온 응답이 다시 열었다(감사 2026-12-13).
+    if (document.activeElement !== input) return;
     const rid = String(message?.requestId || '');
     // 슬롯이 이미 바뀌었으면 폐기(늦게 도착한 옛 axis 응답이 새 입력창에 그려지는 것 방지).
     if (message.axis !== undefined && String(message.axis) !== axis) return;
-    if (rid.startsWith('iac_')) { if (rid !== lastAcReqId) return; }
-    else if (rid.startsWith('iar_')) { if (rid !== lastRelReqId) return; }
-    else return;
+    const typed = currentText().trim();
+    if (rid.startsWith('iac_')) {
+      // 자동완성 응답은 **지금 칸에 있는 글자**로 물은 것이어야 한다. 글자를 더 쳤는데 새 질의가 아직
+      // 안 나갔으면(debounce 중) 앞 글자의 응답이 가장 최근 식별자를 달고 온다 - 글자로 가린다.
+      if (rid !== lastAcReqId || !typed || lastAcText !== typed) return;
+    } else if (rid.startsWith('iar_')) {
+      // 관계 추천은 빈 칸에만 뜬다 - 글자를 치기 시작했으면 버린다.
+      if (rid !== lastRelReqId || typed) return;
+    } else return;
     rows = Array.isArray(message?.results) ? message.results : [];
     sel = rows.length ? 0 : -1;
     paint();
@@ -183,6 +204,7 @@ export function createInteractiveAutocomplete({
   function commit(idx) {
     const row = rows[idx];
     if (!row) return;
+    win.clearTimeout(debounceTimer);   // 넣은 뒤에 앞 글자의 질의가 나가지 않게
     onCommit(row.tag);
     if (input) {
       input.value = '';
@@ -319,15 +341,20 @@ export function createInteractiveAutocomplete({
         // 팝업이 없어도 Enter 로 자유 입력을 커밋한다(직접 입력 선호 사용자).
         e.preventDefault();
         input.value.split(',').map(s => s.trim()).filter(Boolean).forEach(onCommit);
+        dropQueries();
         input.value = '';
         lastQuery = '';
         hide();
       }
     } else if (e.key === 'Escape') {
-      if (open) { e.preventDefault(); hide(); }
+      // 목록이 아직 안 떴어도 기다리던 질의를 거둔다 - 안 그러면 Esc 를 누른 뒤에 목록이 뜬다.
+      if (open) e.preventDefault();
+      dropQueries();
+      hide();
     }
   }
   function onBlur() {
+    dropQueries();
     // mousedown 커밋이 끝나도록 한 박자 뒤 닫는다.
     win.setTimeout(() => {
       if (document.activeElement !== input) hide();
@@ -345,7 +372,14 @@ export function createInteractiveAutocomplete({
     bind,
     unbind,
     onResult,
-    setAxis: next => { axis = String(next || ''); },
+    setAxis: next => {
+      const nextAxis = String(next || '');
+      if (axis === nextAxis) return;
+      // 축이 바뀌면 앞 축으로 물은 것은 전부 남의 것이다 - 같은 축으로 되돌아와도 받지 않는다.
+      dropQueries();
+      hide();
+      axis = nextAxis;
+    },
     isOpen: () => open,
     reposition: positionPopup,
     destroy: () => { unbind(); if (popup) { popup.remove(); popup = null; } },

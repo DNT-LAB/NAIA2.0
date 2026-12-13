@@ -1,7 +1,7 @@
 """Qt-free e621 Auto-Boost and Danbooru Auto-Weight service.
 
 The existing post_processing / after_wildcard hooks call this service through
-the advanced-module bridge. e621 retains its static recommendation algorithm;
+the advanced-module bridge. e621 defaults to the static engine and offers a v2 pack.
 Danbooru uses the rating/person stats loader with a legacy JSON fallback.
 Vibration, discretization and grouping run once at the end of after_wildcard.
 """
@@ -12,6 +12,7 @@ import importlib.util
 import math
 import random
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -38,9 +39,8 @@ _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 class HeadlessPromptBoostService:
     """Qt-free port of the desktop PromptEngineeringModule's e621/danbooru logic.
 
-    A single instance is cached on the app context so the (lazy, one-time) data
-    loads — the danbooru counts table and the e621 ``recommend_detailed`` module —
-    persist across generations.
+    The shared app context keeps the lazy Danbooru tables and the selected
+    e621 engines available across generations.
     """
 
     # ── 클래스 상수 (데스크톱 PromptEngineeringModule 과 동일 값) ──
@@ -77,8 +77,8 @@ class HeadlessPromptBoostService:
         # 설정 (각 호출 진입 시 JSON 스토어에서 새로 로드)
         self._e621_settings = {"weight": 0.0, "hidden_tags": [], "mode": "stable"}
         self._danbooru_weight_settings = {"magnitude": 3}
-        # NOTE: self._e621_recommend 은 의도적으로 미초기화 — _run_e621_boost 의
-        # `if not hasattr(self, '_e621_recommend')` lazy-load 가드가 동작해야 한다.
+        # v2 caches decoded rows and the most recent call's diagnostics on the shared engine.
+        self._e621_lock = threading.Lock()
 
     # ── 설정 로딩 (데스크톱의 apply_settings(collect_settings()) 대체) ──
     def _settings_save_root(self):
@@ -317,59 +317,101 @@ class HeadlessPromptBoostService:
                             "display": display, "groupable": groupable, "ctx": [wctx["ri"], wctx["person"]]}
         plan["records"] = records
 
-    # ── e621 Auto-Boost 코어 (verbatim; Qt highlighter 는 headless 에서 no-op) ──
+    def _boost_source_rating(self, context, tags: list) -> str | None:
+        row = getattr(context, "source_row", None)
+        # Pandas missing values (including pd.NA) cannot be tested as booleans.
+        rating = str(row.get("rating", "")).strip().lower()[:1] if hasattr(row, "get") else ""
+        if rating in self._RATING_INDEX:
+            return rating
+        if context.settings.get("wildcard_standalone"):
+            return self._infer_rating_from_tags(tags)
+        return None
+
+    def _legacy_e621_results(self, input_tags, mode):
+        if not hasattr(self, "_e621_recommend"):
+            path = _DATA_DIR / "e621_boost_static.py"
+            spec = importlib.util.spec_from_file_location("e621_boost_static", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            self._e621_recommend = module.recommend_detailed
+        rows = self._e621_recommend(", ".join(input_tags), top_n=15, diversity_cap=3, mode=mode)
+        return [{"tag": tag, "score": score, "cat": cat, "src": src} for tag, score, cat, src in rows]
+
     def _run_e621_boost(self, context, input_tags: list, target_tags: list):
-        """e621 추천을 실행하여 target_tags에 결과를 추가한다."""
-        self._refresh_e621_settings()
-        try:
-            if not hasattr(self, '_e621_recommend'):
-                _e621_file = _DATA_DIR / "e621_boost_static.py"
-                _spec = importlib.util.spec_from_file_location("e621_boost_static", _e621_file)
-                _mod = importlib.util.module_from_spec(_spec)
-                _spec.loader.exec_module(_mod)
-                self._e621_recommend = _mod.recommend_detailed
-            recommend_detailed = self._e621_recommend
-            boost_prompt = ", ".join(input_tags)
-            print(f"[e621 DEBUG] input tags ({len(input_tags)}): {boost_prompt[:200]}{'...' if len(boost_prompt) > 200 else ''}")
-            _mode = self._e621_settings.get("mode", "stable")
-            boost_results = recommend_detailed(boost_prompt, top_n=15, diversity_cap=3, mode=_mode)
-            print(f"[e621 DEBUG] results ({len(boost_results)}): {[(t, f'{s:.4f}', c) for t, s, c, src in boost_results]}")
-            if boost_results:
-                # 숨김 태그 필터링
-                _hidden = set(self._e621_settings.get("hidden_tags", []))
-                boost_tags = [tag.replace("_", " ") for tag, score, cat, src in boost_results
-                              if tag not in _PERSON_TAGS and tag not in _hidden]
-                # 가중치 래핑
-                weight = self._e621_settings.get("weight", 0.0)
-                if boost_tags and weight != 0:
-                    is_nai = context.settings.get('api_mode') == 'NAI'
-                    if is_nai:
+        """Use v2 only on explicit selection. Never mix settings or debug state between requests."""
+        from core.e621_boost_banned import load_banned_tags
+
+        results = []
+        debug = {"input_tags": list(input_tags), "results": results, "engine": "legacy", "dropped": []}
+        context.metadata["e621_boost_tags"] = results
+        context.metadata["e621_debug_info"] = debug
+        with self._e621_lock:
+            banned = load_banned_tags(_DATA_DIR)
+            if banned is None:
+                debug["engine"] = "banned_list_unavailable"
+                return
+            try:
+                self._refresh_e621_settings()
+                settings = self._e621_settings
+                mode = settings.get("mode", "stable")
+                hidden = settings.get("hidden_tags", [])
+                hidden = [tag for tag in hidden if isinstance(tag, str)] if isinstance(hidden, list) else []
+                if settings.get("engine") == "v2":
+                    from core.e621_boost_v2 import E621BoostV2
+
+                    if not hasattr(self, "_e621_v2"):
+                        self._e621_v2 = E621BoostV2(_DATA_DIR)
+                    value = settings.get("max_e621")
+                    cap = max(0, min(6, value)) if type(value) is int else 3
+                    rating = self._boost_source_rating(context, input_tags)
+                    # Shared tags link the vocabularies. Only E621 additions reach the prompt.
+                    candidates = self._e621_v2.recommend(
+                        input_tags, banned=banned, max_shared=0, max_e621=cap,
+                        mode=mode, hidden=hidden, rating=rating,
+                    )
+                    if self._e621_v2.status in ("missing", "invalid"):
+                        debug["engine"] = "legacy_fallback"
+                        print("[e621] V2 pack unavailable; using legacy with ban filter")
+                        candidates = self._legacy_e621_results(input_tags, mode) if cap else []
+                    else:
+                        summary = self._e621_v2.debug_summary(30)
+                        debug.update(engine="v2", context=summary["context"], rating=rating,
+                                     adult_gate=summary.get("adult_gate"), dropped=summary["dropped"])
+                else:
+                    candidates = self._legacy_e621_results(input_tags, mode)
+                boost_tags = []
+                hidden_names = {name.replace("_", " ").casefold().strip() for name in hidden}
+                for item in candidates:
+                    tag = item["tag"] if debug["engine"] == "v2" else item["tag"].replace("_", " ")
+                    reason = banned.match(tag)
+                    if reason is not None:
+                        debug["dropped"].append({"tag": tag, "score": item["score"], "cat": item["cat"],
+                                                 "reason": "banned:" + reason})
+                        continue
+                    # Legacy diagnostics include hidden/person candidates. v2 filtered these before selection.
+                    results.append(item)
+                    if debug["engine"] == "v2" or (tag not in _PERSON_TAGS and tag.casefold() not in hidden_names):
+                        boost_tags.append(tag)
+                debug["dropped"] = sorted(debug["dropped"], key=lambda row: (-row["score"], row["tag"]))[:30]
+                if debug["engine"] == "legacy_fallback":
+                    boost_tags = boost_tags[:cap]
+                weight = settings.get("weight", 0.0)
+                if type(weight) not in (int, float) or not -5 <= weight <= 5:
+                    weight = 0.0
+                if boost_tags and weight:
+                    if context.settings.get("api_mode") == "NAI":
                         boost_tags[0] = f"{weight}::" + boost_tags[0]
-                        boost_tags[-1] = boost_tags[-1] + " ::"
+                        boost_tags[-1] += " ::"
                     else:
                         boost_tags[0] = "(" + boost_tags[0]
-                        boost_tags[-1] = boost_tags[-1] + f":{weight})"
+                        boost_tags[-1] += f":{weight})"
                 target_tags.extend(boost_tags)
-                context.metadata['e621_boost_tags'] = [
-                    {"tag": tag, "score": score, "cat": cat, "src": src}
-                    for tag, score, cat, src in boost_results
-                ]
-                context.metadata['e621_debug_info'] = {
-                    'input_tags': input_tags,
-                    'results': [
-                        {"tag": tag, "score": score, "cat": cat, "src": src}
-                        for tag, score, cat, src in boost_results
-                    ],
-                }
-                # headless: main_window/highlighter 없음 → 가드 no-op (데스크톱 패리티 유지)
-                main_window = getattr(self.app_context, 'main_window', None) if getattr(self, 'app_context', None) else None
-                if main_window and hasattr(main_window, 'main_prompt_highlighter'):
-                    main_window.main_prompt_highlighter.set_e621_tags(set(boost_tags))
-                print(f"🔥 e621 Auto-Boost: {len(boost_results)} tags added")
-        except ImportError:
-            print("⚠️ e621_boost_static not found — Auto-Boost skipped")
-        except Exception as e:
-            print(f"⚠️ e621 Auto-Boost error: {e}")
+                window = getattr(self.app_context, "main_window", None)
+                if window and hasattr(window, "main_prompt_highlighter"):
+                    window.main_prompt_highlighter.set_e621_tags(set(boost_tags))
+            except Exception as exc:
+                debug["error"] = type(exc).__name__
+                print(f"[e621] Auto-Boost skipped ({type(exc).__name__})")
 
     # ── after_wildcard 실행 진입점 (verbatim; _update_debug_window 호출만 제거) ──
     def _execute_e621_after_wildcard(self, context) -> 'PromptContext':

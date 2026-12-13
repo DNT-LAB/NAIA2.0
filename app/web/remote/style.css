@@ -34487,3 +34487,84 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
   background: transparent; color: #8d897d; font: inherit;
 }
 .var-strip-x:hover { background: rgba(255,255,255,0.1); color: #f3eedb; }
+
+/* REFERENCE 보관함 - 이미지 크롭 창(우클릭 · 2026-11-25) · 창 = .dragpanel.rcw(refCropWindow.mjs)
+   [저장] = 원본을 바꾼다 - 적색 바탕(사용자 지정) · [새 그림으로 저장] = 사본 */
+.dragpanel.rcw .dragpanel-body { padding: 0; min-height: 0; display: flex; }
+.rcw { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; font: 11px var(--font-mono); color: var(--text-primary); }
+.rcw-ratios { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,.06); }
+.rcw-ratio {
+  border: 1px solid var(--border-glow); background: transparent; color: var(--text-muted);
+  font: 10.5px var(--font-mono); padding: 1px 9px; border-radius: 5px; cursor: pointer;
+}
+.rcw-ratio:hover { color: var(--text-primary); }
+.rcw-ratio.is-on { border-color: rgba(124,106,239,.6); background: rgba(124,106,239,.2); color: var(--text-primary); }
+.rcw-stage { position: relative; flex: 1 1 auto; min-height: 120px; overflow: hidden; background: rgba(0,0,0,.35);
+  touch-action: none; user-select: none; cursor: crosshair; }
+.rcw-img { position: absolute; display: block; pointer-events: none; }
+.rcw-img[hidden], .rcw-box[hidden] { display: none; }
+.rcw-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-dim); pointer-events: none; }
+.rcw-msg:empty { display: none; }
+.rcw-box { position: absolute; box-sizing: border-box; border: 1px solid #fff; cursor: move;
+  box-shadow: 0 0 0 9999px rgba(0,0,0,.55); }
+.rcw-grid { position: absolute; pointer-events: none; border: 0 dashed rgba(255,255,255,.45); }
+.rcw-v1, .rcw-v2 { top: 0; bottom: 0; border-left-width: 1px; }
+.rcw-v1 { left: 33.333%; }
+.rcw-v2 { left: 66.666%; }
+.rcw-h1, .rcw-h2 { left: 0; right: 0; border-top-width: 1px; }
+.rcw-h1 { top: 33.333%; }
+.rcw-h2 { top: 66.666%; }
+.rcw-h { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; background: #fff; border: 1px solid rgba(0,0,0,.5); box-sizing: border-box; }
+.rcw-h-nw { left: 0; top: 0; cursor: nwse-resize; }
+.rcw-h-n { left: 50%; top: 0; cursor: ns-resize; }
+.rcw-h-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.rcw-h-e { left: 100%; top: 50%; cursor: ew-resize; }
+.rcw-h-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.rcw-h-s { left: 50%; top: 100%; cursor: ns-resize; }
+.rcw-h-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.rcw-h-w { left: 0; top: 50%; cursor: ew-resize; }
+.rcw-box.is-locked .rcw-h-n, .rcw-box.is-locked .rcw-h-e, .rcw-box.is-locked .rcw-h-s, .rcw-box.is-locked .rcw-h-w { display: none; }
+.rcw-foot { flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px;
+  border-top: 1px solid rgba(255,255,255,.06); }
+.rcw-size { color: var(--text-dim); font-size: 10.5px; white-space: nowrap; }
+.rcw-btns { margin-left: auto; display: flex; gap: 6px; }
+.rcw-btn {
+  border: 1px solid var(--border-glow); background: transparent; color: var(--text-muted);
+  font: 11px var(--font-mono); padding: 3px 10px; border-radius: 5px; cursor: pointer; white-space: nowrap;
+}
+.rcw-btn:hover { color: var(--text-primary); border-color: rgba(255,255,255,.3); }
+.rcw-btn.is-replace { background: rgba(200,60,70,.85); border-color: rgba(230,90,100,.9); color: #fff; }
+.rcw-btn.is-replace:hover { background: rgba(220,70,80,.95); }
+.rcw-btn.is-new { border-color: rgba(124,106,239,.6); background: rgba(124,106,239,.2); color: var(--text-primary); }
+.rcw-btn.is-new:hover { background: rgba(124,106,239,.34); }
+.rcw-btn.is-busy { opacity: .5; pointer-events: none; }
+
+/* ── 좁은 화면 손질(사용자 지정 2026-12-13) ───────────────────────────────────────────────
+   휴대폰: 공용 다운로드 띠가 오른쪽 아래의 확대(.mobile-zoom-btn · bottom 48 + 높이 32) · 리모트 단추를 덮어
+   누를 수 없었다 - 실패 줄은 휴대폰에서 닫을 방법도 없다(재시도는 PC 전용). 띠를 확대 단추 위로 올린다(80 + 틈 6).
+   띠의 내용 · 크기는 그대로다. */
+@media (max-width: 767px) {
+  .download-dock { bottom: calc(86px + var(--inpaint-dock-lift, 0px)); }
+}
+/* Tools & Assistants 줄의 더보기(⋯) - 줄이 모자랄 때만 뜨고, 넘치는 칩이 이 메뉴 안으로 옮겨진다
+   (js/features/assistantsOverflow.mjs). 메뉴 안의 칩은 같은 단추이고 여기서 줄 모양으로만 바꿔 그린다.
+   넓은 화면에서는 [⋯] 가 숨어 있어 줄이 예전 그대로다. */
+.assistants-actions { position: relative; }
+.assistants-more-btn { padding: 0 6px; font-size: 13px; line-height: 1; }
+.assistants-more-btn[hidden], .assistants-more-menu[hidden] { display: none; }
+.assistants-more-btn.has-on { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(124,106,239,0.28); }
+.assistants-more-menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 30;
+  display: flex; flex-direction: column; gap: 2px; min-width: 132px; padding: 4px;
+  border: 1px solid var(--border-glow); border-radius: 8px;
+  background: rgba(16,16,26,0.97); box-shadow: 0 12px 32px rgba(0,0,0,0.42);
+}
+.assistants-more-menu .ia-mode-toggle {
+  justify-content: flex-start; gap: 7px; width: 100%; height: 28px; padding: 0 9px;
+  border-color: transparent; background: transparent; box-shadow: none;
+  font-size: 11.5px; text-transform: none; letter-spacing: 0.2px;
+}
+.assistants-more-menu .ia-mode-toggle::before { content: ''; flex: none; width: 10px; color: var(--accent-glow); }
+.assistants-more-menu .ia-mode-toggle.is-on::before,
+.assistants-more-menu .ia-mode-toggle[aria-pressed="true"]::before { content: '\2713'; }
+.assistants-more-menu .ia-mode-toggle:hover { background: rgba(96,120,255,0.2); }

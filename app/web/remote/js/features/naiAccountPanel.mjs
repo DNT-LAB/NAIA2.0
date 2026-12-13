@@ -103,6 +103,7 @@ export function createNaiAccountPanel({
   // 그렸는데, 명부와 사용량이 따로 도착하는 탓에 계정을 막 추가한 직후처럼 둘이
   // 어긋난 순간에 행 수가 틀렸다(실측: 사용량엔 2개인데 화면엔 1줄).
   let usageRows = [];
+  let singleUsage = null;
   let totalPercent = null;
   // 이번 세션 요약(생성 장수 · 실행 시간). 비V5 에서 퍼센트 게이지를 대신한다.
   let session = { free: 0, total: 0, elapsed: 0, onV5: true };
@@ -218,6 +219,7 @@ export function createNaiAccountPanel({
   function onUsageUpdate(message) {
     if (!message || !message.available) {
       usageRows = [];
+      singleUsage = null;
       totalPercent = null;
       ejectedIds.clear();
       // 배지가 사라지면 팝오버도 같이 닫는다 - 앵커 없이 떠 있으면 유령이다.
@@ -245,18 +247,14 @@ export function createNaiAccountPanel({
       state.policyOptions = message.policy_options;
     }
     const rows = Array.isArray(message.accounts) ? message.accounts : [];
-    if (rows.length) {
-      usageRows = rows.filter(row => row && row.id);
-    } else {
-      // 계정이 하나면 서버는 `accounts` 를 안 붙인다(요청을 아끼려고). 그때는
-      // 배지 값이 곧 그 계정의 값이므로 명부에서 활성 하나를 찾아 한 줄로 만든다.
-      const only = state.accounts.find(a => a.enabled && a.has_token);
-      usageRows = only ? [{
-        id: only.id, label: only.label, token_preview: only.token_preview,
-        available: true, percent: totalPercent || 0, is_negative: !!message.is_negative,
-        purchased_percent: Number(message.purchased_percent) || 0,
-      }] : [];
-    }
+    usageRows = rows.filter(row => row && row.id);
+    // 명부가 늦게 와도 단일 계정의 구독 정보를 잃지 않도록 그릴 때 ID를 맞춘다.
+    singleUsage = rows.length ? null : {
+      account_id: message.account_id,
+      available: true, percent: totalPercent || 0, is_negative: !!message.is_negative,
+      purchased_percent: Number(message.purchased_percent) || 0,
+      anlas: message.anlas, renews_in_days: message.renews_in_days,
+    };
     if (message.policy) state.policy = message.policy;
     if (typeof message.balancing_effective === 'boolean') {
       state.balancingEffective = message.balancing_effective;
@@ -345,7 +343,9 @@ export function createNaiAccountPanel({
     const rows = usageRows.length
       ? usageRows
       : state.accounts.filter(a => a.enabled && a.has_token)
-          .map(a => ({ ...a, available: false, percent: 0 }));
+          .map(a => singleUsage && (!singleUsage.account_id || singleUsage.account_id === a.id)
+            ? { ...a, ...singleUsage }
+            : { ...a, available: false, percent: 0 });
     // 연동 해제를 보낸 계정은 새 목록이 올 때까지 감춘다(위 `ejectedIds` 참조).
     return ejectedIds.size ? rows.filter(row => !ejectedIds.has(row.id)) : rows;
   }
@@ -518,7 +518,8 @@ export function createNaiAccountPanel({
     const live = rows.filter(r => r.available && !r.is_negative);
     const sumImages = live.reduce((s, r) => s + imageCount(r.percent), 0);
     const sumExtra = live.reduce((s, r) => s + extraPercent(r), 0);
-    const sumAnlas = rows.reduce((s, r) => s + (Number.isFinite(r.anlas) ? r.anlas : 0), 0);
+    const sumAnlas = rows.length === 1 && !Number.isFinite(rows[0].anlas)
+      ? '—' : rows.reduce((s, r) => s + (Number.isFinite(r.anlas) ? r.anlas : 0), 0).toLocaleString();
     const total = totalPercent == null ? '—' : `${totalPercent}%`;
     el.innerHTML = ''
       + '<div class="nai-acct-head">'
@@ -531,7 +532,7 @@ export function createNaiAccountPanel({
       // 배지 = 총 장수 · 헤더 = 무료/총 · 세션 줄 = Anlas 로 나간 장수. 각자 다른
       // 사실을 말한다.
       + (onAnlasBasis()
-        ? `<span class="nai-acct-total is-anlas">Anlas ${sumAnlas.toLocaleString()}</span>`
+        ? `<span class="nai-acct-total is-anlas">Anlas ${sumAnlas}</span>`
         : session.onV5
           ? `<span class="nai-acct-total">통합 ${esc(total)}`
             + `${sumExtra ? `<em class="nai-acct-extra"> + 추가 ${sumExtra}%</em>` : ''}</span>`
@@ -548,7 +549,7 @@ export function createNaiAccountPanel({
         ? '<div class="nai-acct-sum">'
           // Anlas 기준일 때 헤더가 이미 같은 합계를 말한다 - 여기서 또 적으면
           // 한 화면이 같은 숫자를 두 번 하는 꼴이다(2026-08-21 지적).
-          + (onAnlasBasis() ? '' : `<span>Anlas ${sumAnlas.toLocaleString()}</span>`)
+          + (onAnlasBasis() ? '' : `<span>Anlas ${sumAnlas}</span>`)
           + (onAnlasBasis()
             ? `<span>무료 ~${sumImages.toLocaleString()}장 남음</span>`
               + '<em>지금 설정은 Anlas 를 씁니다</em>'

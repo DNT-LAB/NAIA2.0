@@ -148,7 +148,7 @@ def get_ref_vibe_library(context) -> "RefVibeLibrary":
 class RefVibeLibrary:
     def __init__(self, context):
         self.context = context
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._extract_lock = threading.Lock()
         self._index_cache = None
         self._index_signature = None
@@ -863,16 +863,9 @@ class RefVibeLibrary:
             for key in ("favorite", "last_used_at"):
                 item.pop(key, None)
             item["created_at"] = finite(source.get("created_at"), time.time()) + 0.001
-            base = str(source.get("display_name") or "")
-            if base and base != file_hash and base != Path(str(source.get("file_name") or "")).stem:
-                names = {str(i.get("display_name") or "").casefold() for i in listing}
-                # `_숫자` 는 그 앞 이름이 보관함에 있을 때만 복제 번호다 - `교복_2026` 의 복제는 `교복_2026_2`(Codex 리뷰 11-30 #8)
-                stem = re.sub(r"_\d+$", "", base)
-                base = (stem if stem != base and stem.casefold() in names else base)[:76]
-                number = 2
-                while f"{base}_{number}".casefold() in names:
-                    number += 1
-                item["name"] = f"{base}_{number}"
+            copy_name = self._copy_name(source, listing, file_hash)
+            if copy_name:
+                item["name"] = copy_name
             # 그림 -> 메타 -> 목록 순서로 쓴다 - 중간에 실패하면 이번에 쓴 파일을 지운다(떠도는 PNG 가 남지 않게 · 리뷰 #6)
             written = []
             try:
@@ -896,6 +889,214 @@ class RefVibeLibrary:
                         pass
                 raise
             return self._item(data, kind, new_hash)
+
+    @staticmethod
+    def _copy_name(source, listing, file_hash):
+        base = str(source.get("display_name") or "")
+        if base and base != file_hash and base != Path(str(source.get("file_name") or "")).stem:
+            names = {str(i.get("display_name") or "").casefold() for i in listing}
+            # `_숫자` 는 그 앞 이름이 보관함에 있을 때만 복제 번호다 - `교복_2026` 의 복제는 `교복_2026_2`(Codex 리뷰 11-30 #8)
+            stem = re.sub(r"_\d+$", "", base)
+            base = (stem if stem != base and stem.casefold() in names else base)[:76]
+            number = 2
+            while True:
+                suffix = f"_{number}"
+                prefix = base[:80 - len(suffix)].rstrip("_ ") or "사본"
+                candidate = prefix + suffix
+                if callable_name_problem(candidate):
+                    base = "사본"
+                    continue
+                if candidate.casefold() not in names:
+                    return candidate
+                number += 1
+        return ""
+
+    @property
+    def reference_lock(self):
+        """Serialize reference-frame changes and storage replacement in this session."""
+        return self._lock
+
+    def _crop_frame_updates(self, old_hash, new_hash, png):
+        """Prepare the loaded slots and each saved mode without publishing any change yet."""
+        from core.headless_character_reference_service import HeadlessCharacterReferenceService
+        from core.headless_remote_state_service import SUPPORTED_API_MODES
+
+        identity = {"file_hash": new_hash, "file_name": new_hash + ".png", "file_path": ""}
+        frames = getattr(self.context, "character_reference_frames", ())
+        matches = [frame for frame in frames if frame.get("file_hash") == old_hash]
+        live = []
+        if matches:
+            cooked = HeadlessCharacterReferenceService(self.context).frame_from_bytes(png)
+            pixels = {k: cooked[k] for k in ("image_data", "image_bytes", "thumbnail")}
+            live = [(frame, {**identity, **pixels}) for frame in matches]
+        settings = []
+        for mode in SUPPORTED_API_MODES:
+            name = f"CharacterReferenceModule_{mode}.json"
+            current = self._existing_path(name)
+            if not current.is_file():
+                continue
+            try:
+                data = json.loads(current.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError
+                block = data.get(mode)
+                saved = (block if isinstance(block, dict) else data).get("frames", [])
+                if not isinstance(saved, list):
+                    raise ValueError
+                linked = [f for f in saved if isinstance(f, dict) and f.get("file_hash") == old_hash]
+                if linked:
+                    for frame in linked:
+                        frame.update(identity)
+                    json.dumps(data, allow_nan=False)
+                    settings.append((self.context._save_path(name), data))
+            except (ValueError, RecursionError) as exc:
+                raise LibraryError(f"{mode} 참조 칸 정보를 읽을 수 없어 원본 교체를 중단했습니다.", 409) from exc
+        return live, settings
+
+    CROP_MIN_SIDE = 8
+
+    @classmethod
+    def _crop_box(cls, box, width, height):
+        """{x, y, width, height}(원본 픽셀) -> 그림 안으로 깎은 (left, top, right, bottom). 너무 작거나 숫자가 아니면 400."""
+        if not isinstance(box, dict):
+            raise LibraryError("crop box must be an object")
+        values = []
+        for key in ("x", "y", "width", "height"):
+            value = box.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or finite(value) is None:
+                raise LibraryError(f"crop box {key} must be a number")
+            values.append(int(round(value)))
+        x, y, w, h = values
+        left, top = max(0, min(x, width)), max(0, min(y, height))
+        right, bottom = max(left, min(x + w, width)), max(top, min(y + h, height))
+        if right - left < cls.CROP_MIN_SIDE or bottom - top < cls.CROP_MIN_SIDE:
+            raise LibraryError(f"자를 영역이 너무 작습니다(한 변 {cls.CROP_MIN_SIDE}px 이상)")
+        return left, top, right, bottom
+
+    def crop_character(self, file_hash, box, mode="new"):
+        """보관 그림 자르기(우클릭 > 이미지 크롭 · 사용자 2026-11-25).
+
+        mode = "new"     : 자른 그림을 새 항목으로 - 원본은 그대로. 옮기는 것은 복제본과 같다(이름 `원본_2`).
+               "replace" : 원본 자리를 자른 그림으로 - 보관함은 그림 해시로 항목을 가르므로 새 해시로 옮기고
+                           옛 그림 · 메타를 모든 root 에서 지운다. 이름 · 즐겨찾기 · 차례 · 프롬프트는 그대로.
+                           이름으로 부르는 `ref:` 는 자른 그림을 부른다. 연결된 칸도 설정을 유지한 채 새 그림을 쓴다.
+        저장 파일 = RGBA PNG(`image_to_png_bytes`) - 적용 경로가 다시 열어 해시를 내도 같은 값이 나와야 한다.
+        """
+        from PIL import Image
+
+        from core.headless_image_utils import image_hash, image_to_png_bytes
+
+        if mode not in ("new", "replace"):
+            raise LibraryError("mode must be new or replace")
+        kind = "character_reference"
+        file_hash = safe_component(file_hash)
+        with self._lock:
+            data = self._read()
+            source = self._item(data, kind, file_hash)
+            root, image_path = self._character_image(file_hash)
+            with Image.open(image_path) as opened:
+                image = opened.convert("RGBA")
+            area = self._crop_box(box, *image.size)
+            if area == (0, 0, *image.size):
+                if mode == "replace":
+                    return {**source, "unchanged": True}
+                raise LibraryError("그림 전체가 선택되었습니다. 자를 영역을 줄여 주세요.", 409)
+            png = image_to_png_bytes(image.crop(area))
+            new_hash = image_hash(png)
+            if new_hash == file_hash:
+                if mode == "replace":
+                    return {**source, "unchanged": True}
+                raise LibraryError("자른 그림이 원본과 같습니다 - 영역을 줄여 주세요", 409)
+            roots = self._roots(kind)
+            listing = self._listing(data, kind, _unbounded=True)["items"]
+            taken = {str(item["file_hash"]) for item in listing} | set(data[kind]["items"])
+            if new_hash in taken or any((r / "images" / (new_hash + ".png")).exists() for r in roots):
+                raise LibraryError("같은 그림이 이미 보관함에 있습니다", 409)
+            primary = self.context._save_path(kind)
+            target = primary / "images" / (new_hash + ".png")
+            meta_target = primary / "metadata" / (new_hash + ".json")
+            meta_source = self._character_meta_path(file_hash, root)
+            # Do all checks before writing. Legacy roots may contain a second copy of the same hash.
+            originals = []
+            for folder in dict.fromkeys([primary, *roots]):
+                for sub, ext in (("images", ".png"), ("metadata", ".json")):
+                    old = folder / sub / (file_hash + ext)
+                    new = folder / sub / (new_hash + ext)
+                    if any(folder.resolve() not in p.resolve().parents or p.is_symlink() for p in (old, new)):
+                        raise LibraryError("Storage path escapes its root")
+                    if new.exists():
+                        raise LibraryError("같은 그림이 이미 보관함에 있습니다", 409)
+                    if old.is_file() and old not in originals:
+                        originals.append(old)
+            metadata = None
+            if meta_source.is_file():
+                try:
+                    metadata = json.loads(meta_source.read_text(encoding="utf-8"))
+                    if not isinstance(metadata, dict):
+                        raise ValueError
+                    metadata.update(file_hash=new_hash, file_name=target.name)
+                    json.dumps(metadata, allow_nan=False)
+                except (ValueError, RecursionError) as exc:
+                    raise LibraryError("원본 그림 정보를 읽지 못해 저장을 중단했습니다.", 409) from exc
+            item = copy.deepcopy(data[kind]["items"].get(file_hash) or {"category": ""})
+            created = finite(source.get("created_at"), time.time())
+            if mode == "replace":
+                item["created_at"] = created
+                if not item.get("name") and source.get("display_name") not in ("", file_hash, image_path.stem):
+                    item["name"] = source["display_name"]
+                data[kind]["items"].pop(file_hash, None)
+            else:
+                for key in ("favorite", "last_used_at"):
+                    item.pop(key, None)
+                item["created_at"] = created + 0.001
+                copy_name = self._copy_name(source, listing, file_hash)
+                if copy_name:
+                    item["name"] = copy_name
+            data[kind]["items"][new_hash] = item
+            live, settings = self._crop_frame_updates(file_hash, new_hash, png) if mode == "replace" else ([], [])
+            # Keep the original recoverable until both the new image and the index have been committed.
+            staged = []
+            written = []
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as stream:
+                    written.append(target)
+                    stream.write(png)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if metadata is not None:
+                    self._atomic_write(meta_target, metadata)
+                    written.append(meta_target)
+                if mode == "replace":
+                    for old in originals:
+                        backup = old.with_name(old.name + "." + uuid.uuid4().hex + ".crop-backup")
+                        os.replace(old, backup)
+                        staged.append((old, backup))
+                for path, payload in settings:
+                    if path.exists():
+                        backup = path.with_name(path.name + "." + uuid.uuid4().hex + ".crop-backup")
+                        os.replace(path, backup)
+                        staged.append((path, backup))
+                    else:
+                        written.append(path)
+                    self._atomic_write(path, payload)
+                saved = self._item(data, kind, new_hash)
+                self._write(data)
+            except Exception:
+                for old, backup in reversed(staged):
+                    os.replace(backup, old)
+                for path in reversed(written):
+                    path.unlink(missing_ok=True)
+                raise
+            for frame, changes in live:
+                frame.update(changes)
+            for _, backup in staged:
+                try:
+                    backup.unlink()
+                except OSError:
+                    # The index already points at the new picture. Do not roll back a committed crop.
+                    saved["cleanup_pending"] = True
+            return saved
 
     def delete_character(self, file_hash):
         file_hash = safe_component(file_hash)

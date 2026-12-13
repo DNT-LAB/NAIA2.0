@@ -207,7 +207,7 @@ class ExpressionPresetService:
                 break
             if not isinstance(category, dict):
                 continue
-            category_copy = deepcopy(category)
+            category_copy = category.copy()
             subcategories: list[dict[str, Any]] = []
             item_total = 0
             selected_total = 0
@@ -219,7 +219,7 @@ class ExpressionPresetService:
                 primary_items = [item for item in (subcategory.get("items") or []) if isinstance(item, dict)]
                 overflow_items = [item for item in (subcategory.get("moreItems") or []) if isinstance(item, dict)]
                 all_items = [*primary_items, *overflow_items]
-                selected_items = deepcopy(all_items[:remaining])
+                selected_items = all_items[:remaining]
                 if not selected_items:
                     continue
                 remaining -= len(selected_items)
@@ -230,7 +230,7 @@ class ExpressionPresetService:
                 selected_total += subcategory_count
                 if not subcategory.get("isVirtual"):
                     item_total += subcategory_count
-                sub_copy = deepcopy(subcategory)
+                sub_copy = subcategory.copy()
                 sub_copy["items"] = selected_primary
                 if selected_overflow:
                     sub_copy["moreItems"] = selected_overflow
@@ -245,7 +245,7 @@ class ExpressionPresetService:
             category_copy["subcategories"] = subcategories
             category_copy["count"] = item_total or selected_total
             output.append(category_copy)
-        return output
+        return deepcopy(output)  # 제한을 적용한 뒤 반환할 항목과 중첩 메타데이터만 복사한다.
 
     def _coerce_payload(self, payload: dict[str, Any] | None, kwargs: dict[str, Any]) -> dict[str, Any]:
         request: dict[str, Any] = {}

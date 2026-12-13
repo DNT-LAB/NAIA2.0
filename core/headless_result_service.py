@@ -40,12 +40,33 @@ class HeadlessHistoryItem:
     # 비-PNG(WEBP 등) ComfyUI 결과에서 raw_bytes는 원본을 보존하고, 저장/PNG 합류점이 쓸
     # 메타데이터-임베드 PNG를 여기에 둔다(history_item_png_payload가 우선 사용). None이면 미사용.
     png_payload_override: bytes | None = None
+    # png_payload_override 를 아직 안 만들었으면 만드는 함수(메타는 이미 굳어 있다 · resolve_png_payload_override).
+    # ComfyUI 무손실 WebP 결과의 PNG 인코딩을 다음 장 요청 뒤로 미룬다(12-12).
+    png_payload_factory: Any = field(default=None, repr=False, compare=False)
+    _png_lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
+    # 뒤에서 도는 자동 저장이 끝나면 세워지는 threading.Event(없으면 None). 손 저장 · Ctrl+S 가 기다린다.
+    auto_save_pending: Any = field(default=None, repr=False, compare=False)
     # 이 항목을 Ctrl+S 로 남긴 경로(없으면 빈 문자열). 같은 이미지를 다시 저장할 때
     # 사본을 또 만들거나(복사) 이미 옮긴 파일을 또 옮기는 것(이동)을 막는다.
     quicksave_path: str = ""
     # 이 항목이 추가된 시점의 히스토리 세대. 브로드캐스트는 락 밖에서 나가므로
     # 알림 시점의 세대를 읽으면 이미 지워진 항목이 살아있는 세대를 달고 나간다.
     epoch: int = 0
+
+    def resolve_png_payload_override(self) -> bytes | None:
+        """저장용 메타 PNG. 미뤄 둔 인코딩이 있으면 한 번만 만든다(동시에 불려도 한 번 · 이 잠금 안에서는 다른 잠금을 잡지 않는다)."""
+        if self.png_payload_factory is None:
+            return self.png_payload_override
+        with self._png_lock:
+            factory = self.png_payload_factory
+            if factory is not None:
+                try:
+                    self.png_payload_override = factory()
+                except Exception as exc:  # pragma: no cover - 예전 enrich 실패와 같이 메타 없는 PNG 로 물러선다
+                    print(f"⚠️ ComfyUI PNG 메타데이터 보강 실패(원본 사용): {exc}")
+                finally:
+                    self.png_payload_factory = None
+        return self.png_payload_override
 
     @property
     def rel_path(self) -> str:
@@ -304,6 +325,7 @@ class HeadlessResultStore:
         # imported_external이 아닌 경우로 한정한다.
         comfyui_metadata_injected = False
         comfyui_png_override: bytes | None = None
+        comfyui_png_factory = None
         is_comfyui_generation = (
             str(params.get("api_mode") or "").strip().upper() == "COMFYUI"
             and not params.get("imported_external")
@@ -348,10 +370,7 @@ class HeadlessResultStore:
             should_enrich = (not raw_is_png) or (not source_has_metadata)
             if should_enrich:
                 try:
-                    enriched_bytes, _enriched_image, _changed = enrich_comfyui_png_bytes(
-                        # 비-PNG는 None을 넘겨 디코드된 PIL 이미지로부터 PNG를 생성한다.
-                        raw_bytes if raw_is_png else None,
-                        image,
+                    enrich_kwargs = dict(
                         workflow_api=api_result.get("workflow_api") or params.get("workflow"),
                         workflow_ui=api_result.get("workflow_ui") or params.get("_comfyui_workflow_ui"),
                         generation_params=params,
@@ -359,9 +378,14 @@ class HeadlessResultStore:
                         api_metadata=item_api_metadata or {"backend": "COMFYUI"},
                     )
                     if raw_is_png:
+                        enriched_bytes, _enriched_image, _changed = enrich_comfyui_png_bytes(raw_bytes, image, **enrich_kwargs)
                         raw_bytes = enriched_bytes              # PNG: in-place(원본도 PNG라 무손실)
                     else:
-                        comfyui_png_override = enriched_bytes   # 비-PNG: 원본 raw_bytes 보존 + 저장용 PNG 별도
+                        # 비-PNG: 원본 raw_bytes 보존 + 저장용 PNG 별도. 메타는 지금 굳히고 픽셀 인코딩(368ms)은 처음 쓰일 때
+                        # (뒤에서 도는 자동 저장 · PNG 내려받기) 한다 - 다음 장 요청을 막지 않는다(12-12).
+                        from utils.comfyui_png_metadata import prepare_comfyui_png_encode
+
+                        comfyui_png_factory = prepare_comfyui_png_encode(image, **enrich_kwargs)
                     # "--disable-metadata" 경고 토스트는 원본에 메타가 정말 없었을 때만 1회 띄운다
                     # (네이티브 메타를 가진 WEBP를 PNG로 변환·임베드한 경우엔 오발 금지).
                     comfyui_metadata_injected = not source_has_metadata
@@ -376,6 +400,7 @@ class HeadlessResultStore:
             source_row=getattr(request, "source_row", None),
             api_metadata=item_api_metadata,
             png_payload_override=comfyui_png_override,
+            png_payload_factory=comfyui_png_factory,
         )
         with self.history_mutation():
             item.epoch = self._epoch
@@ -571,6 +596,10 @@ class HeadlessResultStore:
 
     def unsaved_history_count(self) -> int:
         return len(self.unsaved_items())
+
+    def holds_history_mutation(self) -> bool:
+        """이 스레드가 history_mutation 안에 있는가 - 그 안에서는 뒤의 저장을 기다리면 안 된다(저장이 이 잠금을 잡는다)."""
+        return bool(getattr(self._history_mutation_state, "active", False))
 
     def mark_saved(self, item: HeadlessHistoryItem, filepath: str | Path) -> None:
         with self.history_mutation():
@@ -808,11 +837,14 @@ class HeadlessResultStore:
             raise FileNotFoundError("History item not found")
         return result_images.history_item_image_payload(item)
 
-    def history_thumb_payload(self, history_id: str, max_side: int = 0) -> bytes:
+    def history_thumb_image(self, history_id: str) -> Image.Image | None:
         item = self.get_item(history_id)
         if item is None:
             raise FileNotFoundError("History item not found")
-        return result_images.memory_history_thumbnail_payload(item, max_side)
+        return getattr(item, "image", None)
+
+    def history_thumb_payload(self, history_id: str, max_side: int = 0) -> bytes:
+        return result_images.memory_thumbnail_payload(self.history_thumb_image(history_id), max_side)
 
     def history_meta_payload(self, history_id: str, include_full: bool = False) -> dict[str, Any]:
         from utils.image_info import json_safe_generation_params

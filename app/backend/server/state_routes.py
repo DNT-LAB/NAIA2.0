@@ -45,17 +45,28 @@ def register_state_routes(
         Tag Filter 이어 하기 색인(core/tag_filter_remaining)을 쓰고, 같은 때에 AI 모델 엔진(llama-server)을 정리한다 —
         새로 올리기를 막고 도는 요청을 최대 5초 기다린 뒤 내린다(Electron 은 8초 기다린다). 실패해도 종료는 막지 않는다."""
         from app.backend.server.boost_v2_service import shutdown_boost_runtime
+        from app.backend.server.generation_runner import drain_auto_saves
         from core.tag_filter_remaining import save_remaining
 
-        remaining, llm = await asyncio.gather(
+        # Electron의 8초 한도 안에서 모델 종료와 병렬로 최대 5초만 기다린다.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        remaining, llm, saved = await asyncio.gather(
             run_in_thread(save_remaining, session_context),
             run_in_thread(shutdown_boost_runtime, session_context, 5.0),
+            drain_auto_saves(session_context),
             return_exceptions=True,
         )
         if isinstance(llm, BaseException):
             llm = {"error": ascii(str(llm))}
         if isinstance(remaining, BaseException):
             return {"ok": False, "error": ascii(str(remaining)), "llm": llm}
+        if saved is True and getattr(session_context, "_runner_save_tasks", None):
+            # 모델이 내려가는 동안 마친 생성의 파일 쓰기도 남은 시간 안에만 기다린다.
+            saved = await drain_auto_saves(session_context, timeout=max(0.0, deadline - loop.time()))
+        if saved is not True:
+            return {"ok": False, "error": "Auto Save did not finish before shutdown",
+                    "tag_filter_remaining": remaining, "llm": llm}
         return {"ok": True, "tag_filter_remaining": remaining, "llm": llm}
 
     @app.post("/api/generation/cancel")

@@ -38,6 +38,7 @@ export function createInteractiveReferencePanel({
   let source = 'asset';          // 'asset' | 'storage'
   let frames = [];
   let items = [];
+  let sourceSeq = 0;
   let busy = false;
   let ask = null;                // {id, name}
   // 레퍼런스를 실제로 실을지. **백엔드가 저장하지 않는다** — 재시작하면 항상 꺼져
@@ -71,27 +72,24 @@ export function createInteractiveReferencePanel({
   function activeCount() { return enabled ? frames.length : 0; }
 
   async function loadSource() {
+    const mine = ++sourceSeq, asset = source === 'asset';
     items = [];
     render();
     try {
-      if (source === 'asset') {
-        const d = await json(API.assetList, {cache: 'no-store'});
-        items = (d.characters || []).map(e => ({
-          id: String(e.id || ''), name: String(e.display_name || e.id || ''),
-          thumb: API.assetThumb(e.id, e.revision),
-        }));
-      } else {
-        const d = await json(API.storageList, {cache: 'no-store'});
-        items = (d.items || []).map(e => ({
-          id: String(e.file_hash || ''),
-          name: String(e.character_name || e.file_name || e.file_hash || ''),
-          thumb: String(e.thumbnail_url || ''),
-        }));
-      }
+      const d = await json(asset ? API.assetList : API.storageList, {cache: 'no-store'});
+      if (mine !== sourceSeq) return;
+      items = asset ? (d.characters || []).map(e => ({
+        id: String(e.id || ''), name: String(e.display_name || e.id || ''),
+        thumb: API.assetThumb(e.id, e.revision),
+      })) : (d.items || []).map(e => ({
+        id: String(e.file_hash || ''),
+        name: String(e.character_name || e.file_name || e.file_hash || ''),
+        thumb: String(e.thumbnail_url || ''),
+      }));
+      render();
     } catch (err) {
-      showToast('목록을 불러오지 못했습니다: ' + err.message, 'error');
+      if (mine === sourceSeq) showToast('목록을 불러오지 못했습니다: ' + err.message, 'error');
     }
-    render();
   }
 
   // ---------------------------------------------------------------- 동작
@@ -274,12 +272,14 @@ export function createInteractiveReferencePanel({
     ensureHost().hidden = false;
     document.addEventListener('keydown', onKey, true);
     render();
+    const mine = sourceSeq;
     await refresh();
-    await loadSource();
+    if (mine === sourceSeq) await loadSource();
   }
 
   function close() {
-    open = false;
+    ++sourceSeq;
+    open = false; items = [];
     ask = null;
     if (host) { host.hidden = true; host.innerHTML = ''; }
     document.removeEventListener('keydown', onKey, true);

@@ -34,6 +34,10 @@ class HeadlessCharacterReferenceService:
         return str(self.context.get_api_mode() or "NAI").upper()
 
     def _ensure_loaded(self) -> None:
+        with get_ref_vibe_library(self.context).reference_lock:
+            return self._ensure_loaded_locked()
+
+    def _ensure_loaded_locked(self) -> None:
         """첫 접근/모드 변경 시 디스크에서 활성 프레임을 1회 로드한다. 상호배타
         cross-disable이 미로드 상대를 깨우도록 디스크 enabled 상태까지 복원한다."""
         context = self.context
@@ -318,6 +322,10 @@ class HeadlessCharacterReferenceService:
                 self.module_state()]
 
     def set_param(self, key: str, value: Any) -> dict[str, Any] | None:
+        with get_ref_vibe_library(self.context).reference_lock:
+            return self._set_param_locked(key, value)
+
+    def _set_param_locked(self, key: str, value: Any) -> dict[str, Any] | None:
         context = self.context
         self._ensure_loaded()
         if key.startswith("anima_"):

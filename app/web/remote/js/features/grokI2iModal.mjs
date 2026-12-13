@@ -92,10 +92,14 @@ export function createGrokI2iModal({document, getWs, WebSocket, showToast = () =
   }
 
   async function addFiles(fileList) {
+    const mine = extraImages;  // 닫거나 다시 열면 새 배열이 된다.
     const files = Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith('image/'));
     for (const f of files) {
       if (extraImages.length >= MAX_EXTRA) { showToast(`참조 이미지는 최대 ${MAX_EXTRA}장입니다.`, 'warning'); break; }
-      try { extraImages.push(await compressImage(f)); } catch (error) { /* 스킵 */ }
+      let image;
+      try { image = await compressImage(f); } catch (error) { /* 스킵 */ }
+      if (mine !== extraImages) return;
+      if (image !== undefined) extraImages.push(image);
     }
     renderExtras();
   }

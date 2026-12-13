@@ -9,7 +9,12 @@ export function createDataMigrationPanel({document, showToast, onImported = () =
     else if (typeof globalThis.showToast === 'function') globalThis.showToast(msg, kind);
   };
   const byId = id => document.getElementById(id);
-  let currentSource = '';
+  // 화면에 그려진(성공한) 미리보기 묶음 {seq, source, tagsMissing}. 가져오기 · 토큰 가져오기는
+  // 이 묶음의 경로로만 실행한다 - 화면에 보이는 것 = 실행되는 것.
+  let shownPreview = null;
+  // 마지막으로 고른 폴더의 미리보기 번호. 늦게 도착한 옛 응답은 그리지 않는다.
+  let previewSeq = 0;
+  let previewPending = false;
   let busy = false;
   // 미리보기에서 소스에 data/tags가 없었는지 — import 완료 메시지에 "재시작 시
   // 자동 다운로드" 안내를 덧붙이는 데 쓴다.
@@ -49,7 +54,27 @@ export function createDataMigrationPanel({document, showToast, onImported = () =
     el.className = 'setup-result' + (kind ? ` ${kind}` : '');
   }
 
-  function renderPreview(preview) {
+  // 새 미리보기를 조회하는 동안 옛 미리보기는 실행 대상이 아니다 - 실행 단추를 잠근다.
+  function lockShownPreview() {
+    shownPreview = null;
+    for (const id of ['setupMigrationRun', 'setupMigrationToken']) {
+      const btn = byId(id);
+      if (btn) btn.disabled = true;
+    }
+  }
+
+  // 조회가 실패하면 옛 미리보기를 치운다(서버가 오류를 답할 때 renderPreview 가 하는 것과 같다).
+  function clearPreview() {
+    shownPreview = null;
+    tagsMissingInSource = false;
+    const body = byId('setupMigrationBody');
+    if (!body) return;
+    body.classList.add('hidden');
+    body.innerHTML = '';
+  }
+
+  function renderPreview(preview, target) {
+    shownPreview = null;
     const body = byId('setupMigrationBody');
     if (!body) return;
     tagsMissingInSource = false;
@@ -124,14 +149,18 @@ export function createDataMigrationPanel({document, showToast, onImported = () =
       ${tokenSection}`;
     body.classList.remove('hidden');
     setResult('가져올 항목을 확인하고 "가져오기 실행"을 누르세요.', '');
+    target.tagsMissing = tagsMissingInSource;
+    shownPreview = target;
+    // 단추는 자기를 그린 미리보기 묶음을 쥔다 - 그 묶음이 지금 화면의 것일 때만 실행된다.
     const runBtn = byId('setupMigrationRun');
-    if (runBtn) runBtn.addEventListener('click', runImport);
+    if (runBtn) runBtn.addEventListener('click', () => runImport(target));
     const tokenBtn = byId('setupMigrationToken');
-    if (tokenBtn) tokenBtn.addEventListener('click', runTokenImport);
+    if (tokenBtn) tokenBtn.addEventListener('click', () => runTokenImport(target));
   }
 
-  async function runTokenImport() {
-    if (busy || !currentSource) return;
+  async function runTokenImport(target) {
+    if (busy || !target || target !== shownPreview) return;
+    const source = target.source;
     busy = true;
     const tokenBtn = byId('setupMigrationToken');
     if (tokenBtn) { tokenBtn.disabled = true; }
@@ -140,7 +169,7 @@ export function createDataMigrationPanel({document, showToast, onImported = () =
       const post = (overwrite) => fetch('/api/data-migration/nai-token', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({source: currentSource, overwrite}),
+        body: JSON.stringify({source, overwrite}),
       }).then(r => r.json());
       let data = await post(false);
       if (data.needs_confirm) {
@@ -176,8 +205,14 @@ export function createDataMigrationPanel({document, showToast, onImported = () =
     if (busy) return;
     const folder = await pickFolder();
     if (!folder) return;
-    currentSource = folder;
+    // 폴더를 고르는 사이 가져오기 · 토큰 가져오기가 시작됐으면 이 선택은 버린다.
+    // 다른 미리보기를 조회하는 중이면 마지막으로 고른 것이 이긴다.
+    if (busy && !previewPending) return;
+    const seq = ++previewSeq;
+    const target = {seq, source: folder};
+    previewPending = true;
     busy = true;
+    lockShownPreview();
     setResult('미리보기 중…', '');
     try {
       const res = await fetch('/api/data-migration/preview', {
@@ -186,16 +221,24 @@ export function createDataMigrationPanel({document, showToast, onImported = () =
         body: JSON.stringify({source: folder}),
       });
       const data = await res.json();
-      renderPreview(data);
+      if (seq !== previewSeq) return;
+      renderPreview(data, target);
     } catch (err) {
+      if (seq !== previewSeq) return;
+      // 가져오기를 이미 마쳐 'NAIA 재시작' 단추가 떠 있으면 그 단추는 남긴다(남은 실행 단추는
+      // lockShownPreview 가 이미 잠갔고 유효 대상도 없다). 아니면 옛 미리보기를 치운다.
+      if (!byId('setupMigrationRestart')) clearPreview();
       setResult(`미리보기 실패: ${err}`, 'error');
     } finally {
-      busy = false;
+      if (seq === previewSeq) {
+        previewPending = false;
+        busy = false;
+      }
     }
   }
 
-  async function runImport() {
-    if (busy || !currentSource) return;
+  async function runImport(target) {
+    if (busy || !target || target !== shownPreview) return;
     const include = Array.from(document.querySelectorAll('.cond-mig-bucket'))
       .filter(el => el.checked)
       .map(el => el.dataset.bucket);
@@ -217,7 +260,7 @@ export function createDataMigrationPanel({document, showToast, onImported = () =
       const res = await fetch('/api/data-migration/import', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({source: currentSource, conflict, include}),
+        body: JSON.stringify({source: target.source, conflict, include}),
       });
       const data = await res.json();
       if (!data.ok) {
@@ -236,7 +279,7 @@ export function createDataMigrationPanel({document, showToast, onImported = () =
         setResult(msg, 'warning');
         toast(`일부 파일을 가져오지 못했습니다 (${failed}개 실패)`, 'error');
       } else {
-        const tagSuffix = tagsMissingInSource
+        const tagSuffix = target.tagsMissing
           ? ' 태그 데이터가 없어 재시작 시 다운로드가 자동으로 진행됩니다.'
           : '';
         const msg = `가져오기 완료 — ${parts.join(' · ')}. 변경 사항은 재시작 후 적용됩니다.${tagSuffix}`;

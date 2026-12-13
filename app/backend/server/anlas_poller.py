@@ -38,10 +38,7 @@ def build_anlas_payload(context: Any) -> dict[str, Any]:
         token = ""
     if mode != "NAI" or not token:
         return _unavailable_payload()
-    # ⚠️ 계정이 둘 이상이면 **합계**를 보여야 하므로 계정별 Anlas 가 필요하다. 그래서
-    # `fetch_nai_anlas`(Anlas 만) 대신 summary 를 쓴다 - 같은 엔드포인트 한 번이고
-    # 메인 응답을 계정 풀에 그대로 재사용할 수 있다.
-    #
+    # 메인 구독 응답을 계정 풀에 재사용한다. 합계와 단일 보조 계정 모두 같은 경로로 계산한다.
     # 이 경로는 **V5 가 아닌 생성 직후**에도 쓰인다. 메시지를 정확히 **1장**
     # (`anlas_update`)만 내보내야 릴리즈 웹 스모크의 생성 커맨드 계약이 안 어긋난다 -
     # 그래서 여기서 사용량 배지를 같이 보내지 않는다.
@@ -50,17 +47,7 @@ def build_anlas_payload(context: Any) -> dict[str, Any]:
     except Exception as exc:  # pragma: no cover - 네트워크/응답 오류
         print(f"⚠️ Anlas 조회 실패: {exc}", flush=True)
         summary = {}
-    value = (summary or {}).get("anlas")
-    if value is None:
-        return _unavailable_payload()
-    payload = {
-        "type": "anlas_update",
-        "available": True,
-        "anlas": int(value),
-        "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }
-    combine_anlas(payload, refresh_account_pool(context, summary))
-    return payload
+    return _account_anlas_payload(context, summary or {}, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
 
 async def broadcast_anlas(context: Any, clients: set) -> None:
@@ -278,7 +265,8 @@ def _account_rows(context: Any, usage_by_id: dict[str, Any],
     return rows
 
 
-def refresh_account_pool(context: Any, main_summary: dict[str, Any] | None) -> dict[str, Any]:
+def refresh_account_pool(context: Any, main_summary: dict[str, Any] | None, *,
+                         active: list[tuple[str, str]] | None = None) -> dict[str, Any]:
     """활성 계정 전체의 `{id: {percent, purchased_percent, is_negative, anlas}}` 를 만들어 캐시한다.
 
     **V5 와 무관하다.** 예전에는 이 조회가 사용량 배지(V5 전용) 안에만 있어서,
@@ -296,7 +284,8 @@ def refresh_account_pool(context: Any, main_summary: dict[str, Any] | None) -> d
     )
 
     try:
-        active = NaiAccountService(context).active_accounts()
+        if active is None:
+            active = NaiAccountService(context).active_accounts()
         # ⚠️ 예전에는 `< 2` 였다. 계정이 하나면 배지가 어차피 그 계정의 값을 그대로
         #    보여 주니 캐시가 필요 없다고 봤는데, **생성 경로는 이 캐시만 본다** -
         #    그래서 '0% 도달 시 Auto Gen 해제' 가 계정 하나인 설치에서 통째로 안
@@ -354,6 +343,35 @@ def refresh_account_pool(context: Any, main_summary: dict[str, Any] | None) -> d
         return {}
 
 
+def _account_anlas_payload(context: Any, summary: dict[str, Any], now: str) -> dict[str, Any]:
+    """헤더 Anlas(`anlas_update`) 한 장을 만든다 - 단독 경로와 배지 경로가 함께 쓴다.
+
+    - 계정 조회는 **모델과 무관하다.** V4.5 에서도 계정이 둘 이상이면 Anlas 를 합쳐 준다
+      (사용자 지시 2026-08-21). 그래서 `fetch_nai_anlas`(Anlas 만) 대신 summary 를 받아
+      메인 응답을 계정 풀에 그대로 재사용한다. 메인 하나뿐이면 추가 요청이 없다.
+    - 메인을 끄고 보조 계정 **하나만** 켰으면 헤더는 그 계정의 값이다. 예전에는 꺼진 메인의
+      값이 남아, 사용량 카드(그 계정의 값)와 헤더가 서로 다른 계정을 가리켰다(감사 2026-12-13).
+      그 계정의 값을 아직 모르면 꺼진 메인으로 메우지 않고 '모름' 으로 내보낸다.
+    """
+    from core.nai_account_service import MAIN_ACCOUNT_ID, NaiAccountService
+
+    try:
+        active = NaiAccountService(context).active_accounts()
+    except Exception as exc:
+        print(f"[warn] active account lookup failed: {exc}", flush=True)
+        active = []
+    usage_by_id = refresh_account_pool(context, summary, active=active)
+    value = summary.get("anlas")
+    # 조회 성공 건수와 활성 계정 수는 다르다. 보조 하나만 켰다면 메인 잔액으로 대체하지 않는다.
+    if len(active) == 1 and active[0][0] != MAIN_ACCOUNT_ID:
+        value = usage_by_id.get(active[0][0], {}).get("anlas")
+    if value is None:
+        return _unavailable_payload()
+    payload = {"type": "anlas_update", "available": True, "anlas": int(value), "fetched_at": now}
+    combine_anlas(payload, usage_by_id)
+    return payload
+
+
 def combine_anlas(anlas_payload: dict[str, Any], usage_by_id: dict[str, Any]) -> None:
     """계정이 둘 이상이면 Anlas pill 값을 **합계**로 바꾼다(제자리 수정)."""
     if not anlas_payload.get("available"):
@@ -397,16 +415,7 @@ def _build_both_payloads(context: Any) -> list[dict[str, Any]]:
         return [anlas_off, usage_off]
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    anlas_payload = anlas_off
-    if summary.get("anlas") is not None:
-        anlas_payload = {
-            "type": "anlas_update", "available": True,
-            "anlas": int(summary["anlas"]), "fetched_at": now,
-        }
-    # 계정 조회는 **모델과 무관하다.** V4.5 에서도 계정이 둘이면 Anlas 를 합쳐 준다
-    # (사용자 지시 2026-08-21). 하나뿐이면 메인 구독 응답만으로 채운다(추가 요청 없음).
-    usage_by_id = refresh_account_pool(context, summary)
-    combine_anlas(anlas_payload, usage_by_id)
+    anlas_payload = _account_anlas_payload(context, summary, now)
 
     # 배지는 **NAI 모드면 늘 뜬다**(사용자 지시 2026-08-21). 모델을 V5 <-> V4.5 로
     # 오갈 때마다 사라졌다 나타나면 자리도 흔들리고, 배지가 보여 주는 값이 이제
@@ -428,17 +437,18 @@ def _build_both_payloads(context: Any) -> list[dict[str, Any]]:
         "fetched_at": now,
         **session_payload(context),
     }
-    _attach_accounts(context, usage_payload)
+    _attach_accounts(context, usage_payload, main_summary=summary)
     _attach_policy(context, usage_payload)
     _attach_quota_state(context, usage_payload)
     return [anlas_payload, usage_payload]
 
 
-def _attach_accounts(context: Any, usage_payload: dict[str, Any]) -> None:
+def _attach_accounts(context: Any, usage_payload: dict[str, Any], *,
+                     main_summary: dict[str, Any] | None = None) -> None:
     """다중 계정이면 계정별 사용량을 붙이고 배지 값을 **평균**으로 바꾼다.
 
-    추가분은 계정 수와 무관하게 합산한다. 단일 계정에는 행을 붙이지 않고,
-    기본 배지는 지금까지와 똑같이 그 계정의 값을 보여 준다.
+    추가분은 계정 수와 무관하게 합산한다. 단일 계정은 배지 값과 함께
+    활성 계정의 ID, Anlas, 갱신까지 남은 일수를 최상위에 보낸다.
     """
     from core.nai_account_balancer import average_percent, select_account
 
@@ -468,6 +478,12 @@ def _attach_accounts(context: Any, usage_payload: dict[str, Any]) -> None:
             if active:
                 only_id = active[0][0]
                 row = usage_by_id.get(only_id)
+                # usage가 없는 구독 응답에도 잔액과 갱신일은 있을 수 있다.
+                # 메인을 껐으면 메인 구독 값을 다른 계정에 표시하지 않는다.
+                details = row or (main_summary if only_id == MAIN_ACCOUNT_ID else None) or {}
+                usage_payload["account_id"] = only_id
+                usage_payload["anlas"] = details.get("anlas")
+                usage_payload["renews_in_days"] = renews_in_days(details.get("expires_at"))
                 if isinstance(row, dict):
                     usage_payload["percent"] = int(row.get("percent", 0) or 0)
                     usage_payload["is_negative"] = bool(row.get("is_negative", False))

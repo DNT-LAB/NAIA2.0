@@ -213,6 +213,7 @@ export function createArtistSearchPanel({
   let suggSeq = 0;
   let suggTimer = null;
   let suggRows = [];
+  let suggFor = '';   // 보이는 후보가 답한 글자 - 새 답을 기다리는 동안에는 앞 후보를 확정하지 않는다.
   // 방향키로 고른 줄. -1 = 아무것도 안 골랐다.
   // ⚠️ **첫 줄을 미리 고르지 않는다.** 그러면 Enter 가 사용자가 안 고른 것을 꽂는다
   //    (메인 프롬프트에서 `pig` 가 `pigeon-toed` 로 바뀐 그 자리다 - 사용자 제보).
@@ -499,7 +500,8 @@ export function createArtistSearchPanel({
         data = await getJson(`/api/artist-affinity/suggest?q=${encodeURIComponent(value)}`
                              + `&axis=${encodeURIComponent(axis)}`);
       } catch (_) { return; }
-      if (mine !== suggSeq) return;
+      if (mine !== suggSeq || value !== inputEl.value.trim()) return;
+      suggFor = value;
       suggRows = data?.rows || [];
       paintSugg();
     }, 160);
@@ -569,6 +571,7 @@ export function createArtistSearchPanel({
     const btn = event.target.closest('[data-asx-sugg]');
     if (!btn) return;
     event.preventDefault();
+    // 눌린 줄은 **보이는 그 줄**이다 - 새 답을 기다리는 중이어도 막지 않는다(Enter 와 다르다: 그쪽은 안 보고 누른다).
     const row = suggRows[Number(btn.dataset.asxSugg)];
     if (!row) return;
     inputEl.value = row.tag;
@@ -579,7 +582,7 @@ export function createArtistSearchPanel({
   /** 지금 고른 줄을 칸에 앉힌다. 고른 것이 없으면 아무것도 안 한다.
    *  @returns {boolean} 앉혔는가 */
   function takeSugg() {
-    if (suggEl.hidden) return false;
+    if (suggEl.hidden || suggFor !== inputEl.value.trim()) return false;
     // 하나뿐이면 고른 것으로 친다(예전부터 그랬다 - 고를 여지가 없다).
     const at = suggActive >= 0 ? suggActive : (suggRows.length === 1 ? 0 : -1);
     const row = suggRows[at];

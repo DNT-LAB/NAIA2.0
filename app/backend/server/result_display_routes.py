@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
@@ -8,11 +9,13 @@ import subprocess
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, AsyncIterator, Awaitable, Callable, Literal
 from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -471,6 +474,35 @@ def _linked_artist_fields(context: WebSessionContext, item) -> dict[str, Any]:
         return context.result_store._history_linked_artist(item)
     except Exception:
         return {}
+
+
+PENDING_AUTO_SAVE_READ_WAIT_SECONDS = 5.0
+
+
+async def _wait_recent_auto_saves(context: WebSessionContext) -> None:
+    """막 나온 그림의 자동 저장이 뒤에서 도는 중이면(한 장 0.35초 안팎) 끝난 뒤 답한다(12-12).
+
+    안 기다리면 그 순간 물은 목록은 그 그림을 '미저장' 으로 받고, 뒤이어 오는 viewer_new_image 는 '이미 있다' 로
+    걸러져 표시가 그대로 남는다(Auto Gen 중 목록 응답의 18% 실측). 기다리는 것은 앞쪽 몇 장뿐이다.
+    """
+    store = getattr(context, "result_store", None)
+    snapshot = getattr(store, "history_snapshot", None)
+    if not callable(snapshot):
+        return
+    pending = [getattr(item, "auto_save_pending", None) for item in snapshot()[:4]]
+    pending = [event for event in pending if event is not None and not event.is_set()]
+    if not pending:
+        return
+    import asyncio
+    import time
+
+    deadline = time.monotonic() + PENDING_AUTO_SAVE_READ_WAIT_SECONDS
+
+    def wait_all() -> None:
+        for event in pending:
+            event.wait(max(0.0, deadline - time.monotonic()))
+
+    await asyncio.to_thread(wait_all)
 
 
 def _build_current_result_asset_payload(context: WebSessionContext) -> dict[str, Any]:
@@ -1058,6 +1090,8 @@ def register_result_display_routes(
 
     @app.get("/api/result/asset/current")
     async def api_current_result_asset():
+        # 자동 저장이 뒤에서 도는 중이면 끝난 뒤 답한다 - 안 그러면 막 나온 그림에 '저장 안 됨' 단추가 잠깐 떴다 사라진다(12-12).
+        await _wait_recent_auto_saves(session_context)
         asset = _build_current_result_asset_payload(session_context)
         if not asset.get("has_image"):
             return JSONResponse({"error": "No image generated yet"}, status_code=404)
@@ -1161,6 +1195,7 @@ def register_result_display_routes(
 
     @app.post("/api/history/query")
     async def api_history_query(body: _HistoryQuery):
+        await _wait_recent_auto_saves(session_context)
         return await run_in_thread(session_context.result_store.history_query, **body.model_dump())
 
     @app.get("/api/history/suggest")
@@ -1187,6 +1222,7 @@ def register_result_display_routes(
 
     @app.get("/api/history/list")
     async def api_history_list(page: int = 0, per_page: int = 30):
+        await _wait_recent_auto_saves(session_context)
         return session_context.result_store.history_list(page=page, per_page=per_page)
 
     @app.post("/api/result/quicksave")
@@ -1372,6 +1408,29 @@ def register_result_display_routes(
             "images": entries[start:end],
         }
 
+    # 저장·생성의 asyncio 기본 실행기와 분리한다. 요청이 취소돼도 실행 중인 변환은 두 개까지다.
+    thumb_pool: ThreadPoolExecutor | None = None
+
+    @asynccontextmanager
+    async def thumb_lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal thumb_pool
+        try:
+            yield
+        finally:
+            if thumb_pool is not None:
+                thumb_pool.shutdown(wait=True)
+                thumb_pool = None
+
+    async def convert_thumb(convert: Callable[..., bytes], source: Any, size: int) -> bytes:
+        nonlocal thumb_pool
+        if thumb_pool is None:
+            thumb_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="history-thumb")
+        return await asyncio.get_running_loop().run_in_executor(thumb_pool, convert, source, size)
+
+    # 라우트 없는 빈 라우터로 **종료 정리만** 건다(include_router 는 lifespan 을 앱 것과 합친다).
+    # 라우트는 @app.get 그대로 둔다 - 계약 검사(tools/check_remote_web_feature_contract.py)가 그 모양만 센다.
+    app.include_router(APIRouter(lifespan=thumb_lifespan))
+
     @app.get("/api/viewer/thumb/{path:path}")
     async def api_viewer_thumb(path: str, size: int = 0):
         item = history_item_from_viewer_path(session_context, path)
@@ -1379,18 +1438,12 @@ def register_result_display_routes(
         if item is None and target is None:
             return JSONResponse({"error": "not found"}, status_code=404)
         if item is not None:
-            thumb_bytes = session_context.result_store.history_thumb_payload(item.history_id, size)
+            thumb_bytes = await convert_thumb(
+                result_images.memory_thumbnail_payload, getattr(item, "image", None), size,
+            )
         else:
-            from PIL import Image
-
-            with Image.open(str(target)) as image:
-                image.load()
-                thumb = image.copy()
-                max_side = min(max(int(size or 256), 50), 1024)
-                thumb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-                buffer = io.BytesIO()
-                thumb.save(buffer, format="WEBP", quality=85, method=4)
-                thumb_bytes = buffer.getvalue()
+            # 검증한 파일의 바이트를 고정한다. 대기 중 같은 경로의 파일이 교체될 수 있다.
+            thumb_bytes = await convert_thumb(result_images.viewer_thumbnail_payload, target.read_bytes(), size)
         return Response(content=thumb_bytes, media_type="image/webp")
 
     @app.get("/api/viewer/image/{path:path}")
@@ -1452,7 +1505,8 @@ def register_result_display_routes(
     @app.get("/api/history/thumb/{history_id}")
     async def api_history_thumb(history_id: str, size: int = 0):
         try:
-            thumb_bytes = session_context.result_store.history_thumb_payload(history_id, size)
+            image = session_context.result_store.history_thumb_image(history_id)
+            thumb_bytes = await convert_thumb(result_images.memory_thumbnail_payload, image, size)
         except FileNotFoundError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         return Response(content=thumb_bytes, media_type="image/webp")
@@ -1468,7 +1522,8 @@ def register_result_display_routes(
     @app.post("/api/history/unsaved/save-all")
     async def api_history_unsaved_save_all():
         try:
-            return session_context.save_unsaved_history()
+            # 자동 저장의 완료 처리는 이벤트 루프에서 돌아야 한다. 동기 대기는 작업 스레드에서만 한다.
+            return await run_in_thread(session_context.save_unsaved_history)
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=500)
 
@@ -1545,11 +1600,12 @@ def register_result_display_routes(
             removed_payloads: list[dict[str, Any]] = []
             delete_failures = list(failures)
             for rel_path, item in requested:
-                file_path = str(getattr(item, "filepath", "") or "")
                 deleted_file = False
                 rescued = ""
                 rescue_attempted = False
                 try:
+                    session_context._save_service().wait_pending_auto_save(item)
+                    file_path = str(getattr(item, "filepath", "") or "")
                     if file_path and not keep_file:
                         target = Path(file_path)
                         if target.is_file():
@@ -1668,6 +1724,10 @@ def register_result_display_routes(
         if item is None:
             return JSONResponse({"ok": False, "error": "history item not found"}, status_code=404)
 
+        try:
+            await run_in_thread(session_context._save_service().wait_pending_auto_save, item)
+        except TimeoutError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
         action = binding["action"]
         if action == "trash":
             file_path = str(getattr(item, "filepath", "") or "")
@@ -1898,6 +1958,7 @@ def register_result_display_routes(
         keep_file = bool(payload.get("keep_file"))
 
         def _delete_item():
+            session_context._save_service().wait_pending_auto_save(item)
             file_path = str(getattr(item, "filepath", "") or "")
             deleted_file = False
             if file_path and not keep_file:

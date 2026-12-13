@@ -391,6 +391,7 @@ def place_layer(
     scale: Any = 1.0,
     rotation: Any = 0.0,
     anchor: tuple[float, float, float, float] | None = None,
+    render: bool = True,
 ) -> dict[str, Any]:
     """레이어 **하나**를 캔버스에 놓는다 - 가둔 오프셋 · 놓인 크기 · 캔버스에 걸리는 픽셀.
 
@@ -430,7 +431,10 @@ def place_layer(
         canvas_w, canvas_h, placed_w, placed_h, offset_x, offset_y
     )
 
-    if turning and angle % 90.0 == 0.0:
+    if not render:
+        # 숨긴 레이어도 세션에 되적을 기하는 필요하다. 픽셀 변환만 생략한다.
+        visible, paste_x, paste_y = None, offset_x, offset_y
+    elif turning and angle % 90.0 == 0.0:
         # ⚠️ **직각은 옛 경로 그대로.** PIL 은 0/90/180/270 에서 리샘플이 아니라
         #    `transpose`(정확한 픽셀 순열)를 쓴다(Pillow `Image.py:2404-2411`).
         #    같은 각도를 아핀으로 태우면 알파 경계에서 보간이 달라 어긋난다
@@ -504,11 +508,12 @@ def compose_layers(
             scale=layer.get("scale", 1.0),
             rotation=layer.get("rotation", 0.0),
             anchor=layer.get("anchor"),
+            render=bool(layer.get("visible", True)),
         )
         geometry[key] = {name: placed[name] for name in LAYER_GEOMETRY_KEYS}
         visible = placed["visible"]
         # 화면 밖으로 완전히 나간 판(`clamp_offset` 이 막지만)도 예외 없이 지나간다.
-        if visible is None or not layer.get("visible", True):
+        if visible is None:
             continue
         at = (placed["paste_x"], placed["paste_y"])
         if visible.mode == "RGBA":

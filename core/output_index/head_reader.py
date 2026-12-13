@@ -18,10 +18,17 @@ class HeadResult:
 
 
 class _Reader:
-    def __init__(self, file: BinaryIO):
+    def __init__(self, file: BinaryIO, png_text_budget: int | None = None):
         self.file = file
         self.end = file.seek(0, 2)
         self.count = 0
+        self.png_text_budget = png_text_budget
+
+    def png_text(self, kind: bytes, data: bytes, out: HeadResult) -> None:
+        budget = self.png_text_budget
+        used = _png_text(kind, data, out, _MAX_TEXT if budget is None else min(_MAX_TEXT, budget))
+        if budget is not None:
+            self.png_text_budget -= used
 
     def at(self, pos: int, n: int) -> bytes:
         if pos < 0 or n < 0 or pos + n > self.end:
@@ -85,31 +92,34 @@ _WINDOW = 64 * 1024
 _MAX_TEXT = 64 * 1024 * 1024
 
 
-def _inflate(data: bytes) -> bytes:
+def _inflate(data: bytes, limit: int = _MAX_TEXT) -> bytes:
     try:
         decoder = zlib.decompressobj()
-        result = decoder.decompress(data, _MAX_TEXT + 1)
+        result = decoder.decompress(data, limit + 1)
     except zlib.error as exc:
         raise ValueError("invalid compressed PNG text") from exc
-    if len(result) > _MAX_TEXT or not decoder.eof:
+    if len(result) > limit or not decoder.eof:
         raise ValueError("oversized or truncated PNG text")
     return result
 
 
-def _png_text(kind: bytes, data: bytes, out: HeadResult) -> None:
+def _png_text(kind: bytes, data: bytes, out: HeadResult, limit: int = _MAX_TEXT) -> int:
     key, value = data.split(b"\0", 1)
     if not 1 <= len(key) <= 79:
         raise ValueError("invalid PNG text keyword")
     if kind == b"zTXt":
         if value[:1] != b"\0":
             raise ValueError("unknown PNG compression")
-        value = _inflate(value[1:])
+        value = _inflate(value[1:], limit)
     elif kind == b"iTXt":
         if value[:2] not in (b"\0\0", b"\1\0"):
             raise ValueError("invalid iTXt flags")
         _, _, text = value[2:].split(b"\0", 2)
-        value = _inflate(text) if value[0] else text
+        value = _inflate(text, limit) if value[0] else text
+    if len(value) > limit:
+        raise ValueError("oversized PNG text")
     out.texts[key.decode("latin1")] = value.decode("utf8" if kind == b"iTXt" else "latin1")
+    return len(value)
 
 
 def _crc(kind: bytes, data: bytes) -> int:
@@ -140,7 +150,7 @@ def _png_tail(r: _Reader, pos: int, out: HeadResult) -> None:
                 and at(end + 4, 4) in _KNOWN):
             chunk = at(pos, n + 12)
             if _crc(kind, chunk[8:-4]) == int.from_bytes(chunk[-4:], "big"):
-                _png_text(kind, chunk[8:-4], out)
+                r.png_text(kind, chunk[8:-4], out)
         pos = end
     raise ValueError("missing IEND")
 
@@ -178,7 +188,7 @@ def _png(r: _Reader) -> HeadResult:
             if kind == b"eXIf":
                 _exif(data, out)
             else:
-                _png_text(kind, data, out)
+                r.png_text(kind, data, out)
                 saw_text = True
         pos = end
 
@@ -286,12 +296,19 @@ def _jpeg(r: _Reader) -> HeadResult:
 
 def read_head(path: str | Path) -> HeadResult:
     with open(path, "rb", buffering=0) as file:
-        r = _Reader(file)
-        parse = {b"\x89P": _png, b"RI": _webp, b"\xff\xd8": _jpeg}.get(r.at(0, 2))
-        if parse is None:
-            raise ValueError("unsupported image signature")
-        out = parse(r)
-        if not out.width or not out.height:
-            raise ValueError("missing image dimensions")
-        out.bytes_read = r.count
-        return out
+        return read_head_stream(file)
+
+
+def read_head_stream(file: BinaryIO, *, png_text_budget: int | None = None) -> HeadResult:
+    """Read a seekable stream without taking ownership. Uploads can limit total inflated text."""
+    if png_text_budget is not None and png_text_budget < 0:
+        raise ValueError("invalid PNG text limit")
+    r = _Reader(file, png_text_budget)
+    parse = {b"\x89P": _png, b"RI": _webp, b"\xff\xd8": _jpeg}.get(r.at(0, 2))
+    if parse is None:
+        raise ValueError("unsupported image signature")
+    out = parse(r)
+    if not out.width or not out.height:
+        raise ValueError("missing image dimensions")
+    out.bytes_read = r.count
+    return out

@@ -182,6 +182,8 @@ export function createPromptEngineeringActions({
       .filter(Boolean);
     const payload = {
       weight: parseFloat(document.getElementById('modE621Weight')?.value || '0') || 0,
+      engine: document.getElementById('modE621Engine')?.value === 'v2' ? 'v2' : 'legacy',
+      max_e621: Number(document.getElementById('modE621Max')?.value ?? 3),
       mode: document.getElementById('modE621Mode')?.value || 'stable',
       hidden_tags: hiddenTags,
     };

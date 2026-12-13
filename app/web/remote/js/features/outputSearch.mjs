@@ -11,7 +11,7 @@
 // 전체 범위의 바꾸는 요청(삭제 · 폴더 열기 · 폴더 추가)은 서버가 이 PC 에서 온 요청만 받는다 - 원격이면 그 단추를 그리지 않는다.
 // 최근 검색어 · 즐겨찾기(11-23 사용자 지정)는 서버 파일 하나(/api/output-index/saved) - 앱 창 · 외부 브라우저 · 휴대폰이 같은 목록.
 // 담는 것은 검색어(포함 · 제외 · 본문)뿐이다. 출처 · 폴더 칩 · 범위는 지금 화면 것을 그대로 쓴다.
-import {createImageLightbox} from './imageLightbox.mjs?v=20261122-b';
+import {createImageLightbox} from './imageLightbox.mjs?v=20261213-audit';
 
 const API = '/api/output-index';
 const HISTORY = '/api/history';

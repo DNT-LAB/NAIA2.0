@@ -111,6 +111,10 @@ def create_headless_lifespan(context: WebSessionContext, *, run_in_thread: RunIn
         try:
             yield
         finally:
+            # 저장 완료 알림이 색인에 들어갈 수 있도록 색인을 닫기 전에 디스크 쓰기부터 끝낸다.
+            from app.backend.server.generation_runner import drain_auto_saves
+
+            await drain_auto_saves(context)
             _cancel_task(getattr(context, "headless_output_index_start_task", None))
             try:
                 # stop() also closes the service, so a start() still queued in a worker thread becomes a no-op.

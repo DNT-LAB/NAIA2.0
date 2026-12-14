@@ -485,12 +485,15 @@ class PromptEngineeringHeadlessPostHook:
             # 눈 구도 동기화의 '원본 랜덤 프롬프트' - 가변 프롬프트 · Auto Hide · remove_* 전(사용자 지정 12-07)
             context.metadata["_eye_sync_original_tags"] = list(main_tags)
 
+        # e621 Auto-Boost 의 근거 = 필터 전 원본(0cb434a2 의 "필터링 전 전체 맥락"). 가변 프롬프트 **앞**에서 뜬다 -
+        # 가변이 넣은 태그가 e621 추천을 다시 부르는 연쇄를 끊는다(12-14 품질 분석: shawl -> electrokinesis -> electrogenesis).
+        source_tags = list(main_tags)
+
         if not skip_preprocessing and checkbox_options.get("danbooru_auto_weight"):
             # 가변 프롬프트(사용자 요청 2026-12-07) - 태그 필터 **앞**(넣은 태그도 필터 · 숨김을 거친다) ·
             # 가중치 **전**(넣은 태그도 보통 태그처럼 가중치 · 기록 · [생성] 재배정을 탄다).
             self._vary_main_tags(main_tags, context, source_row, auto_hide)
 
-        source_tags = list(main_tags)
         original_count = len(main_tags)
         filter_result = apply_tag_filters(
             main_tags,

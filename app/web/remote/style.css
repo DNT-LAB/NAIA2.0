@@ -34484,6 +34484,7 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
 .var-strip-rm { color: #e58f8f; text-decoration: line-through; border: 1px solid rgba(229,143,143,0.35); }
 .var-strip-add { color: #8fd6a6; border: 1px solid rgba(143,214,166,0.4); }
 .var-strip-more { color: #8d897d; }
+.var-strip-note { color: #a9a596; padding: 0 2px; line-height: 18px; }
 .var-strip-x {
   height: 18px; padding: 0 5px; border: 0; border-radius: 4px; cursor: pointer;
   background: transparent; color: #8d897d; font: inherit;

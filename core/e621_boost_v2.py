@@ -59,6 +59,19 @@ _E_CLASS = {"1girl_solo": 0, "1boy_solo": 0, "1girl_1boy": 1, "2girls": 2, "2boy
             "1girl_multiple_boys": 4, "1boy_multiple_girls": 4, "multiple_girls": 4, "multiple_boys": 4,
             "multiple_girls_multiple_boys": 4}
 _PROMPT_CLASS = {group: _E_CLASSES[cls] for group, cls in _E_CLASS.items()}
+# 입력이 뜻을 직접 부정하는 후보 - 통계(반대 관계)가 못 잡는 짝을 사람이 검토해 적는다(12-14 품질 분석의 두 반례).
+# 'eyebrows hidden by hair' 는 e621 대응 키가 없어 반대 관계 계산에 못 들고, 'no eyebrows' 는 solo 의 반대 목록에 없다.
+# 정규화한 이름끼리 맞춘다(부분 문자열 아님). 양쪽 다 막는다 - 입력이 어느 쪽이든 반대쪽을 넣지 않는다.
+_EXPLICIT_CONFLICTS = (
+    ("eyebrows hidden by hair", "eyebrow through hair"),
+    ("no eyebrows", "eyebrow through hair"),
+    ("no eyebrows", "eyebrows"),
+)
+_CONFLICTS: dict[str, frozenset[str]] = {}
+for _left, _right in _EXPLICIT_CONFLICTS:
+    _CONFLICTS[_left] = _CONFLICTS.get(_left, frozenset()) | {_right}
+    _CONFLICTS[_right] = _CONFLICTS.get(_right, frozenset()) | {_left}
+del _left, _right
 
 
 def split_prompt_tags(items: Iterable[str]) -> list[tuple[str, float]]:
@@ -310,9 +323,12 @@ class E621BoostV2:
 
     def recommend(self, items: list[str], *, banned: BannedLike, max_shared: int = 6, max_e621: int = 3,
                   mode: str = "stable", seed: int | None = None, hidden: Iterable[str] = (),
-                  rating: str | None = None) -> list[BoostItem]:
+                  rating: str | None = None, present: Iterable[str] = ()) -> list[BoostItem]:
         """`rating` = the source row's rating (g/s/q/e) when known. The product (service) passes max_shared=0:
-        shared tags are pivots only and are never output (SRS §18.1)."""
+        shared tags are pivots only and are never output (SRS §18.1).
+
+        `present` = tags already in the prompt that are **not evidence** (e.g. Variable Prompt additions): they only
+        block candidates (in_prompt · explicit conflicts), never generate them (12-14 quality analysis)."""
         self._debug = {"pool": [], "dropped": [], "inputs": [], "context": "solo"}
         literals = {normalize(n) for n, _ in split_prompt_tags(items)}
         context = _PROMPT_CLASS.get(person_group_of(literals), "solo")
@@ -329,7 +345,7 @@ class E621BoostV2:
         if self.status != "available":
             return []
         try:
-            return self._recommend(items, banned, max_shared, max_e621, mode, seed, hidden, rating)
+            return self._recommend(items, banned, max_shared, max_e621, mode, seed, hidden, rating, present)
         except (ValueError, IndexError, zipfile.BadZipFile):
             # Malformed lazily decoded rows mean a corrupt pack: stop using it. Never leak partial recommendations.
             self.status = "invalid"
@@ -341,28 +357,45 @@ class E621BoostV2:
             self._debug = {"pool": [], "dropped": [], "inputs": [], "context": context, "error": type(exc).__name__}
             return []
 
-    def _recommend(self, items, banned, max_shared, max_e621, mode, seed, hidden, rating=None):
+    def _resolve(self, raw):
+        literal = normalize(raw)
+        did = next((self.dan_ids[n] for n in (raw, raw.lower(), literal) if n in self.dan_ids), None)
+        eid = self.e_ids.get(e_form(raw)) if did is None else None
+        return literal, ("dan", did) if did is not None else ("e", eid) if eid is not None else ("literal", literal)
+
+    def _recommend(self, items, banned, max_shared, max_e621, mode, seed, hidden, rating=None, present=()):
         a = self.arrays
-        resolved, literals = {}, set()
+        resolved, literals, affirmed = {}, set(), set()
         for raw, weight in split_prompt_tags(items):
-            literal = normalize(raw)
+            literal, key = self._resolve(raw)
             literals.add(literal)
-            did = next((self.dan_ids[n] for n in (raw, raw.lower(), literal) if n in self.dan_ids), None)
-            eid = self.e_ids.get(e_form(raw)) if did is None else None
-            key = ("dan", did) if did is not None else ("e", eid) if eid is not None else ("literal", literal)
+            if weight > 0:
+                affirmed.add(literal)
             # Duplicate spellings are one source; any positive occurrence enables it.
             resolved[key] = max(resolved.get(key, -math.inf), weight)
         direct_d = {value for (kind, value) in resolved if kind == "dan"}
         prompt_d = direct_d.copy()
         prompt_e = {value for (kind, value) in resolved if kind == "e"}
-        for did in direct_d:
+        blocked = set(literals)   # in_prompt - 근거 + 근거 아닌 '이미 있는' 태그
+        present_d = set()         # 근거 아닌 '이미 있는' 태그도 겹침 · 반대 검사에는 든다(만들지는 않는다)
+        for raw, weight in split_prompt_tags(list(present)):
+            literal, (kind, value) = self._resolve(raw)
+            blocked.add(literal)
+            if weight > 0:
+                affirmed.add(literal)
+            if kind == "dan":
+                present_d.add(value)
+            elif kind == "e":
+                prompt_e.add(value)
+        prompt_d |= present_d
+        for did in tuple(prompt_d):
             prompt_d.update(map(int, self.dan_anc[did]))
             key = int(a["dan_key"][did])
             if key != MISSING_ID:
                 prompt_e.add(key)
         for eid in tuple(prompt_e):
             prompt_e.update(map(int, self.e_anc[eid]))
-        anchors = np.asarray(sorted(i for i in direct_d if a["dan_flags"][i] & 16), dtype="<u4")
+        anchors = np.asarray(sorted(i for i in direct_d | present_d if a["dan_flags"][i] & 16), dtype="<u4")
         # SRS §18.2: the adult gate is closed for g/s source rows; q/e (and unknown) rows keep the tag-based rule.
         row_rating = str(rating or "").strip().lower()[:1]
         if row_rating in ("g", "s"):
@@ -406,8 +439,10 @@ class E621BoostV2:
             shares = a["dan_shares"][cid] if shared else a["e_shares"][cid]
             gender = (a["dan_gender_futa" if shared else "e_gender_futa"][cid]
                       if suffix else shares[1:3])
-            if (shared and cid in prompt_d) or key in prompt_e or literal in literals:
+            if (shared and cid in prompt_d) or key in prompt_e or literal in blocked:
                 reason = "in_prompt"
+            elif literal in _CONFLICTS and _CONFLICTS[literal] & affirmed:   # 후보 수천 개 - 사전에 있는 이름만 본다
+                reason = "conflicts:" + min(_CONFLICTS[literal] & affirmed)
             elif literal in hidden:
                 reason = "hidden"
             elif literal in _PERSON_TAGS:

@@ -365,9 +365,10 @@ class HeadlessPromptBoostService:
                     cap = max(0, min(6, value)) if type(value) is int else 3
                     rating = self._boost_source_rating(context, input_tags)
                     # Shared tags link the vocabularies. Only E621 additions reach the prompt.
+                    # target_tags = 지금 프롬프트(가변이 넣은 태그 포함) - 근거는 아니고 '이미 있음' · 충돌 검사에만 든다
                     candidates = self._e621_v2.recommend(
                         input_tags, banned=banned, max_shared=0, max_e621=cap,
-                        mode=mode, hidden=hidden, rating=rating,
+                        mode=mode, hidden=hidden, rating=rating, present=list(target_tags),
                     )
                     if self._e621_v2.status in ("missing", "invalid"):
                         debug["engine"] = "legacy_fallback"

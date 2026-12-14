@@ -13623,7 +13623,7 @@ function showVariablePromptStrip(source, change) {
   if (variablePromptStrip) variablePromptStrip.show(source, change);
   else variablePromptStripPending = [source, change, promptEdit.value];
 }
-import('./js/features/variablePromptStrip.mjs?v=20261207-vargen2')
+import('./js/features/variablePromptStrip.mjs?v=20261214-varnote')
   .then(({createVariablePromptStrip}) => {
     const input = document.getElementById('promptEdit');
     const host = input?.closest('.prompt-highlight-wrap');

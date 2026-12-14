@@ -8,6 +8,30 @@ import random
 from pathlib import Path
 from typing import Any
 
+# 그림 메타(prompt_context.wildcards)에 싣는 와일드카드 이름 · 값의 안전 상한. 이보다 길 때만 자르고 표식을 단다
+# (`name_truncated` / `value_truncated`). 예전 판은 200자에서 잘라 그 값을 📌 이 그대로 고정했다(사용자 제보 2026-12-14:
+# 닫는 `::` 와 뒤 태그가 사라져 그림체가 바뀜). 보여 주는 쪽이 줄이고, 고정은 원문만 쓴다.
+WILDCARD_TRACE_MAX_LEN = 8000
+# 예전 판이 메타에 남긴 잘린 모양 - 정확히 200자 + "…". 원문을 알 수 없으니 고정하지 않는다.
+LEGACY_WILDCARD_TRACE_CAP = 200
+WILDCARD_TRUNCATED_FREEZE_MESSAGE = (
+    "이 그림에는 와일드카드 값이 잘린 채 기록돼 있어 고정할 수 없습니다. "
+    "새로 생성한 그림에서 고정하세요."
+)
+
+
+def is_truncated_wildcard_text(text: Any) -> bool:
+    """메타가 잘라 적은 값인가 - 예전 판(200자 + …) 또는 지금 상한(WILDCARD_TRACE_MAX_LEN + …)의 모양."""
+    s = str(text or "")
+    return s.endswith("…") and len(s) in (LEGACY_WILDCARD_TRACE_CAP + 1, WILDCARD_TRACE_MAX_LEN + 1)
+
+
+def wildcard_freeze_payload_is_truncated(payload: dict[str, Any]) -> bool:
+    if payload.get("value_truncated") or payload.get("name_truncated"):
+        return True
+    name = payload.get("key") or payload.get("name")
+    return is_truncated_wildcard_text(payload.get("value")) or is_truncated_wildcard_text(name)
+
 
 class HeadlessWildcardService:
     def __init__(self, context: Any):
@@ -159,6 +183,9 @@ class HeadlessWildcardService:
             if not ok:
                 return self.context._toast("Invalid character wildcard freeze payload", level="error")
             return self.state(live_update=True)
+        if wildcard_freeze_payload_is_truncated(payload):
+            # 잘린 값을 조용히 고정하면 다음 프롬프트에 그 토막이 들어간다 - 거절하고 알린다.
+            return self.context._toast(WILDCARD_TRUNCATED_FREEZE_MESSAGE, level="error")
         if not self._freeze_location(payload):
             return self.context._toast("Invalid wildcard freeze payload", level="error")
         return self.state(live_update=True)

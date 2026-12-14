@@ -2327,7 +2327,7 @@ function openRefHistoryWindow(generationParams) {
   refHistoryWindowReady.then(win => win.open(generationParams))
     .catch(error => { console.error('Failed to open reference info', error); showToast('레퍼런스 정보를 열지 못했습니다', 'error'); });
 }
-const resultContextMenuReady = import('./js/features/resultContextMenu.mjs?v=20261125-refhist')
+const resultContextMenuReady = import('./js/features/resultContextMenu.mjs?v=20261214-wcpin')
   .then(({createResultContextMenu}) => {
     resultContextMenu = createResultContextMenu({
       document,

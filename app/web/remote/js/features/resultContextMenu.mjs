@@ -222,6 +222,31 @@ const THUMBNAIL_MENU = [
   DELETE_SETTINGS_MENU_ITEM,
 ];
 
+// 그림 메타의 와일드카드 값 - 표시는 줄이고 📌 은 원문만 고정한다(사용자 제보 2026-12-14: 200자로 잘린 메타 값을
+// 고정해 닫는 `::` 와 뒤 태그가 사라졌다). 서버(core/headless_wildcard_service.py)와 같은 모양으로 판정한다.
+export const WILDCARD_PREVIEW_CHARS = 200;
+const LEGACY_WILDCARD_TRACE_CAP = 200;      // 예전 판이 남긴 잘린 모양 = 정확히 200자 + …
+const WILDCARD_TRACE_MAX_LEN = 8000;        // 지금 메타의 안전 상한(넘으면 value_truncated 표식)
+export const WILDCARD_TRUNCATED_PIN_TITLE = '이 그림에는 와일드카드 값이 잘린 채 기록돼 있어 고정할 수 없습니다';
+
+// 글자 수는 코드 포인트로 센다(파이썬 len 과 같게 - 이모지가 섞여도 어긋나지 않는다).
+export function isTruncatedWildcardText(text) {
+  const chars = Array.from(String(text ?? ''));
+  return chars.length > 0 && chars[chars.length - 1] === '…'
+    && (chars.length === LEGACY_WILDCARD_TRACE_CAP + 1 || chars.length === WILDCARD_TRACE_MAX_LEN + 1);
+}
+
+export function wildcardEntryPinnable(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.value_truncated || entry.name_truncated) return false;
+  return !isTruncatedWildcardText(entry.value) && !isTruncatedWildcardText(entry.name ?? entry.key);
+}
+
+export function wildcardValuePreview(value) {
+  const chars = Array.from(String(value ?? ''));
+  return chars.length > WILDCARD_PREVIEW_CHARS ? `${chars.slice(0, WILDCARD_PREVIEW_CHARS).join('')}…` : chars.join('');
+}
+
 export function buildCharacterFreezePayload({
   slot = '',
   slotLabel = '',
@@ -249,6 +274,7 @@ export function buildCharacterFreezePayload({
     if (!row || typeof row !== 'object') return;
     const name = String(row.name ?? row.key ?? '').trim();
     if (!name || name === '(frozen)') return;
+    if (!wildcardEntryPinnable(row)) return;   // 잘린 값 - 고정하면 다시 펼칠 때 그 토막이 들어간다
     componentMap.set(name, String(row.value ?? ''));
   });
   const resolvedLabel = slotLabel != null && String(slotLabel).trim()
@@ -1205,6 +1231,10 @@ export function createResultContextMenu({
     return `<button type="button" class="wc-pin-toggle${frozen ? ' active' : ''}" data-wc-freeze="${encodeFreezePayload(payload)}" data-wc-frozen="${frozen ? '1' : '0'}" aria-pressed="${pressed}" title="${escapeText(title || 'Freeze')}">📌</button>`;
   }
 
+  function unavailablePinHtml() {
+    return `<button type="button" class="wc-pin-toggle wc-pin-unavailable" disabled aria-disabled="true" title="${escapeText(WILDCARD_TRUNCATED_PIN_TITLE)}">📌</button>`;
+  }
+
   function updateFreezeButton(button, frozen) {
     button.dataset.wcFrozen = frozen ? '1' : '0';
     button.setAttribute('aria-pressed', frozen ? 'true' : 'false');
@@ -1368,11 +1398,12 @@ export function createResultContextMenu({
         : '';
       html += `<div class="wc-block"><div class="wc-block-title-row">${titlePin}<div class="wc-block-title">${escapeText(info.label)}</div></div>`;
       info.rows.forEach(entry => {
-        const rowPin = entry.location && entry.location !== 'character'
-          ? freezeButtonHtml({kind: 'location', location: entry.location, key: entry.name, value: entry.value}, isLocationFrozen(entry), '와일드카드 freeze')
-          : '';
-        html += `<div class="wc-row">${rowPin}<span class="wc-name">${escapeText(entry.name)}</span>`
-          + `<span class="wc-arrow">→</span><span class="wc-val">${escapeText(entry.value)}</span></div>`;
+        const rowPin = !(entry.location && entry.location !== 'character') ? ''
+          : wildcardEntryPinnable(entry)
+            ? freezeButtonHtml({kind: 'location', location: entry.location, key: entry.name, value: entry.value}, isLocationFrozen(entry), '와일드카드 freeze')
+            : unavailablePinHtml();
+        html += `<div class="wc-row">${rowPin}<span class="wc-name">${escapeText(wildcardValuePreview(entry.name))}</span>`
+          + `<span class="wc-arrow">→</span><span class="wc-val">${escapeText(wildcardValuePreview(entry.value))}</span></div>`;
       });
       html += '</div>';
     });

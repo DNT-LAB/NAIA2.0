@@ -1206,11 +1206,16 @@ def _write_character_freeze(
 
 
 def _explicit_character_components(components: Any) -> dict[str, str]:
+    # 그림 메타가 잘라 적은 값(예전 판 200자 + …)은 원문이 아니다 - 고정값으로 넣으면 다시 펼칠 때 그 토막이 들어간다.
+    # 빼면 그 와일드카드만 고정에서 빠지고, 캐릭터 프롬프트(실행된 원문)는 그대로 고정된다(사용자 제보 2026-12-14).
+    from core.headless_wildcard_service import is_truncated_wildcard_text
+
     if isinstance(components, dict):
         return {
             str(name): str(value or "")
             for name, value in components.items()
             if str(name or "").strip() and str(name) != "(frozen)"
+            and not is_truncated_wildcard_text(value) and not is_truncated_wildcard_text(name)
         }
     if not isinstance(components, list):
         return {}
@@ -1221,7 +1226,11 @@ def _explicit_character_components(components: Any) -> dict[str, str]:
         name = str(item.get("name") or item.get("key") or "").strip()
         if not name or name == "(frozen)":
             continue
-        out[name] = str(item.get("value") or "")
+        value = str(item.get("value") or "")
+        if (item.get("value_truncated") or item.get("name_truncated")
+                or is_truncated_wildcard_text(value) or is_truncated_wildcard_text(name)):
+            continue
+        out[name] = value
     return out
 
 

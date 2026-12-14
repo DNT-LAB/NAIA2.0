@@ -54,11 +54,22 @@ def wildcard_trace_from_context(ctx: Any) -> dict[str, Any]:
     Random 응답의 PE 디버그 1차(`debug_snapshot.wildcards`)가 **함께 쓴다**. `<와일드카드>` 는 Random 의 파이프라인에서도
     펼쳐지는데, 1차가 이것을 안 실어 디버그 창은 생성한 뒤에야 와일드카드를 보였다(사용자 제보 2026-10-17).
 
-    JSON-safe 만 담고 항목 수 · 길이를 자른다(매 PNG 청크에 실린다). 실패해도 raise 하지 않는다.
+    JSON-safe 만 담고 항목 수를 자른다(매 PNG 청크에 실린다). 실패해도 raise 하지 않는다.
+    history 의 name · value 는 📌 고정이 그대로 쓰므로 **원문 그대로** 싣는다 - 안전 상한을 넘을 때만 자르고
+    `name_truncated` / `value_truncated` 표식을 단다(예전 판은 200자에서 잘라 고정값이 토막났다 · 사용자 제보 2026-12-14).
     """
+    from core.headless_wildcard_service import WILDCARD_TRACE_MAX_LEN as _MAX_LEN
+
     _MAX_ITEMS = 60
-    _MAX_LEN = 200
     _cap = lambda s: (s[:_MAX_LEN] + "…") if len(s) > _MAX_LEN else s
+
+    def _history_entry(name: str, value: str) -> dict[str, Any]:
+        entry: dict[str, Any] = {"name": _cap(name), "value": _cap(value)}
+        if len(name) > _MAX_LEN:
+            entry["name_truncated"] = True
+        if len(value) > _MAX_LEN:
+            entry["value_truncated"] = True
+        return entry
     if ctx is None:
         return {}
     try:
@@ -76,7 +87,7 @@ def wildcard_trace_from_context(ctx: Any) -> dict[str, Any]:
                     continue
                 seen[(roll.get("location"), key, roll.get("slot"))] = roll
             for (loc, key, slot), roll in seen.items():
-                entry = {"name": _cap(key), "value": _cap(str(roll.get("value", "")))}
+                entry = _history_entry(key, str(roll.get("value", "")))
                 if loc is not None:
                     entry["location"] = str(loc)
                 if slot is not None:
@@ -95,7 +106,7 @@ def wildcard_trace_from_context(ctx: Any) -> dict[str, Any]:
                     if not values:
                         continue
                     chosen = values[-1] if isinstance(values, (list, tuple)) else values
-                    history.append({"name": _cap(str(name)), "value": _cap(str(chosen))})
+                    history.append(_history_entry(str(name), str(chosen)))
                     if len(history) >= _MAX_ITEMS:
                         break
 

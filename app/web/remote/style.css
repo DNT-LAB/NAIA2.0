@@ -6726,6 +6726,8 @@ body.resizing-result-info {
 }
 .wc-pin-toggle:hover { border-color: var(--accent); color: var(--text); background: rgba(255, 255, 255, 0.06); }
 .wc-pin-toggle.active { border-color: rgba(245, 190, 80, 0.55); color: #f2c36b; background: rgba(245, 190, 80, 0.12); }
+.wc-pin-toggle.wc-pin-unavailable { opacity: 0.35; cursor: not-allowed; filter: grayscale(1); }
+.wc-pin-toggle.wc-pin-unavailable:hover { border-color: var(--border-dim); color: var(--text-dim); background: transparent; }
 .wc-block-title-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 .wc-block-title-row .wc-block-title { margin-bottom: 0; }
 

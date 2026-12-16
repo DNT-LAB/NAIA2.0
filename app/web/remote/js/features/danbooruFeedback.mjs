@@ -1,5 +1,6 @@
 // Danbooru Auto-Weight 창(2026-12-06 개편) - 강도 · 상황 반영 · Vibration · 단위로 묶기 · 미리보기.
-// 머리의 [새 디자인 | 기존 디자인](사용자 지정 2026-12-07): 기존 디자인은 예전 창 그대로이고, 저장하면 엔진도
+// 2026-12-16 사용자 지정: **기본은 기존 디자인**(구 사양) · 새 디자인(v2)은 머리 단추로 스왑하는 '테스트 중' 판이다.
+// 머리의 [기존 디자인 | 새 디자인](사용자 지정 2026-12-07): 기존 디자인은 예전 창 그대로이고, 저장하면 엔진도
 // 예전 방식(등급만 반영 · Vibration · 단위 묶기 꺼짐 - core.danbooru_weight_post.effective_settings)으로 돈다.
 // 고른 판은 설정의 `design` 으로 저장된다(생성 결과를 바꾸므로 브라우저가 아니라 설정에 둔다).
 // 미리보기는 지금 메인 프롬프트를 서버 엔진(`POST /api/danbooru-weight/preview`)에 그대로 돌려 본다 -
@@ -93,7 +94,8 @@ export function createDanbooruFeedbackController({
   let root = null;
   let host = null;            // 창 몸통(.pe-popup-body) - 판을 바꿀 때 다시 그린다
   let lastSettings = {};      // 마지막으로 그린 설정 + 판을 바꾸며 넘긴 지금 값(저장 안 된 값도 잃지 않는다)
-  let design = 'new';
+  // 기본은 기존 디자인(사용자 지정 2026-12-16) - 새 디자인(v2)은 '테스트 중' 판이라 저장에 `new` 가 있을 때만.
+  let design = 'classic';
   let classicBlendTouched = false;   // 기존 디자인의 Rating 반영 슬라이더(단계 0.1)를 사용자가 움직였나
   let seed = Math.floor(Math.random() * 1e9);
   let previewTimer = null;
@@ -207,6 +209,7 @@ export function createDanbooruFeedbackController({
     const ratingOpt = (v, label) => `<option value="${v}"${(s.rating_override || 's') === v ? ' selected' : ''}>${label}</option>`;
     return `
     <div class="daw">
+      <div class="daw-desc" data-daw-testing>새 디자인은 테스트 중인 기능입니다. 생성 결과가 예고 없이 바뀔 수 있으며, 머리의 [기존 디자인]으로 언제든 되돌릴 수 있습니다.</div>
       <section class="daw-sec" id="dawBaseSec">
         <div class="daw-head"><label class="daw-toggle"><input type="checkbox" id="dawBaseOn"${s.base_on ? ' checked' : ''}> 자동 가중치</label>
           <span class="daw-val" id="dawMagText"></span></div>
@@ -727,7 +730,8 @@ export function createDanbooruFeedbackController({
     if (!body) return;
     host = body;
     lastSettings = { ...(settings || {}) };
-    design = lastSettings.design === 'classic' ? 'classic' : 'new';
+    // ⚠️ 서버(`core.danbooru_weight_post.is_new_design`)와 같은 판정 - `design` 이 없으면 기존 디자인이다.
+    design = lastSettings.design === 'new' ? 'new' : 'classic';
     draw();
   }
 

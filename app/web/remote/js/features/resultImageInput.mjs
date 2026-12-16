@@ -1,7 +1,8 @@
 /** 결과 뷰어에서 시작한 끌기가 누른 자리에서 이만큼(px)도 안 움직이고 뷰어에 놓이면 끌기가 아니다(사용자 제보 2026-12-06).
  *  브라우저는 약 4px 에서 끌기를 시작한다 - 그 문턱으로는 클릭하다 손이 조금 밀린 것도 '떨어뜨림' 이 되어 메타데이터
- *  뷰어로 넘어갔다. */
-export const VIEWER_DROP_MIN_DISTANCE = 12;
+ *  뷰어로 넘어갔다.
+ *  2026-12-16 사용자 지정 "인식 거리를 넓힙시다" - 12 -> 48px. 조작하다 손이 밀린 끌기도 메타데이터로 넘어가지 않게. */
+export const VIEWER_DROP_MIN_DISTANCE = 48;
 
 /** 내부 끌기(`application/x-naia-source`)가 누른 자리(`press`) 근처에 놓였나. 누른 자리가 없으면(다른 곳에서 시작) false. */
 export function isShortInternalDrop(internal, event, minDistance = VIEWER_DROP_MIN_DISTANCE) {

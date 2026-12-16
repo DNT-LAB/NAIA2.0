@@ -924,9 +924,27 @@ export function createResultImageActions({
       || Boolean(target.classList && target.classList.contains('viewer-thumb'));
   }
 
+  /** 뷰어 안에 사는 조작 자리 - 여기서 누른 끌기는 결과 그림을 끌어내지 않는다.
+   *
+   *  ⚠️ `.viewer` 가 draggable 이라 그 안의 슬라이더를 끌면 크로미움이 몇 px 만에 **뷰어 끌기**로
+   *     바꿔 버린다 - 슬라이더 값은 거기서 멈추고, 뒤의 결과 그림이 실려 나가 메타데이터 창으로
+   *     간다(사용자 제보 2026-12-16: 인페인트 도크의 강도 · 노이즈). 편집 모드는 `ic-editing` 가드가
+   *     막지만, 생성 뒤 자동으로 넘어가는 `결과 보기` 에서도 도크는 떠 있다.
+   *  ⚠️ dragstart 의 target 은 슬라이더가 아니라 `.viewer` 다 - 그래서 **누른 자리**로 가른다.
+   */
+  const VIEWER_CONTROL_SELECTOR = '#inpaintCanvasPanel, .ic-layers, input, select, textarea, button';
+
+  function pressedViewerControl() {
+    const pressed = lastDragPointer.target;
+    return pressed instanceof window.Element
+      && Boolean(pressed.closest('.viewer'))
+      && Boolean(pressed.closest(VIEWER_CONTROL_SELECTOR));
+  }
+
   function rememberDragPointer(event) {
     if (!isResultDragSourceTarget(event.target)) return;
     lastDragPointer = {
+      target: event.target,
       type: String(event.pointerType || ''),
       time: Date.now(),
       // 누른 자리 - 결과 뷰어에서 시작한 끌기가 같은 뷰어에 '살짝' 놓이면 끌기로 치지 않는다(resultImageInput).
@@ -966,6 +984,12 @@ export function createResultImageActions({
       // 결과 보기 모드에서는 막지 않는다 - 거기서는 진짜 결과가 화면에 있고,
       // 끌어내는 것이 맞다.
       if (document.querySelector('.viewer.ic-editing')) {
+        event.preventDefault();
+        return;
+      }
+      // 뷰어 안의 조작(인페인트 도크 슬라이더 · 버튼 · 입력칸)에서 시작한 끌기는 결과 끌기가 아니다.
+      // 취소해야 슬라이더가 끝까지 따라온다(위 `VIEWER_CONTROL_SELECTOR`).
+      if (target.closest('.viewer') && pressedViewerControl()) {
         event.preventDefault();
         return;
       }

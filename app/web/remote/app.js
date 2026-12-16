@@ -1904,7 +1904,7 @@ const resultInfoResizerReady = import('./js/features/resultInfoResizer.mjs?v=202
   .catch(error => {
     console.error('Failed to initialize result info resizer module', error);
   });
-const resultHistoryReady = import('./js/features/resultHistory.mjs?v=20261123-nopopup')
+const resultHistoryReady = import('./js/features/resultHistory.mjs?v=20261216-clearbtn')
   .then(({createResultHistoryController}) => {
     resultHistory = createResultHistoryController({
       document,
@@ -1920,6 +1920,8 @@ const resultHistoryReady = import('./js/features/resultHistory.mjs?v=20261123-no
       renderPromptInfoHtml,
       onPromptInfoTagLookup: lookupPromptInfoTag,
       onDiskImageSelected: onResultHistorySelectionChanged,
+      // 고른 그림을 지워 화면이 비면 [Inpaint] 를 다시 잰다 - 켜진 채 남지 않게(Codex 리뷰 2026-12-16).
+      onPreviewCleared: () => updateNaiDirectorButton(),
       // 뷰어 설정 판의 '저장 경로' 줄. 값을 복제하지 않고 원래 판의 것을 읽어
       // 보여 주기만 하고, 누르면 그 판을 연다 — 두 벌이 되면 반드시 어긋난다.
       openSaveDirectory: () => openSaveDirectoryPanel(),
@@ -1971,7 +1973,7 @@ function callResultImageAction(methodName, ...args) {
   return method(...args);
 }
 
-const resultImageActionsReady = import('./js/features/resultImageActions.mjs?v=20261213-audit')
+const resultImageActionsReady = import('./js/features/resultImageActions.mjs?v=20261216-dockdrag')
   .then(({createResultImageActions}) => {
     resultImageActions = createResultImageActions({
       document,
@@ -2242,7 +2244,7 @@ const imageActionPopupReady = import('./js/features/imageActionPopup.mjs?v=20260
   .catch(error => {
     console.error('Failed to initialize image action popup module', error);
   });
-const resultImageInputReady = import('./js/features/resultImageInput.mjs?v=20261206-dropslop2')
+const resultImageInputReady = import('./js/features/resultImageInput.mjs?v=20261216-drop48')
   .then(({createResultImageInput}) => {
     resultImageInput = createResultImageInput({
       document,
@@ -4033,7 +4035,7 @@ const chunkPanelReady = import('./js/features/chunkPanel.mjs?v=20260903-tochunkw
   .catch(error => {
     console.error('Failed to initialize chunk panel module', error);
   });
-const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261208-varband')
+const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261216-testing')
   .then(({createDanbooruFeedbackController}) => {
     // Auto-Weight 창(2026-12-06 개편) - 미리보기는 지금 메인 프롬프트를 서버 엔진에 돌려 본다.
     danbooruFeedbackControl = createDanbooruFeedbackController({
@@ -5362,10 +5364,20 @@ function initResultInfoResizer() {
 // 🎬 NAI 스트리밍: nai_preview_meta 직후 도착하는 blob은 '중간 프리뷰'로 처리한다.
 let nextBlobIsPreview = false;
 let naiPreviewBlobUrl = null;
+// 첫 중간 그림이 덮기 **전에** 화면에 있던 것. 생성이 실패하면 이것으로 되돌린다(Codex 재리뷰 3차 2026-12-16).
+let naiPreviewRestore = null;
 
 function handleNaiPreviewBlob(data) {
   // 중간 프리뷰: 메인 뷰어에 표시만 하고 완료/히스토리/통계 처리는 하지 않는다.
   try {
+    if (preview.dataset.source !== 'preview') {
+      naiPreviewRestore = {
+        src: preview.getAttribute('src'),
+        source: preview.dataset.source || '',
+        path: preview.dataset.path || '',
+        shown: preview.classList.contains('show'),
+      };
+    }
     const url = URL.createObjectURL(data);
     if (naiPreviewBlobUrl) URL.revokeObjectURL(naiPreviewBlobUrl);
     naiPreviewBlobUrl = url;
@@ -5378,6 +5390,30 @@ function handleNaiPreviewBlob(data) {
   }
 }
 
+/** 스트리밍 중간 그림만 남긴 채 생성이 실패했을 때 그 그림을 걷고 **그 전에 보던 그림**으로 되돌린다.
+ *  그대로 두면 화면은 중간 그림인데 [Inpaint] 는 '생성 중' 이라며 계속 거절한다. 비우기만 하면 [Inpaint] 가
+ *  화면에 없는 이전 결과를 연다 - 되돌리면 단추가 보이는 그림을 그대로 잡는다(Codex 재리뷰 2·3차 2026-12-16). */
+function discardNaiPreviewFrame() {
+  if (preview?.dataset?.source !== 'preview') return;
+  if (naiPreviewBlobUrl) { try { URL.revokeObjectURL(naiPreviewBlobUrl); } catch {} naiPreviewBlobUrl = null; }
+  const prev = naiPreviewRestore;
+  naiPreviewRestore = null;
+  if (prev && prev.shown && prev.src) {
+    preview.src = prev.src;
+    preview.dataset.source = prev.source;
+    preview.dataset.path = prev.path;
+    preview.classList.add('show');
+    emptyMsg.style.display = 'none';
+  } else {
+    preview.removeAttribute('src');
+    preview.classList.remove('show');
+    preview.dataset.source = prev ? prev.source : '';
+    preview.dataset.path = prev ? prev.path : '';
+    emptyMsg.style.display = '';
+  }
+  updateNaiDirectorButton();
+}
+
 function handleWsBlob(data) {
   // 🎬 NAI 스트리밍 중간 프리뷰 프레임이면 가볍게 표시만 하고 종료
   if (nextBlobIsPreview) {
@@ -5387,6 +5423,7 @@ function handleWsBlob(data) {
   }
   // 최종 결과 도착: 남아있는 프리뷰 URL 정리
   if (naiPreviewBlobUrl) { try { URL.revokeObjectURL(naiPreviewBlobUrl); } catch {} naiPreviewBlobUrl = null; }
+  naiPreviewRestore = null;
   // Live preview: blob → 메인 뷰어에 즉시 표시
   const url = URL.createObjectURL(data);
   if (blobUrl) URL.revokeObjectURL(blobUrl);
@@ -5890,6 +5927,7 @@ const wsMessageHandlers = {
   },
   generation_error: m => {
     lastGenerationOk = false;
+    discardNaiPreviewFrame();
     // Find [생성] 이 기다리던 것이 실패했을 수 있다 - 일반 실패는 요청 id 를 안 싣는다(퀵 패널이 다 푼다).
     characterQuickPanel?.noteCharacterError?.({});
     cancelInteractiveAutoGen();
@@ -6270,6 +6308,9 @@ function onResultHistorySelectionChanged(relPath = '') {
   updateResultEnhanceForSavedPath(relPath);
   scheduleResultUnsavedActionRefresh();
   void syncSequenceFromHistory(relPath);
+  // [Inpaint] 는 '화면에 그림이 있나' 로 켜진다. 히스토리에서 고르면 이 함수 **다음에** 그림이 보이게 되므로
+  // (resultHistory showImage) 그 뒤에 다시 잰다 - 새로고침 뒤 히스토리를 골라도 꺼진 채였다(2026-12-16 검증 중 발견).
+  queueMicrotask(updateNaiDirectorButton);
 }
 
 // 히스토리에서 고른 그림이 Sequence 로 만든 것이면 그 이야기를 Sequence 아래 칸에 띄우고 고른다(사용자 2026-10-18).
@@ -9163,6 +9204,16 @@ function onViewerHistoryRemoved(message) {
     if (resultEnhance) resultEnhance.clearCurrentMeta();
     releaseLatestResultBuffers();
   }
+  // 스트리밍 중간 그림 **밑에** 있던 그림이 지워졌다 - 생성이 실패해도 지운 그림을 되살리지 않는다.
+  // 위 분기와 같은 정리를 한다: 최신 결과였다면 그 버퍼도 걷어 [Inpaint] 가 다른 그림으로 새지 않게(Codex 재리뷰 4차 2026-12-16).
+  if (removedPath && naiPreviewRestore && naiPreviewRestore.path === removedPath) {
+    if (naiPreviewRestore.source === 'current') {
+      if (resultEnhance) resultEnhance.clearCurrentMeta();
+      releaseLatestResultBuffers();
+    }
+    naiPreviewRestore = {src: null, source: '', path: '', shown: false};
+    if (resultInfoContent) resultInfoContent.innerHTML = '<span class="result-info-empty">No history item selected</span>';
+  }
   if (resultHistory) resultHistory.onRemoved(message);
   if (outputSearchWindow) outputSearchWindow.sessionEvent('removed', message);
   // 캐릭터 에셋 벤치 후보는 history_id로 저장한다 - 퇴출되면 만료 표시.
@@ -9553,6 +9604,12 @@ function requestResultInpaint() {
   }
   const shown = !!(preview && preview.classList.contains('show'));
   if (!shown && !latestResultBlob) { showToast('결과 이미지가 없습니다', 'error'); return; }
+  // NAI 스트리밍 중간 그림이 떠 있으면 새로 열지 않는다. 화면은 중간 그림인데 남아 있는 주소는 앞서 고른
+  // 히스토리 그림이라, 열면 보이는 것과 다른 그림이 인페인트된다(Codex 리뷰 2026-12-16). 닫기는 위에서 이미 처리했다.
+  if (preview?.dataset?.source === 'preview') {
+    showToast('생성 중인 그림은 아직 인페인트할 수 없습니다. 생성이 끝나면 다시 눌러 주세요.', 'info');
+    return;
+  }
   callResultImageAction('requestContextImageAction', displayedImageContext(), 'inpaint');
 }
 
@@ -9574,7 +9631,9 @@ function updateNaiDirectorButton() {
   if (inpaintBtn) {
     // 히스토리에서 고른 그림도 대상이다 - 마지막 생성물이 없어도 화면에 뭔가 있으면 연다.
     const shown = !!(preview && preview.classList.contains('show'));
-    inpaintBtn.disabled = (!latestResultBlob && !shown)
+    // 세션이 열려 있으면 이 단추가 **닫기**다 - 보던 그림을 지워도 눌러 닫을 수 있어야 한다(Codex 재리뷰 2026-12-16).
+    const sessionOpen = !!virtualCharacterSession();
+    inpaintBtn.disabled = (!latestResultBlob && !shown && !sessionOpen)
       || (currentMode || modeSelect?.value || '') !== 'NAI';
   }
 }
@@ -13390,7 +13449,7 @@ function openLoraTrainTool() {
     return;
   }
   if (loraTrainPanelLoading) return;
-  loraTrainPanelLoading = import('./js/features/loraTrainCheckPanel.mjs?v=20261212-general')
+  loraTrainPanelLoading = import('./js/features/loraTrainCheckPanel.mjs?v=20261216-testing')
     .then(({createLoraTrainCheckPanel}) => {
       loraTrainPanel = createLoraTrainCheckPanel({
         document,
@@ -13545,7 +13604,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261213-tip')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261216-testing')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,
@@ -14383,7 +14442,7 @@ const boostV2PanelReady = import('./js/features/boostV2Panel.mjs?v=20261017-auxf
   .catch(error => {
     console.error('Failed to initialize Boost v2 panel module', error);
   });
-const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261212-r1')
+const promptEngineeringPopupRenderersReady = import('./js/features/promptEngineeringPopupRenderers.mjs?v=20261216-testing')
   .then(({createPromptEngineeringPopupRenderers}) => {
     promptEngineeringPopupRenderers = createPromptEngineeringPopupRenderers({
       renderBoostV2: (host, m) => { if (boostV2Panel) boostV2Panel.render(host, m); },
@@ -14750,6 +14809,8 @@ function onModuleState(m) {
     m = peFieldHub?.reconcileIncoming(m) || m;
   }
   if (m.module_id) moduleStateCache.set(m.module_id, m);
+  // 인페인트 세션이 열리고 닫히면 [Inpaint] 단추의 할 일(열기/닫기)이 바뀐다 - 다시 잰다.
+  if (m.module_id === 'img2img') updateNaiDirectorButton();
   // 캐릭터 · PE 칸이 화면 밖에서 바뀌어도(다른 창 · 씬 불러오기 · 서버) bypass 체크박스가 따라간다 - input 만 보면 남는다
   if (m.module_id === 'character' || m.module_id === 'prompt_engineering' || m.module_id === 'img2img') syncRefBypassVisibility();
   // Update status badges regardless of panel open state

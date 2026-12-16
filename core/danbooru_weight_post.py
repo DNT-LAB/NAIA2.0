@@ -195,12 +195,19 @@ def sanitize_settings(raw) -> dict:
     return out
 
 
+def is_new_design(settings) -> bool:
+    """새 디자인(v2 · 테스트 중)은 저장에 `design: "new"` 가 **명시된** 때만이다 - 기본은 기존 디자인."""
+    return isinstance(settings, dict) and settings.get("design") == "new"
+
+
 def effective_settings(raw) -> dict:
     """What the engine runs with. The window's [기존 디자인] (user choice 2026-12-07) means the old behaviour
     too: rating-only context, no Vibration, no step grouping. The new-design values stay in the saved settings
     (sanitize_settings keeps them) so switching back restores them - only the run ignores them."""
     settings = sanitize_settings(raw)
-    if settings.get("design") == "classic":
+    # 2026-12-16 사용자 지정: 기본은 **기존 디자인**(구 사양)이고 새 디자인(v2)은 스왑해야 켜지는 '테스트 중' 판이다.
+    # ⚠️ `design` 이 없는 저장(v2.0.75 이전 사용자 · Agent CLI · 처음 쓰는 사람)은 기존 디자인으로 돈다.
+    if not is_new_design(settings):
         settings.update(context_mode="rating", vibration_on=False, step=0, chaos_on=False, reroll_on_generate=False,
                         base_on=True, assoc_on=False, shuffle_on=False, shuffle_on_generate=False,
                         variable_on=False, variable_on_generate=False)

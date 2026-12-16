@@ -60,6 +60,8 @@ export function createResultHistoryController({
   renderPromptInfoHtml = null,
   onPromptInfoTagLookup = null,
   onDiskImageSelected = () => {},
+  // 고른 그림이 지워져 화면이 비었을 때. 그림이 있어야 켜지는 단추(Inpaint)를 다시 재게 한다.
+  onPreviewCleared = () => {},
   openSaveDirectory = null,
   getSaveDirectory = () => '',
   requestSaveDirectory = () => {},
@@ -990,6 +992,7 @@ export function createResultHistoryController({
         preview.dataset.path = '';
         emptyMsg.style.display = '';
         if (resultInfoContent) resultInfoContent.innerHTML = '<span class="result-info-empty">No history item selected</span>';
+        onPreviewCleared();
       }
     } else {
       viewerNavIdx = viewerNavPaths.indexOf(currentViewerPath);

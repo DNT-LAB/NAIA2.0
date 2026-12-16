@@ -208,8 +208,9 @@ const MODULE_REGISTRY = {
     action: 'artist_tags',
   },
   lora_train: {
-    label: 'LoRA 학습 태그 정제',
-    title: '생성물의 긍정 프롬프트에서 학습용 general 태그만 추출합니다',
+    // [T] = 테스트 중인 기능(사용자 지정 2026-12-16).
+    label: '[T] LoRA 학습 태그 정제',
+    title: '테스트 중인 기능입니다. 생성물의 긍정 프롬프트에서 학습용 general 태그만 추출합니다',
     category: 'assistant_tools',
     action: 'lora_train',
   },

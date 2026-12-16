@@ -6,7 +6,7 @@
 <title>NAIA Remote</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500&family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261214-varnote">
+<link rel="stylesheet" href="style.css?v=20261216-tlabel">
 <script>
 // 텍스트 입력창 폰트(--font-editor) 를 첫 페인트 전에 복원한다. 이 스크립트가 없으면
 // 저장된 폰트가 모듈 로드 후에야 적용돼 화면이 한 번 튄다.
@@ -405,7 +405,7 @@
       <button type="button" class="header-guide-btn" data-naia-guide="Danbooru Auto-Weight — 태그마다 Danbooru 에서 얼마나 드문지로 가중치를 붙입니다. 드물수록 세게, 흔할수록 약하게.\n\n강도 — 가중치가 퍼지는 폭(10단계).\n상황 반영 — 지금 프롬프트의 등급(G/S/Q/E)과 인원 구성(여 · 남 · 남녀)에서 얼마나 드문지를 섞습니다.\n\nVibration — 생성마다 일부 프롬프트를 강하게 강조합니다. 확률에 따라 가중치가 붙는 태그의 5 · 10 · 15%(적어도 1개)를 대상 갈래에서 골라, 최소 ~ 최대 사이 값만큼 올립니다. 강조된 태그는 단위로 묶기와 Chaos 를 받지 않습니다. 무엇이 강조됐는지는 미리보기와 기록에 남습니다.\n\n단위로 묶기 — 0.57 · 0.59 같은 자잘한 값을 0.05 · 0.1 · 0.25 단위로 맞춥니다. 같은 값이 이웃한 태그는 한 괄호로 묶습니다(순서는 그대로).\n\nChaos Mode — 모든 태그에 무작위 가중치 범위를 부여합니다. 폭 10%면 1.00 이 0.95 ~ 1.05 사이로 갑니다. 한 괄호로 묶인 태그는 함께 흔들리고, 강도 범위를 넘지 않습니다.\n\n생성 버튼을 누르면 가중치 재배정 — 켜 두면 [생성] · Auto Gen(Prompt Fixed 포함) 때마다 랜덤 프롬프트의 가중치를 새로 정합니다. 직접 고친 부분이 있으면 그대로 둡니다. 메인 칸도 실제로 보낸 값으로 바뀝니다.\n\n미리보기 — 지금 메인 프롬프트에 실제로 어떻게 붙는지 보여 줍니다. 줄 그은 태그는 색인 밖이고, 주황은 이번에 강조된 태그입니다.\n\n새 디자인 · 기존 디자인 — 기존 디자인은 예전 창 그대로입니다. 기존 디자인으로 저장하면 생성도 예전 방식(등급만 반영 · Chaos · Vibration · 단위로 묶기 · 재배정 꺼짐)으로 돕니다. 새 디자인에서 고른 값은 지워지지 않고, 다시 새 디자인으로 저장하면 돌아옵니다.">ⓘ 가이드</button>
     </span>
     <span class="daw-design" data-pe-aux-head role="radiogroup" aria-label="창 디자인">
-      <button type="button" role="radio" data-daw-design="new" aria-checked="true" class="is-on">새 디자인</button><button type="button" role="radio" data-daw-design="classic" aria-checked="false">기존 디자인</button>
+      <button type="button" role="radio" data-daw-design="classic" aria-checked="true" class="is-on">기존 디자인</button><button type="button" role="radio" data-daw-design="new" aria-checked="false" title="새 디자인은 테스트 중인 기능입니다">[T] 새 디자인</button>
     </span>
     <button class="history-close" onclick="closePeDanbooruPanel()">&times;</button>
   </div>
@@ -1694,6 +1694,6 @@ function openInSystemBrowser() {
   <button type="button" class="mobile-remote-item" data-mobile-remote="artists" data-label="Artists"><span class="mobile-remote-icon" aria-hidden="true">&#127912;</span>Artists</button>
   <button type="button" class="mobile-remote-item is-pending" hidden data-mobile-remote="metadata" data-label="Metadata"><span class="mobile-remote-icon" aria-hidden="true">&#128221;</span>Metadata<span class="mobile-remote-note">준비 중</span></button>
 </div>
-<script src="app.js?v=20261214-varnote"></script>
+<script src="app.js?v=20261216-reviewfix4"></script>
 </body>
 </html>

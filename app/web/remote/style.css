@@ -34465,7 +34465,7 @@ body.draft-mode .prompt-highlight-wrap .pe-mini { display: none; }
 /* 창이 좁을 때(최소 300) 제목이 줄어든다 - 단추와 겹치지 않게 */
 .dragpanel-head:has(> .dragpanel-slot .daw-design) > .dragpanel-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dragpanel-head > .dragpanel-slot:has(> .daw-design) { flex: 1 0 auto; }
-.dragpanel-slot .daw-design button { font-size: 10px; padding: 0 7px; line-height: 16px; height: 18px; }
+.dragpanel-slot .daw-design button { font-size: 10px; padding: 0 5px; line-height: 16px; height: 18px; }
 
 /* 가변 프롬프트 판(12-07) - 프롬프트 칸 아래(토큰 줄 위). 뺀 태그 = 취소선 · 넣은 태그 = + */
 .var-strip {

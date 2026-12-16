@@ -19,7 +19,7 @@ from typing import Any
 from core.prompt_context import PromptContext
 from core import danbooru_weight_stats as weight_stats
 from core.danbooru_weight_post import (
-    DEFAULTS, effective_settings, finalize, format_weight, group_indices, split_prompt,
+    DEFAULTS, effective_settings, finalize, format_weight, group_indices, is_new_design, split_prompt,
 )
 from core.prompt_engineering_settings import (
     load_danbooru_weight_settings,
@@ -153,7 +153,7 @@ class HeadlessPromptBoostService:
             mag = 3
         params = self._DANBOORU_MAGNITUDE_TABLE[mag]
         scale, min_w, max_w = params["scale"], params["min_weight"], params["max_weight"]
-        if settings.get("design") != "classic":
+        if is_new_design(settings):     # 상한 3.00 은 새 디자인(v2 · 테스트 중)만 - 기본은 기존 디자인
             max_w = self._DANBOORU_MAGNITUDE_MAX_V2[mag]
         up = max_w - 1.0
         if settings.get("override_on", DEFAULTS["override_on"]):

@@ -30,7 +30,7 @@ export function createLoraTrainCheckPanel({document, window: win, showToast, onS
   document.head.appendChild(style);
   let rows = [], job = null;
   const shell = createPanel({
-    title: 'LoRA 학습 태그 정제', variant: 'ltc-win', storageKey: 'lora-captions',
+    title: '[T] LoRA 학습 태그 정제', variant: 'ltc-win', storageKey: 'lora-captions',
     width: Math.min(490, win.innerWidth - 16), minWidth: 300, maxWidth: 850,
     height: Math.min(556, win.innerHeight - 36), minHeight: 295, resizable: true,
     onClose() { win.removeEventListener('resize', shell.bringIntoView); cancel(); onStateChange(); },

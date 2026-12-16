@@ -841,9 +841,10 @@ export function createPromptEngineeringPopupRenderers({
       <div class="mod-boost-head"><label class="mod-boost-name" for="modE621Engine">추천 방식</label></div>
       <select class="mod-select" id="modE621Engine" style="width:100%">
         <option value="legacy"${useV2 ? '' : ' selected'}>기존 추천</option>
-        <option value="v2"${useV2 ? ' selected' : ''}>v2 · 인원과 태그 조합 반영</option>
+        <option value="v2"${useV2 ? ' selected' : ''}>v2 · 인원과 태그 조합 반영 (테스트 중)</option>
       </select>
       <div id="modE621Limit"${useV2 ? '' : ' hidden'}>
+        <div class="mod-boost-caption" data-e621-testing>v2는 테스트 중인 기능입니다. 추천 결과가 예고 없이 바뀔 수 있으며, [기존 추천]으로 언제든 되돌릴 수 있습니다.</div>
         <div class="mod-boost-head" style="margin-top:10px">
           <label class="mod-boost-name" for="modE621Max">추가할 태그 상한</label>
           <output class="mod-boost-val" for="modE621Max">${maxTags}</output>

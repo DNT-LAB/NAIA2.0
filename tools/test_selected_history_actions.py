@@ -60,6 +60,9 @@ def build_client(store: HeadlessResultStore, save_dir: Path) -> tuple[TestClient
         _output_root=lambda: save_dir,
     )
     save_service = HeadlessSaveService(context)
+    # 실제 WebSessionContext 처럼 저장 서비스를 내준다 - 삭제 · 저장 라우트가 지우기 전에 뒤에서 도는
+    # 자동 저장을 기다린다(_save_service().wait_pending_auto_save · 2702da29).
+    context._save_service = lambda: save_service
     context._current_save_directory = save_service.current_save_directory
     context.save_history_items = save_service.save_history_items
 

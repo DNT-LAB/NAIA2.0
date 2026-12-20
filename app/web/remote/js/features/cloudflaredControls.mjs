@@ -8,8 +8,6 @@ export function createCloudflaredControls({
   openUrlInSystemBrowser = null,
 }) {
   const section = document.getElementById('setupCloudflaredSection');
-  const lanSection = document.getElementById('setupLanSection');
-  const lanLinksEl = document.getElementById('setupLanLinks');
   const statusEl = document.getElementById('setupCloudflaredStatus');
   const connectBtn = document.getElementById('setupCloudflaredConnect');
   const disconnectBtn = document.getElementById('setupCloudflaredDisconnect');
@@ -47,57 +45,10 @@ export function createCloudflaredControls({
     if (busy && statusEl) statusEl.textContent = 'Cloudflared 연결 중…';
   }
 
-  // 같은 네트워크(LAN) 접속 링크 — Cloudflared 제어와 동일하게 로컬(설정 가능)
-  // 클라이언트에게만 표시. 표시 전용이라 별도 동작은 복사뿐이다.
-  function renderLan(m, allowed) {
-    if (!lanSection || !lanLinksEl) return;
-    const urls = Array.isArray(m.lan_urls) ? m.lan_urls.filter(Boolean) : [];
-    const show = allowed && urls.length > 0;
-    lanSection.classList.toggle('hidden', !show);
-    if (!show) {
-      lanLinksEl.textContent = '';
-      return;
-    }
-    lanLinksEl.textContent = '';
-    urls.forEach(url => {
-      const row = document.createElement('div');
-      row.className = 'setup-cloudflared-linkrow';
-      const link = document.createElement('a');
-      link.className = 'setup-cloudflared-link';
-      link.href = url;
-      link.textContent = url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      // Electron 셸에서 그냥 두면 window-open 핸들러가 내부 팝업(새 NAIA 창)을
-      // 띄운다 — 시스템 브라우저로 우회(naia-open-browser:). 일반 브라우저에서는
-      // 새 탭으로 연다. 헬퍼가 없으면 기본 동작 유지.
-      if (typeof openUrlInSystemBrowser === 'function') {
-        link.addEventListener('click', (event) => {
-          event.preventDefault();
-          openUrlInSystemBrowser(url);
-        });
-      }
-      const copy = document.createElement('button');
-      copy.type = 'button';
-      copy.className = 'setup-btn-ghost setup-btn-cloudflared';
-      copy.textContent = '복사';
-      copy.addEventListener('click', () => {
-        navigator.clipboard.writeText(url).then(() => {
-          showToast('클립보드에 복사했습니다.', 'success');
-        }).catch(() => {
-          showToast('복사에 실패했습니다.', 'error');
-        });
-      });
-      row.appendChild(link);
-      row.appendChild(copy);
-      lanLinksEl.appendChild(row);
-    });
-  }
-
   function render(m) {
     if (!section) return;
-    const allowed = m.cloudflared_control_allowed === true;
-    renderLan(m, allowed);
+    // 터널도 '다른 기기에서 접속' 을 따른다 - 꺼져 있으면 연결할 수 없으므로 칸을 보이지 않는다.
+    const allowed = m.cloudflared_control_allowed === true && m.remote_access_enabled === true;
     section.classList.toggle('hidden', !allowed);
     if (!allowed) {
       optimisticConnecting = false;

@@ -36,6 +36,7 @@
     "app/backend/server/preset_batch_thumb_routes.py",
     "app/backend/server/lora_trainer_routes.py",
     "app/backend/server/output_index_routes.py",
+    "app/backend/server/remote_access_routes.py",
     "app/backend/server/result_display_routes.py",
     "app/backend/server/state_routes.py",
     "app/backend/server/style_thumbnail_routes.py",
@@ -1141,6 +1142,20 @@
         "begin_temporary_search",
         "end_temporary_search",
         "get_temporary_search_state"
+      ]
+    },
+    {
+      "id": "remote_access",
+      "name": "Access from other devices",
+      "source_files": [
+        "core/remote_access.py",
+        "app/backend/server/remote_access_routes.py",
+        "app/web/remote/js/features/remoteAccessPanel.mjs"
+      ],
+      "legacy_dependency": "none",
+      "routes": [
+        {"method": "GET", "path": "/api/remote-access", "smoke": "non_destructive"},
+        {"method": "POST", "path": "/api/remote-access", "smoke": "state_mutation"}
       ]
     },
     {

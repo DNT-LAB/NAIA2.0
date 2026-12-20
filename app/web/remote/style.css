@@ -19666,6 +19666,62 @@ select.setup-input { cursor: pointer; }
   color: var(--text-primary);
   text-decoration: underline;
 }
+/* 다른 기기에서 접속 - 두 스위치 */
+.setup-remote-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+.setup-remote-details { display: flex; flex-direction: column; gap: 12px; }
+.setup-remote-details.hidden, .setup-remote-restart.hidden, #setupRemoteCodeRow.hidden { display: none; }
+.setup-remote-restart {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.setup-remote-address, .setup-remote-code {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.setup-remote-code { font-size: 17px; letter-spacing: 2px; }
+.setup-toggle-hint.setup-remote-warn { color: #f04040; }
+.setup-switch {
+  appearance: none;
+  flex: 0 0 auto;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: rgba(255,255,255,0.08);
+  cursor: pointer;
+}
+.setup-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.15s;
+}
+.setup-switch:checked { background: var(--accent-blue, #7c96ec); border-color: var(--accent-blue, #7c96ec); }
+.setup-switch:checked::after { transform: translateX(16px); background: #fff; }
+.setup-switch:focus-visible { outline: 2px solid var(--accent-blue, #7c96ec); outline-offset: 2px; }
+.setup-switch:disabled { opacity: 0.5; cursor: progress; }
 .setup-lan-links {
   display: flex;
   flex-direction: column;

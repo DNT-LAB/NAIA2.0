@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from app.backend.server.headless_lifespan import create_headless_lifespan
 from app.backend.server.headless_routes import register_headless_routes
 from app.web import resolve_remote_web_dir
+from core.remote_access import install_remote_access
 from core.web_session_context import WebSessionContext
 
 
@@ -45,6 +46,8 @@ def create_headless_app(
         clients=app.state.headless_clients,
         run_in_thread=_to_thread,
     )
+    # 마지막에 붙인다 = 모든 라우트 · 미들웨어보다 먼저 본다.
+    install_remote_access(app, session_context)
 
     return app
 

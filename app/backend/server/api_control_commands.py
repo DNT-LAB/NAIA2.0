@@ -8,6 +8,7 @@ from fastapi import WebSocket
 from app.backend.server.anlas_poller import build_anlas_payload
 from core.web_session_context import WebSessionContext
 from core.generation_access_policy import access_policy, GenerationBlocked
+from core.remote_access import remote_access
 
 
 AsyncRunner = Callable[..., Awaitable[Any]]
@@ -167,6 +168,11 @@ async def handle_api_control_command(
             })
             return True
         enabled = bool(command.get("enabled", False))
+        if enabled and not remote_access(context).enabled:
+            await _send_json(ws, {"type": "toast", "level": "error",
+                                  "message": "'다른 기기에서 접속'을 먼저 켜 주세요."})
+            await _send_json(ws, context.api_status_payload(client_host))
+            return True
         if enabled:
             # Immediate "connecting" feedback before the blocking tunnel start (binary download
             # + handshake can take several seconds). Without this the UI sat unchanged until the
@@ -174,6 +180,9 @@ async def handle_api_control_command(
             context.begin_cloudflared_connect()
             await _send_json(ws, context.api_status_payload(client_host))
         result = await run_in_thread(context.set_cloudflared_enabled, enabled)
+        if enabled and not remote_access(context).enabled:
+            # 연결하는 몇 초 사이에 스위치를 껐다 - 뒤늦게 열린 터널을 남기지 않는다.
+            result = await run_in_thread(context.set_cloudflared_enabled, False)
         if not result.get("success", False):
             await _send_json(ws, {
                 "type": "toast",

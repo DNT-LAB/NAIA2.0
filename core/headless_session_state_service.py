@@ -83,6 +83,10 @@ class HeadlessSessionStateService:
             client_host=client_host,
         )
         from core.generation_access_policy import access_policy
+        from core.remote_access import remote_access
+        payload["remote_access_enabled"] = remote_access(context).enabled
+        if not payload["remote_access_enabled"]:
+            payload["lan_urls"] = []
         policy = access_policy(context)
         payload.update(policy.payload())
         if policy.state == "reference":

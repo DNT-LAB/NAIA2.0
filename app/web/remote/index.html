@@ -6,7 +6,7 @@
 <title>NAIA Remote</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500&family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261216-tlabel">
+<link rel="stylesheet" href="style.css?v=20261220-remote-access">
 <script>
 // 텍스트 입력창 폰트(--font-editor) 를 첫 페인트 전에 복원한다. 이 스크립트가 없으면
 // 저장된 폰트가 모듈 로드 후에야 적용돼 화면이 한 번 튄다.
@@ -222,13 +222,35 @@
           </div>
           <div class="setup-result" id="setupResultGrok"></div>
         </div>
-        <div class="setup-cloudflared hidden" id="setupLanSection">
-          <div class="setup-cloudflared-head">
-            <span class="setup-cloudflared-title">같은 네트워크(Wi-Fi) 접속</span>
-            <span class="setup-cloudflared-status">사용 가능</span>
+        <!-- 다른 기기 접속(사용자 결정 2026-12-20: 스위치 둘). 값은 js/features/remoteAccessPanel.mjs 가 그린다. -->
+        <div class="setup-cloudflared hidden" id="setupRemoteAccess">
+          <label class="setup-remote-row" for="setupRemoteEnabled">
+            <span class="setup-toggle-text">
+              <b>다른 기기에서 접속</b>
+              <span class="setup-toggle-hint" id="setupRemoteEnabledHint"></span>
+            </span>
+            <input type="checkbox" role="switch" class="setup-switch" id="setupRemoteEnabled">
+          </label>
+          <div class="setup-remote-details hidden" id="setupRemoteDetails">
+            <div class="setup-remote-restart hidden" id="setupRemoteRestart">
+              <span>NAIA를 재시작하면 적용됩니다.</span>
+              <button class="setup-btn-ghost setup-btn-cloudflared" id="setupRemoteRestartBtn" type="button">지금 재시작</button>
+            </div>
+            <div class="setup-lan-links" id="setupRemoteLinks"></div>
+            <p class="setup-sub setup-lan-hint">접속이 안 되면 Windows 방화벽의 NAIA(Python) 허용과 공유기 AP 격리 설정을 확인하세요.</p>
+            <label class="setup-remote-row" for="setupRemoteRequireCode">
+              <span class="setup-toggle-text">
+                <b>접속 코드 사용</b>
+                <span class="setup-toggle-hint" id="setupRemoteCodeHint"></span>
+              </span>
+              <input type="checkbox" role="switch" class="setup-switch" id="setupRemoteRequireCode">
+            </label>
+            <div class="setup-cloudflared-linkrow" id="setupRemoteCodeRow">
+              <span class="setup-remote-code" id="setupRemoteCode"></span>
+              <button class="setup-btn-ghost setup-btn-cloudflared" id="setupRemoteCopyCode" type="button">복사</button>
+              <button class="setup-btn-ghost setup-btn-cloudflared" id="setupRemoteNewCode" type="button">새 코드</button>
+            </div>
           </div>
-          <div class="setup-lan-links" id="setupLanLinks"></div>
-          <p class="setup-sub setup-lan-hint">같은 공유기에 연결된 기기(휴대폰·태블릿)에서 위 주소로 접속할 수 있습니다. 접속이 안 되면 Windows 방화벽의 NAIA(Python) 허용과 공유기 AP 격리 설정을 확인하세요.</p>
         </div>
         <div class="setup-cloudflared hidden" id="setupCloudflaredSection">
           <div class="setup-cloudflared-head">
@@ -1694,6 +1716,6 @@ function openInSystemBrowser() {
   <button type="button" class="mobile-remote-item" data-mobile-remote="artists" data-label="Artists"><span class="mobile-remote-icon" aria-hidden="true">&#127912;</span>Artists</button>
   <button type="button" class="mobile-remote-item is-pending" hidden data-mobile-remote="metadata" data-label="Metadata"><span class="mobile-remote-icon" aria-hidden="true">&#128221;</span>Metadata<span class="mobile-remote-note">준비 중</span></button>
 </div>
-<script src="app.js?v=20261216-reviewfix4"></script>
+<script src="app.js?v=20261220-remote-access"></script>
 </body>
 </html>

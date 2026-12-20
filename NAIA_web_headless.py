@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import webbrowser
+from pathlib import Path
 
 
 def _force_utf8_console() -> None:
@@ -36,11 +37,13 @@ _force_utf8_console()
 import uvicorn
 
 from app.backend.server import WebSessionContext, create_headless_app
+from core.remote_access import SETTINGS_FILE, RemoteAccess
+from core.runtime_paths import resolve_runtime_paths
 from core.web_shell_config import (
-    DEFAULT_WEB_SHELL_BIND_HOST,
     DEFAULT_WEB_SHELL_HOST,
     DEFAULT_WEB_SHELL_PORT,
     build_web_shell_url,
+    can_bind_web_shell_port,
     normalize_web_shell_port,
     select_web_shell_port,
 )
@@ -86,7 +89,16 @@ def _open_browser_when_ready(port: int) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Start the NAIA headless Remote Web server.")
-    parser.add_argument("--host", default=DEFAULT_WEB_SHELL_BIND_HOST)
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="Bind address. Default: 127.0.0.1, or 0.0.0.0 when access from other devices is on.",
+    )
+    parser.add_argument(
+        "--remote-access",
+        choices=("on", "off"),
+        help="Turn access from other devices on or off, save it, and print the access code when on.",
+    )
     parser.add_argument("--port", default=str(DEFAULT_WEB_SHELL_PORT))
     parser.add_argument(
         "--auto-port",
@@ -102,10 +114,30 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _load_remote_access() -> RemoteAccess:
+    """수신 주소를 정하려면 세션을 만들기 전에 스위치를 읽어야 한다."""
+    root = Path(__file__).resolve().parent
+    save_dir = resolve_runtime_paths(root, portable=False).save_dir
+    settings = "app_settings.json"
+    existing_user = any(path.exists() for path in (save_dir / settings, root / "save" / settings, root / settings))
+    return RemoteAccess(save_dir / SETTINGS_FILE, existing_user=existing_user)
+
+
 def main() -> int:
     args = parse_args()
+    access = _load_remote_access()
+    if args.remote_access:
+        access.update(enabled=args.remote_access == "on")
+        if access.enabled:
+            print(f"NAIA access code: {access.display_code()}", flush=True)
+    args.host = args.host or access.wanted_bind_host()
+    access.bind_host = args.host
     requested_port = normalize_web_shell_port(args.port)
     port = select_web_shell_port(args.host, requested_port, auto_port=args.auto_port)
+    if os.name == "nt" and not args.auto_port and not can_bind_web_shell_port(args.host, port):
+        # Windows 는 겹쳐 앉는 것을 막아 주지 않는다 - 조용히 다른 NAIA 의 포트를 가로채지 않게 여기서 멈춘다.
+        print(f"NAIA Headless Web: port {port} is already in use.", flush=True)
+        return 1
     if port != requested_port:
         print(
             f"NAIA Headless Web: port {requested_port} is busy; using {port}.",
@@ -116,6 +148,7 @@ def main() -> int:
         # LAN 접속 링크 노출 판단용 — 0.0.0.0(기본)일 때만 같은 네트워크 주소를 안내한다.
         "web_session_bind_host": str(args.host or ""),
     })
+    context.remote_access = access
     app = create_headless_app(context)
     print(f"NAIA Headless Web backend: http://127.0.0.1:{port} (bind {args.host})", flush=True)
     if not args.no_browser and _env_flag("NAIA_HEADLESS_OPEN_BROWSER", default=True):

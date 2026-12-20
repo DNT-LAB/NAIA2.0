@@ -11,7 +11,6 @@ const os = require("node:os");
 const path = require("node:path");
 
 const DEFAULT_HOST = "127.0.0.1";
-const DEFAULT_BIND_HOST = "0.0.0.0";
 const DEFAULT_PORT = 7243;
 const HEALTH_PATH = "/api/status";
 const LOG_LIMIT = 1000;
@@ -796,9 +795,10 @@ async function backendCommand(root) {
 }
 
 function backendArgs() {
+  // 수신 주소는 백엔드가 '다른 기기에서 접속' 스위치를 읽어 정한다(core/remote_access.py). 환경 변수는 그보다 앞선다.
+  const bindHost = process.env.NAIA_BACKEND_BIND_HOST;
   return [
-    "--host",
-    process.env.NAIA_BACKEND_BIND_HOST || DEFAULT_BIND_HOST,
+    ...(bindHost ? ["--host", bindHost] : []),
     "--port",
     String(backendPort),
     "--auto-port",

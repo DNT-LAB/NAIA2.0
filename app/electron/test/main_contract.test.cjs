@@ -180,8 +180,6 @@ test(`source backend launch config uses repo venv, no-browser, and app data user
     assert.deepEqual(Array.from(launch.args), [
       "-B",
       entry,
-      "--host",
-      "0.0.0.0",
       "--port",
       "7421",
       "--auto-port",

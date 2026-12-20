@@ -279,6 +279,7 @@ let lastAnimaView = false;
 let comfyuiWorkflowFileInput = null;
 let comfyuiFreeWorkflowFileInput = null;
 let cloudflaredControls = null;
+let remoteAccessPanel = null;
 let generationProgress = null;
 let setupController = null;
 let naiAccountPanel = null;
@@ -2956,7 +2957,7 @@ const moduleBadgesReady = import('./js/features/moduleBadges.mjs?v=20261125-crbl
   .catch(error => {
     console.error('Failed to initialize module badges module', error);
   });
-const cloudflaredControlsReady = import('./js/features/cloudflaredControls.mjs?v=20260606-lan-link2')
+const cloudflaredControlsReady = import('./js/features/cloudflaredControls.mjs?v=20261220-remote-access')
   .then(({createCloudflaredControls}) => {
     cloudflaredControls = createCloudflaredControls({
       document,
@@ -2970,6 +2971,21 @@ const cloudflaredControlsReady = import('./js/features/cloudflaredControls.mjs?v
   })
   .catch(error => {
     console.error('Failed to initialize cloudflared controls module', error);
+  });
+const remoteAccessPanelReady = import('./js/features/remoteAccessPanel.mjs?v=20261220-remote-access')
+  .then(({createRemoteAccessPanel}) => {
+    remoteAccessPanel = createRemoteAccessPanel({
+      document,
+      fetch: window.fetch.bind(window),
+      navigator,
+      location,
+      showToast,
+      confirmDialog: showConfirmDialog,
+      openSettings: openApiPopup,
+    });
+  })
+  .catch(error => {
+    console.error('Failed to initialize remote access panel module', error);
   });
 const setupControllerReady = import('./js/features/setupController.mjs?v=20260927-anima3')
   .then(({createSetupController}) => {
@@ -6148,6 +6164,7 @@ const remoteWsClientReady = import('./js/core/remoteWsClient.mjs?v=20260829-mark
         // 다중 계정 명부는 소켓이 열리는 이 시점이 가장 이르다. 모듈이 아직
         // 안 만들어졌으면 모듈 쪽이 스스로 되묻는다(naiAccountPanel.requestAccounts).
         if (naiAccountPanel) naiAccountPanel.requestAccounts();
+        void remoteAccessPanel?.refresh();
         // probe 는 api_status 첫 수신 시점에 1회 실행 (updateApiStatus 내부에서 트리거).
       },
       onClose: () => {
@@ -6188,6 +6205,7 @@ const remoteWsClientReady = import('./js/core/remoteWsClient.mjs?v=20260829-mark
         // 결과 보정(Upscale · Outpaint · Enhance) 잠금 - 끊긴 요청의 끝은 이 소켓으로 오지 않는다(겹침은 서버가 합친다).
         resultImageActions?.resetPendingActions?.();
         resultEnhance?.resetPending?.();
+        void remoteAccessPanel?.checkSession();
       },
     });
   })
@@ -12283,6 +12301,7 @@ function openApiPopup() {
   if (dataBootstrapPanel) dataBootstrapPanel.refresh();
   if (llmSetupPanel) llmSetupPanel.refresh();
   if (animaSetupPanel) animaSetupPanel.refresh();
+  if (remoteAccessPanel) remoteAccessPanel.refresh();
 }
 
 function openDataMigration() {
@@ -12962,6 +12981,7 @@ function updateApiStatus(m) {
     updateNaiDirectorButton();
   }
   reconcileActiveApiMode('api_status');
+  void remoteAccessPanel?.refresh();   // 같은 PC 의 다른 창이 스위치 · 코드를 바꾸면 이 방송이 온다
 }
 
 // ---- Module floating panel ----
@@ -17739,6 +17759,7 @@ Promise.all([
   moduleLauncherReady,
   moduleBadgesReady,
   cloudflaredControlsReady,
+  remoteAccessPanelReady,
   setupControllerReady,
   generationProgressReady,
   promptDrawerReady,

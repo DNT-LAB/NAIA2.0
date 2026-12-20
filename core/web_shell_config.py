@@ -7,7 +7,8 @@ from urllib.parse import urlencode
 
 
 DEFAULT_WEB_SHELL_HOST = "127.0.0.1"
-DEFAULT_WEB_SHELL_BIND_HOST = "0.0.0.0"
+# 수신 주소의 기본은 이 PC 뿐이다. 다른 기기는 Settings 의 '다른 기기에서 접속' 이 연다(core/remote_access.py).
+DEFAULT_WEB_SHELL_BIND_HOST = "127.0.0.1"
 DEFAULT_WEB_SHELL_PORT = 7243
 MIN_WEB_SHELL_PORT = 1024
 MAX_WEB_SHELL_PORT = 65535
@@ -29,9 +30,13 @@ def can_bind_web_shell_port(host: str, port: int | str | None) -> bool:
     """Return whether the Remote Web server can bind the requested port."""
     clean_host = (host or DEFAULT_WEB_SHELL_BIND_HOST).strip() or DEFAULT_WEB_SHELL_BIND_HOST
     clean_port = normalize_web_shell_port(port)
+    # Windows 는 0.0.0.0:7243 을 누가 쥐고 있어도 127.0.0.1:7243 을 또 열어 준다(거꾸로도 · 2026-12-20 실측).
+    # 내 주소만 보면 먼저 켠 NAIA 와 같은 포트에 겹쳐 앉으므로 둘 다 비었는지 본다.
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind((clean_host, clean_port))
+        for candidate in dict.fromkeys((clean_host, "0.0.0.0", "127.0.0.1")):
+            family = socket.AF_INET6 if ":" in candidate else socket.AF_INET
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.bind((candidate, clean_port))
         return True
     except OSError:
         return False

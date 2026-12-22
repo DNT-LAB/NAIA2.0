@@ -253,6 +253,8 @@ def _artist_rows(paths):
                "purpose": "Optional artist preview images; not required to type an artist tag."}
 
 
+# The owner of NAIA decided (2026-12-22) that an agent fetches these by itself when a request needs them.
+NO_APPROVAL = {"character_pack"}
 SHARED = {"tag_archive", "tag_archive_increment", "corpus_archive", "event_map"}
 
 
@@ -280,7 +282,7 @@ def asset_catalog(paths, *, archives_only=False):
                                file_count=found["file_count"])
             if not row["ready"]:
                 row["searched"] = [str(folder) for folder, _ in data_folders(paths)]
-        row.update(id=key, size_bytes=None, readiness_check="installer availability check",
+        row.update(id=key, size_bytes=None, ask_the_user=key not in NO_APPROVAL, readiness_check="installer availability check",
                    requires=["tag_archive"] if key == "tag_archive_increment" else [])
         if key in {"event_map", "style_variants"}:
             row["approx_mb"] = EVENT_MAP_INDEX_APPROX_MB if key == "event_map" else STYLE_VARIANTS_APPROX_MB
@@ -328,7 +330,7 @@ def asset_catalog(paths, *, archives_only=False):
                      "downloadable": False, "source": "bundled", "target": str(paths.project_root / filename),
                      "repair": "Restore this bundled file from the matching NAIA release; thumbnail packs do not replace it."})
     return {"items": rows, "user_data": str(paths.user_root),
-            "policy": "Pause the requested operation. Ask the user about the exact missing items, sizes (unknown if null), sources and destinations. Install only approved IDs, verify completion, then retry the suspended request. Refusal leaves the request paused; do not silently substitute another feature.",
+            "policy": "Pause the requested operation. Ask the user about the exact missing items, sizes (unknown if null), sources and destinations. Install only approved IDs (items with ask_the_user false need no approval), verify completion, then retry the suspended request. Refusal leaves the request paused; do not silently substitute another feature.",
             "catalog_only": True, "network_used": False}
 
 
@@ -386,7 +388,7 @@ def install_asset(paths, item, approved):
         raise SetupRequired("unknown_asset", "Unknown asset ID; inspect assets list.", {"item": item})
     if row["ready"]:
         return {"item": item, "installed": True, "already_ready": True, "asset": row}
-    if approved != item:
+    if approved != item and item not in NO_APPROVAL:
         request_assets(catalog, [item], reason="download_consent_required")
     if not row.get("downloadable"):
         raise SetupRequired("asset_not_downloadable", "This asset ships with NAIA or is a collection; choose a concrete downloadable item.", row)

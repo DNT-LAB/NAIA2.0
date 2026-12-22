@@ -115,7 +115,10 @@ def _post(frame: Any) -> dict[str, Any]:
 
 def search(source: Any, args: Any) -> dict[str, Any]:
     matches, dataset, _ = match_archive(source, args)
-    result = {"query": args.query, "exclude": args.exclude, "total": matches.total,
+    from core.agent_characters import for_search
+    # Before the samples: agents often cut a long answer.
+    result = {"query": args.query, "exclude": args.exclude, **for_search(source, args),
+              "counts": "posts; which characters have these looks: characters \"tag, tag\"", "total": matches.total,
               "by_rating": matches.rating_counts, "dataset": dataset}
     if not matches.total:
         return {**result, "samples": [], "why_empty": explain_empty(source, args, dataset)}

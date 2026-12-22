@@ -260,6 +260,60 @@ class Helpers(unittest.TestCase):
             self.assertIn({"category": "vocaloid"}.items() <= self.ok("thumbs", "categories", "vocaloid", "--kind", "character")["categories"][0].items(), [True])
             self.assertEqual(self.files(), before)
 
+    # ---- characters by looks ----
+    def test_characters_by_looks_work_and_name(self):
+        before = self.files()
+        found = self.ok("characters", "Blonde_hair, small breasts", "--limit", "3")
+        self.assertEqual([row.get("look") for row in found["read_as"]], ["blonde hair", "small breasts"])
+        self.assertGreater(found["total"], 100)
+        self.assertEqual((len(found["characters"]), found["next_offset"]), (3, 3))
+        self.assertTrue(all("blonde hair" in row["prompt"] and "small breasts" in row["prompt"] for row in found["characters"]))
+        self.assertEqual([row["posts"] for row in found["characters"]], sorted((row["posts"] for row in found["characters"]), reverse=True))
+        inside = self.ok("characters", "blonde hair, small breasts, touhou")
+        self.assertTrue(0 < inside["total"] < found["total"])
+        self.assertEqual(inside["characters"][0]["work"], "touhou")   # a few further down come from related works
+        self.assertLess(self.ok("characters", "blonde hair, touhou", "--exclude", "small breasts")["total"], self.ok("characters", "blonde hair, touhou")["total"])
+        self.assertEqual({row["gender"] for row in self.ok("characters", "blonde hair", "--gender", "boy")["characters"]}, {"boy"})
+        self.assertIn("hatsune miku", [row["name"] for row in self.ok("characters", "hatsune")["characters"]])
+        wrong = self.error("characters", "blonde hiar")
+        self.assertEqual(wrong["code"], "tag_not_found")
+        self.assertIn("blonde hair", wrong["details"]["similar"])
+        self.assertEqual(self.error("characters")["code"], "invalid_arguments")
+        self.assertEqual(self.files(), before)
+
+    def test_korean_words_are_read_as_what_people_mean(self):
+        answers = {"금발": [("gyaruo", 352), ("blonde hair", 797066), ("blonde streaks", 900)],
+                   "작은 가슴": [("small breasts", 315970), ("cinderella bust", 123), ("large breasts", 900000)],
+                   "분홍머리": [("nyatasha nyanners", 348)], "분홍 머리": [("nyatasha nyanners", 348), ("pink streaks", 90), ("pink hair", 500000)],
+                   "미쿠": [("izayoi miku (spirit)", 42), ("hatsune miku", 115420)], "메이드": [("toki (blue archive)", 3000), ("maid", 200000)]}
+        with patch("core.agent_tags.prepare"), patch("app.backend.server.autocomplete_commands.search_kr_tags", side_effect=lambda context, text, limit: [
+                {"tag": tag, "count": count} for tag, count in answers.get(text, [])]):
+            for word, meant in {"금발": {"look": "blonde hair"}, "작은 가슴": {"look": "small breasts"}, "분홍머리": {"look": "pink hair"},
+                                "미쿠": {"name": "hatsune miku"}, "동방 프로젝트": {"work": "touhou"}}.items():
+                read = self.ok("characters", word)["read_as"][0]
+                self.assertEqual({key: read[key] for key in read if key not in ("word", "or")}, meant, word)
+            self.assertEqual(self.error("characters", "메이드")["code"], "tag_not_found")
+
+    def test_missing_pictures_are_fetched_without_asking(self):
+        from core.agent_setup import SetupRequired, asset_catalog, install_asset
+        from core.runtime_paths import RuntimePaths
+        note = self.ok("characters", "hatsune")["pictures"]
+        self.assertEqual((note["ask_the_user"], note["run"]), (False, ["assets", "install", "character_pack"]))
+        source = RuntimePaths(ROOT, ROOT, self.data, False)
+        with patch("core.runtime_install_manager.RuntimeInstallManager.start_archive_download", side_effect=RuntimeError("started")):
+            with self.assertRaisesRegex(RuntimeError, "started"):
+                install_asset(source, "character_pack", None)
+            with self.assertRaises(SetupRequired):   # every other download is still the user's decision
+                install_asset(source, "preset_thumbs", None)
+        self.assertEqual({row["id"] for row in asset_catalog(source, archives_only=True)["items"] if not row["ask_the_user"]}, {"character_pack"})
+        pack = self.data / "data" / "character_preview" / "character_pack.json"
+        pack.parent.mkdir(parents=True, exist_ok=True)
+        pack.write_text("damaged", encoding="utf-8")
+        self.addCleanup(pack.unlink)
+        damaged = self.ok("characters", "hatsune")   # still answers
+        self.assertNotIn("pictures", damaged)
+        self.assertGreater(damaged["total"], 0)
+
     def test_saving_never_replaces_another_file(self):
         folder = self.root / "keep"
         folder.mkdir()
@@ -336,7 +390,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual(len(self.ok("run", str(request))["items"]), 2)
 
     def test_heavy_ones_stay_loaded_in_the_server(self):
-        self.assertLessEqual({"e621", "combos", "artists", "thumbs", "library"}, agent_link.SERVED)
+        self.assertLessEqual({"characters", "e621", "combos", "artists", "thumbs", "library"}, agent_link.SERVED)
 
 
 if __name__ == "__main__":

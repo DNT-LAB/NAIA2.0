@@ -1,0 +1,473 @@
+"""`NAIA_cli.py mcp`: the CLI as a few tools that stay in front of the agent (MCP over stdio, no extra packages).
+
+A small local model does not remember thirty commands, so each tool is one kind of question and its description says when to
+use it. Nothing is answered here: a call becomes a CLI command for the resident server (core.agent_link), which is found or
+started anew for each call. What the CLI would have to do in its own process runs as a child process, because this one's
+stdout belongs to the protocol. `mcp --config` prints the entry for the agent's own configuration; it is never written there.
+"""
+from __future__ import annotations
+
+from contextlib import suppress
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any
+
+from core import agent_link
+
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+PATIENCE = 40      # seconds a call may take before it answers "still working"; clients give up after 60
+MOST = 16_000      # characters of one answer; clients cut the middle out of longer ones
+ABOUT = "NAIA image app on this PC: character looks, tags, prompt ideas, image generation"
+INSTRUCTIONS = ("Tools of the NAIA image app on this PC. Characters (looks, who has these looks, who is in this work): `character`. "
+                "One call answers such a question; do not check it again with archive_posts. A Korean word to a tag: `tags`. "
+                "Generate only when the user asks for an image.")
+
+_TEXT, _NUMBER, _YES = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
+
+
+def _described(kind: dict[str, Any], text: str, **more: Any) -> dict[str, Any]:
+    return {**kind, "description": text, **more}
+
+
+_RATINGS = _described(_TEXT, "Letters of g (general), s (sensitive), q (questionable), e (explicit), e.g. \"gs\"")
+_FILTER = {"query": _described(_TEXT, "Comma list of tags, all must be on the post: \"1girl, library\""),
+           "exclude": _described(_TEXT, "Comma list of tags to leave out"), "ratings": _RATINGS}
+
+# name -> (when to use it, its arguments, the required ones, only reads)
+TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
+    "character": (
+        "Use FIRST for every question about characters: what one looks like (\"Maiden (NIKKE)\"), who has these looks (\"blonde hair, small "
+        "breasts\"), who is in a work (\"blue archive\"), and the prompt that draws them. Never guess looks from archive_posts. The "
+        "answer has a picture file with numbered thumbnails: show it in the chat when the user would like to see them.",
+        {"query": _described(_TEXT, "Comma list, all must hold: looks, a work, or one name. English or Korean"),
+         "exclude": _described(_TEXT, "Comma list of looks or works to leave out"),
+         "gender": _described(_TEXT, "Only these", enum=["girl", "boy", "other"]),
+         "limit": _described(_NUMBER, "Characters to return (default 8, up to 50)"), "offset": _NUMBER,
+         "show_page": _described(_YES, "Also open all of them in the user's browser, where they can choose. Only when they want to look through many"),
+         "picked": _described(_YES, "Return the characters the user chose on the page (no query needed)")}, [], True),
+    "tags": ("Find the Danbooru tag for a word, English or Korean. Ask for several words at once.",
+             {"words": _described(_TEXT, "Comma list: \"도서관, 책, 안경\""), "limit": _described(_NUMBER, "Tags per word (default 5)")}, ["words"], True),
+    "archive_posts": (
+        "Count how many Danbooru posts have these tags together, by rating. Not for questions about characters: use character.",
+        {**_FILTER, "samples": _described(_NUMBER, "Example posts to show (default 0, up to 5)")}, ["query"], True),
+    "tag_sets": ("Ready-made tag sets that go together: outfits, poses, two-person scenes, expressions, backgrounds. Use it for ideas.",
+                 {"kind": _described(_TEXT, "What to look for", enum=["outfit", "event", "link", "expression", "scene"]),
+                  "word": _described(_TEXT, "Tag or Korean name: \"교복\"")}, ["kind", "word"], True),
+    "random_prompt": ("Write prompts from real posts that have these tags. No image is made.",
+                      {**_FILTER, "from": _described(_TEXT, "Continue a result such as r1 instead of query"),
+                       "count": _described(_NUMBER, "Different prompts (default 1, up to 10)")}, [], True),
+    "generate": (
+        "Make images, only when the user asks for one. Give either prompt, or random_from (tags) to compose it. A long run answers with a job "
+        "id: then call job, do not generate again.",
+        {"prompt": _described(_TEXT, "The exact prompt"), "random_from": _described(_TEXT, "Comma list of tags; the prompt is composed from a real post"),
+         "ratings": _RATINGS, "negative": _described(_TEXT, "Replaces the preset's negative prompt"),
+         "characters": {"type": "array", "items": _TEXT, "description": "NovelAI only: one prompt per character"},
+         "count": _described(_NUMBER, "Images (default 1, up to 10)"), "width": _NUMBER, "height": _NUMBER, "seed": _NUMBER,
+         "preset": _described(_TEXT, "A saved preset; omit it to use the current one"),
+         "output": _described(_TEXT, "New PNG path; omit it to use NAIA's folder for these images"),
+         "dry_run": _described(_YES, "Only check the request and its cost")}, [], False),
+    "job": ("State or answer of a generation that was still running. It waits a while by itself.",
+            {"id": _TEXT, "cancel": _described(_YES, "Stop before the next image")}, ["id"], False),
+    "setup": (
+        "Engine and settings that would be used, and everything still missing with a question for the user (`ask`). Run it before the first "
+        "generate and when a tool answers with `needs`. After the user's answer, pass that answer's `then` list as run.",
+        {"run": {"type": "array", "items": _TEXT, "description": "A `then` list from `needs`, unchanged"},
+         "show_page": _described(_YES, "Open the setup page in the user's browser"),
+         "wait": _described(_YES, "Wait for the user's answer on that page")}, [], False),
+    "more": (
+        "Other read-only commands of NAIA, as a list of words. [\"combos\", \"tag, tag\"] tags that go with yours; [\"artists\", \"tag\"] who draws it; "
+        "[\"viewpoint\", \"--view\", \"rear\"] camera as tags; [\"e621\", \"search\", \"tail\"]; [\"event-map\", \"narrow\", \"--include\", \"library, *solo\"] "
+        "tags that occur together; [\"presets\"]; [\"models\"]; [\"library\", \"list\", \"--kind\", \"character\"] what the user saved; [\"inspect\", \"file.png\"] "
+        "prompt of an image. Add \"--help\" for the options of one.",
+        {"words": {"type": "array", "items": _TEXT}}, ["words"], True),
+}
+# What `more` may run: command -> allowed actions, or None for a command that only reads.
+READS: dict[str, tuple[str, ...] | None] = {
+    "combos": None, "artists": None, "viewpoint": None, "e621": None, "event-map": None, "preset-sets": None, "presets": None, "models": None,
+    "library": None, "inspect": None, "wildcards": None, "tags": None, "search": None, "thumbs": ("kinds", "categories", "search"),
+    "workflow": ("status", "models"), "profile": ("status",), "assets": ("list",), "connections": ("status",), "session": ("show",)}
+ANSWERS = {"connections": ("status", "use"), "profile": ("use", "share"), "assets": ("install", "list"), "setup": None, "workflow": ("status", "models")}
+
+
+class Refused(ValueError):
+    pass
+
+
+def _failed(code: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
+def _whole(given: dict[str, Any], name: str, default: int, most: int) -> int:
+    value = given.get(name, default)
+    if isinstance(value, str) and value.strip().isdecimal():   # small models quote numbers
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise Refused(f"{name} must be a whole number")
+    return min(value, most)
+
+
+def _words(given: Any, allowed: dict[str, tuple[str, ...] | None], what: str) -> list[str]:
+    if not isinstance(given, list) or not given or not all(isinstance(word, str) for word in given):
+        raise Refused(f"{what} must be a list of words, for example [\"presets\"]")
+    if given[0] == "characters":   # its page replaces what the user is choosing from
+        raise Refused("Use the tool character")
+    if given[0] not in allowed:
+        raise Refused(f"{given[0]} is not available here. Available: {', '.join(allowed)}")
+    return given
+
+
+def _options(given: dict[str, Any], *names: str) -> list[str]:
+    """--name=value: a value may begin with a dash. Lists of tags may come as JSON lists."""
+    rows = []
+    for name in names:
+        value = given.get(name)
+        if isinstance(value, list):
+            value = ", ".join(str(item) for item in value)
+        if value not in (None, ""):
+            rows.append(f"--{name}={value}")
+    return rows
+
+
+def _query(given: dict[str, Any], name: str = "query") -> str:
+    value = given.get(name) or ""
+    return ", ".join(str(item) for item in value) if isinstance(value, list) else str(value)
+
+
+def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
+    """The CLI words for one tool call."""
+    if tool == "character":
+        if given.get("picked"):
+            return ["characters", "--picked"]
+        # One name needs one row; `about` has the details.
+        return ["characters", *_options(given, "exclude", "gender"), f"--limit={max(1, _whole(given, 'limit', 8, 50))}",
+                f"--offset={_whole(given, 'offset', 0, 10**6)}", *(["--page"] if given.get("show_page") else []), "--", _query(given)]
+    if tool == "tags":
+        return ["tags", f"--limit={max(1, _whole(given, 'limit', 5, 20))}", "--", _query(given, "words")]
+    if tool == "archive_posts":
+        return ["search", *_options(given, "exclude", "ratings"), f"--limit={_whole(given, 'samples', 0, 5)}", "--", _query(given)]
+    if tool == "tag_sets":
+        return ["preset-sets", *_options(given, "kind"), "--limit=12", "--", "search", _query(given, "word")]
+    if tool == "random_prompt":
+        return ["random", *_options(given, "query", "exclude", "ratings", "from"), f"--count={max(1, _whole(given, 'count', 1, 10))}"]
+    if tool == "generate":
+        if bool(given.get("prompt")) == bool(given.get("random_from")):
+            raise Refused("Give either prompt or random_from")
+        what = [f"--prompt={given['prompt']}"] if given.get("prompt") else ["--random", f"--query={_query(given, 'random_from')}"]
+        if given.get("ratings") and not given.get("prompt"):
+            what += _options(given, "ratings")
+        people = given.get("characters") or []
+        if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
+            raise Refused("characters must be a list of prompts")
+        output = given.get("output") or str(folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1000:03d}.png")
+        return [*([] if given.get("dry_run") else ["--no-wait"]), "generate", *what,
+                *(["--negative=" + str(given["negative"])] if given.get("negative") is not None else []),
+                *_options(given, "width", "height", "seed", "preset"), *(f"--character={person}" for person in people),
+                f"--count={max(1, _whole(given, 'count', 1, 10))}", f"--output={output}", *(["--dry-run"] if given.get("dry_run") else [])]
+    if tool == "job":
+        return ["jobs", *(["--cancel"] if given.get("cancel") else []), "--", _query(given, "id")]
+    if tool == "setup":
+        if given.get("run"):
+            return _words(given["run"], ANSWERS, "run")
+        return ["setup", *(["--page"] if given.get("show_page") else []), *(["--wait"] if given.get("wait") else [])]
+    if tool == "more":
+        return _words(given.get("words"), READS, "words")
+    raise Refused(f"No tool {tool}")
+
+
+def _allowed(args: Any, allowed: dict[str, tuple[str, ...] | None]) -> None:
+    """Checked on the parsed command, so that no spelling gets around it."""
+    actions = allowed.get(args.command, ())
+    if actions is not None and getattr(args, "action", None) not in actions:
+        raise Refused(f"{args.command} {getattr(args, 'action', '') or ''} is not available here".replace("  ", " "))
+
+
+def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """The answer in the words of these tools, without what an agent does not need at every call."""
+    profile = payload.get("profile") or {}
+    warning = {key: profile[key] for key in ("warning", "mode_note") if profile.get(key)}
+    if not payload.get("ok"):
+        out = {"ok": False, "error": payload.get("error"), **warning}
+        details = (payload.get("error") or {}).get("details")
+        if isinstance(details, dict) and details.pop("resume", None):
+            out["next"] = "Ask the user each `ask`, pass that answer's `then` to setup as run, then call this tool again"
+        return out
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return {"result": result}
+    result = {**warning, **result}
+    if tool == "setup":
+        result["naia_folder"] = profile.get("user_data")
+        if result.get("needs"):
+            result["next"] = "Ask the user each `ask`, then pass that answer's `then` to setup as run"
+    if tool == "character":
+        result.pop("order", None)
+        if result.get("waiting"):
+            result.update(next="character with picked: true", note="The user has not handed over a choice yet. Ask them to choose on the page and press its blue button.")
+        page = result.get("page")
+        if isinstance(page, dict) and page.get("address"):
+            result["page"] = {**page, "next": "character with picked: true",
+                              "note": ("" if page.get("opened") else "Not opened by itself: give the user this address first. ")
+                              + "The user sees all of them as pictures there and can choose. Say so in your answer, with the address; no long table is "
+                              "needed. When they say they have chosen, call `next`."}
+        if isinstance(result.get("picture"), dict):
+            result["picture"]["note"] = result["picture"]["note"].replace("run the same command with --page", "call this again with show_page: true")
+        if result.get("about") and result.get("total") == 1:
+            result.pop("characters", None)
+    if tool == "tags":   # a character whose description only mentions the word is not the tag for it
+        for row in result.get("queries") or [result]:
+            row["tags"] = [{key: tag[key] for key in ("tag", "count", "desc") if tag.get(key)}
+                           for tag in sorted(row.get("tags") or [], key=lambda tag: tag.get("cat") == "character")]
+    if tool == "more" and isinstance(result.get("presets"), list) and "items" in result:
+        result.pop("items")
+        result["presets"], result["total"] = result["presets"][:20], len(result["presets"])
+    if tool in {"archive_posts", "random_prompt"}:
+        result.pop("dataset", None)
+        if result.pop("continue", None) and result.get("result"):
+            result["next"] = f"random_prompt with from: \"{result['result']}\""
+        if "characters_with_these_looks" in result:
+            result["characters_with_these_looks"] = {**result["characters_with_these_looks"], "more": "tool character with the same words"}
+        if result.get("counts"):
+            result["counts"] = "posts, not characters"
+    if tool in {"generate", "job"} and result.get("job") and result.get("state") != "done":
+        result["next"] = "job with this id. Do not call generate again"
+    return result
+
+
+def written(answer: dict[str, Any]) -> str:
+    text = json.dumps(answer, ensure_ascii=False, separators=(",", ":"))
+    return text if len(text) <= MOST else text[:MOST] + "\n[cut: ask for less, with a smaller limit or more words]"
+
+
+class Call:
+    def __init__(self) -> None:
+        self.cancelled, self.finished = threading.Event(), threading.Event()
+        self.job, self.child = "", None   # what a cancellation has to stop
+        self.makes = False                # an image, which may be paid for: see serve()
+
+
+class Bridge:
+    """Runs tool calls. Several may wait at the same time; the server does one command after the other."""
+
+    def __init__(self, given: Any):
+        self.given = given
+        self.base = [word for name in ("user_data", "mode", "session") if getattr(given, name) for word in ("--" + name.replace("_", "-"), str(getattr(given, name)))]
+        self.last = ""
+
+    def _args(self) -> Any:
+        return SimpleNamespace(user_data=self.given.user_data, mode=self.given.mode, session=self.given.session)
+
+    def folder(self) -> Path:
+        from core import agent_profile
+        return agent_profile.resolve(self._args())[0].user_root / "cli_images"
+
+    def warm(self) -> None:
+        with suppress(Exception):   # the first call tries again and reports
+            agent_link.connect(self._args())
+
+    def _child(self, words: list[str], call: Call) -> dict[str, Any]:
+        """The whole CLI as its own process: for commands the server does not take, or when there is no server."""
+        child = subprocess.Popen([sys.executable, "-X", "utf8", str(agent_link.ROOT / "NAIA_cli.py"), *words], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        call.child = child
+        out, _ = child.communicate()
+        if call.cancelled.is_set():
+            return _failed("cancelled", "Cancelled")
+        text = out.decode("utf-8", "replace").strip()
+        try:
+            payload = json.loads(text.splitlines()[-1])
+            return payload if isinstance(payload, dict) else _failed("execution_failed", "Unexpected answer")
+        except (ValueError, IndexError):   # --help is text
+            return {"ok": True, "result": {"text": text}} if text else _failed("execution_failed", f"The CLI ended with code {child.returncode}")
+
+    def _cli(self, words: list[str], call: Call, allowed: dict[str, tuple[str, ...] | None] | None = None) -> dict[str, Any]:
+        argv = [*self.base, *words]
+        try:
+            args, stdin, problem = agent_link.understand(argv)
+        except SystemExit:   # --help, in any spelling
+            return self._child([words[0], "--help"], call)
+        if args is None:
+            return _failed(getattr(problem, "code", "invalid_arguments"), str(problem))
+        if allowed is not None:
+            _allowed(args, allowed)
+        call.makes = args.command == "generate"
+
+        def started(job: str) -> None:
+            call.job = job
+            if call.cancelled.is_set():
+                self.stop(call)
+        outcome, why = agent_link.outcome_of(args, argv, stdin, started=started, patience=PATIENCE)
+        if outcome is not None:
+            return outcome[0]
+        return self._child([*(["--no-server"] if why else []), *argv], call)
+
+    def _job(self, job: str, call: Call, *, known: bool) -> dict[str, Any]:
+        """Wait a while for a generation; it goes on by itself when this gives up. `known`: this call started it, so its id must
+        reach the agent even if the server cannot be asked just now; an agent without the id would generate again."""
+        end = time.monotonic() + PATIENCE
+        while True:
+            payload = self._cli(["jobs", "--", job], Call())
+            row = payload.get("result") if payload.get("ok") else None
+            if (row is None and not known) or (row and row.get("state") == "done") or call.cancelled.is_set() or time.monotonic() > end:
+                break
+            time.sleep(0.5)
+        if row is None and known:
+            return {"ok": True, "result": {"job": job, "state": "unknown", "problem": payload.get("error"),
+                                           "note": "The generation was accepted, but its state could not be read."}}
+        if isinstance(row, dict) and row.get("state") == "done" and isinstance(row.get("payload"), dict):
+            return row["payload"]
+        if isinstance(row, dict):
+            row.pop("payload", None), row.pop("code", None)
+            row["job"] = row.pop("id", job)
+        return payload
+
+    def run(self, tool: str, given: dict[str, Any], call: Call) -> dict[str, Any]:
+        reads = tool in TOOLS and TOOLS[tool][3]
+        try:
+            payload = self._cli(command(tool, given, self.folder() if tool == "generate" else Path()), call,
+                                {"more": READS, "setup": ANSWERS}.get(tool))
+            if tool == "generate" and payload.get("ok") and set(payload["result"]) >= {"job", "state"}:
+                payload = self._job(payload["result"]["job"], call, known=True)
+            elif tool == "job" and not given.get("cancel") and payload.get("ok"):
+                payload = self._job(str(given["id"]), call, known=False)
+        except Refused as exc:
+            return _failed("invalid_arguments", str(exc))
+        answer = tidy(tool, payload)
+        asked = json.dumps([tool, given], ensure_ascii=False, sort_keys=True)
+        again, self.last = reads and asked == self.last and not given.get("picked"), asked
+        return {"again": "You just asked this; the answer is the same. Answer the user with it.", **answer} if again else answer
+
+    def stop(self, call: Call) -> None:
+        call.cancelled.set()
+        if call.child is not None:
+            with suppress(OSError):
+                call.child.terminate()   # a child this process started
+        if call.job:
+            link = agent_link.Link.read(agent_link.folder_of(self._args()))
+            if link:
+                with suppress(Exception):
+                    link.ask("POST", f"jobs/{call.job}/cancel", {})
+
+
+class Protocol:
+    def __init__(self, bridge: Bridge, out: Any):
+        self.bridge, self.out = bridge, out
+        self.guard = threading.Lock()
+        self.calls: dict[Any, Call] = {}
+
+    def send(self, message: dict[str, Any]) -> None:
+        data = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode("utf-8") + b"\n"
+        with self.guard, suppress(OSError, ValueError):   # the client went away
+            self.out.write(data)
+            self.out.flush()
+
+    def _call(self, identifier: Any, call: Call, params: dict[str, Any]) -> None:
+        token = (params.get("_meta") or {}).get("progressToken")
+
+        def beat() -> None:   # keeps clients with a time limit waiting
+            step = 0
+            while not call.finished.wait(10):
+                step += 1
+                self.send({"method": "notifications/progress", "params": {"progressToken": token, "progress": step}})
+        if token is not None:
+            threading.Thread(target=beat, daemon=True).start()
+        tool, given = params.get("name"), params.get("arguments") or {}
+        try:
+            if tool not in TOOLS or not isinstance(given, dict):
+                answer = _failed("invalid_arguments", f"No tool {tool}. Tools: {', '.join(TOOLS)}")
+            else:
+                missing = [name for name in TOOLS[tool][2] if not given.get(name)]
+                unknown = [name for name in given if name not in TOOLS[tool][1]]
+                answer = (_failed("invalid_arguments", f"{tool} needs {', '.join(missing)}") if missing else
+                          _failed("invalid_arguments", f"{tool} has no {', '.join(unknown)}; it takes {', '.join(TOOLS[tool][1])}") if unknown
+                          else self.bridge.run(tool, given, call))
+        except (Exception, SystemExit) as exc:   # a tool call must always be answered
+            answer = _failed("execution_failed", f"{type(exc).__name__}: {exc}")
+        finally:
+            call.finished.set()
+            self.calls.pop(identifier, None)
+        if not call.cancelled.is_set():
+            self.send({"id": identifier, "result": {"content": [{"type": "text", "text": written(answer)}], "isError": answer.get("ok") is False}})
+
+    def take(self, message: Any) -> None:
+        if not isinstance(message, dict) or not isinstance(message.get("method"), str):
+            if isinstance(message, dict) and ("result" in message or "error" in message):
+                return   # an answer to a question this server never asks
+            return self.send({"id": None, "error": {"code": -32600, "message": "Invalid request"}})
+        method, identifier = message["method"], message.get("id")
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        if identifier is None:
+            if method == "notifications/initialized":
+                threading.Thread(target=self.bridge.warm, daemon=True).start()
+            elif method == "notifications/cancelled" and (call := self.calls.get(params.get("requestId"))):
+                call.cancelled.set()
+                threading.Thread(target=self.bridge.stop, args=(call,), daemon=True).start()
+            return None
+        if method == "initialize":
+            wanted = params.get("protocolVersion")
+            return self.send({"id": identifier, "result": {
+                "protocolVersion": wanted if wanted in VERSIONS else VERSIONS[1], "capabilities": {"tools": {}},
+                "serverInfo": {"name": "naia", "version": "1"}, "instructions": INSTRUCTIONS}})
+        if method == "ping":
+            return self.send({"id": identifier, "result": {}})
+        if method == "tools/list":
+            return self.send({"id": identifier, "result": {"tools": listing()}})
+        if method == "tools/call":
+            call = self.calls[identifier] = Call()
+            threading.Thread(target=self._call, args=(identifier, call, params), daemon=True).start()
+            return None
+        return self.send({"id": identifier, "error": {"code": -32601, "message": f"No method {method}"}})
+
+
+def listing() -> list[dict[str, Any]]:
+    return [{"name": name, "description": about, "inputSchema": {"type": "object", "properties": takes, **({"required": needs} if needs else {}),
+             "additionalProperties": False}, "annotations": {"readOnlyHint": reads, "openWorldHint": False}}
+            for name, (about, takes, needs, reads) in TOOLS.items()]
+
+
+def config(args: Any) -> dict[str, Any]:
+    """What to put into the agent's MCP configuration. `exposure` is Pi's: without it the model is not shown the tools."""
+    words = [*(["--user-data", os.path.abspath(args.user_data)] if args.user_data else []), *(["--session", args.session] if args.session else [])]
+    entry = {"command": sys.executable, "args": ["-X", "utf8", str(agent_link.ROOT / "NAIA_cli.py"), *words, "mcp"], "timeout": 120}
+    return {"config": {"mcpServers": {"naia": {**entry, "exposure": "direct", "description": ABOUT}}},
+            "tools": list(TOOLS), "note": "Add this entry to the agent's MCP configuration (Pi: mcp.json; other agents do not need `exposure` and "
+            "`description`). It changes the user's agent, so show it and ask before you write it anywhere."}
+
+
+def _watch() -> None:
+    """The portable replaces its files while it updates; a python running from there would stop that."""
+    from core.agent_server import update_starting
+    while not update_starting(agent_link.ROOT):
+        time.sleep(1)
+    os._exit(0)
+
+
+def serve(args: Any) -> int:
+    out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")   # only the protocol writes here; stray prints go to stderr
+    lines = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    sys.stdin = io.StringIO("")
+    protocol = Protocol(Bridge(args), out)
+    threading.Thread(target=_watch, daemon=True).start()
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            protocol.send({"id": None, "error": {"code": -32700, "message": "Not JSON"}})
+            continue
+        for one in message if isinstance(message, list) and message else [message]:
+            protocol.take(one)
+    for call in list(protocol.calls.values()):   # the client is gone; a generation it asked for is still finished and saved
+        if call.child is not None and not call.makes:
+            with suppress(OSError):
+                call.child.terminate()
+    out.flush()
+    os._exit(0)

@@ -10,6 +10,7 @@ import io
 import json
 from pathlib import Path
 import re
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -91,14 +92,16 @@ def _data_file(source: Any, relative: str) -> Path | None:
 # ---- thumbnails ----
 # Opened packs. An index of a pack takes a moment to build; the resident server keeps it, keyed by the file it belongs to.
 _open: dict[Any, Any] = {}
+_opening = threading.RLock()   # the character page reads from other threads than the commands
 
 
 def _kept(key: Any, path: Path, make: Any) -> Any:
     stat = path.stat()
     stamp = (str(path), stat.st_size, stat.st_mtime_ns)
-    if key not in _open or _open[key][0] != stamp:
-        _open[key] = (stamp, make())
-    return _open[key][1]
+    with _opening:
+        if key not in _open or _open[key][0] != stamp:
+            _open[key] = (stamp, make())
+        return _open[key][1]
 
 
 def _missing(kind: str) -> PictureError:
@@ -216,6 +219,12 @@ def _character_service(source: Any) -> Any:
         def _adopt_legacy_thumbs(self):
             return None
 
+        def thumb_index(self):   # a command may ask for a fresh look while the character page reads
+            found = self._thumb_index
+            if found is None:
+                found = self._thumb_index = self._load_user_json(self.thumb_index_path, {})
+            return found
+
         def _mark_extension_pack_corrupt(self):
             self._extension_keys = {}
 
@@ -228,9 +237,12 @@ def _character_service(source: Any) -> Any:
             with self._extension_lock:
                 if self._extension_keys is None:
                     pack = _data_file(source, "character_preview/character_pack.json")
-                    self._extension_keys = {} if pack is None or pack.with_suffix(".corrupt").exists() else PreviewKeyIndex(
-                        pack, pack.with_name("ext-key-index.json"), extension=True, cache_write=False,
-                        source_fingerprint=character_pack_fingerprint(pack))
+                    try:
+                        self._extension_keys = {} if pack is None or pack.with_suffix(".corrupt").exists() else PreviewKeyIndex(
+                            pack, pack.with_name("ext-key-index.json"), extension=True, cache_write=False,
+                            source_fingerprint=character_pack_fingerprint(pack))
+                    except (OSError, ValueError):   # a damaged pack costs pictures, not the answer
+                        self._extension_keys = {}
                 return self._extension_keys
 
     return ReadOnly(source.project_root, save_root=source.save_dir, thumbnail_root=Path(source.data_dir) / "character_thumbnails")

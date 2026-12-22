@@ -5,6 +5,18 @@ registered transports on a live backend, using that backend's state and credenti
 Convenience commands (all others) own a separate serverless session that starts from the
 settings the app last saved; they do not define the full feature boundary.
 
+Which command for which question:
+  what does this character look like, who has blonde hair, girls of Blue Archive   characters "maiden (nikke)" | "blonde hair, small breasts"
+                                                                                   (show its `picture` file in the chat)
+  let me look through all of them and choose                                       characters "..." --page
+  which characters did I choose there                                              characters --picked
+  what is the tag for this (Korean or English) word                                tags "도서관, 책"
+  how many posts have these tags                                                   search "tag, tag"
+  ideas for an outfit, pose, expression, background                                preset-sets search <word> --kind outfit
+  a prompt from real posts / an image                                              random --query "tag" / generate --prompt "..." --output out.png
+  is everything ready to generate                                                  setup
+One call answers such a question. `mcp --config` gives an agent these as permanent tools.
+
 Start a task with `setup`: it says which image engine (NovelAI, WebUI, ComfyUI) would be used and lists everything
 missing, each with a question for the user (`ask`) and the command to run on their answer (`then`). When several engines
 are set up and the user did not name one, ask them; `connections use <engine> [--preset NAME]` remembers the answer. Any setup error has
@@ -34,6 +46,9 @@ Helper tools, all read-only: e621 (what an e621 tag means and a test prompt), vi
 combos (tags that go with yours), artists (who draws these tags), thumbs (the app's sample pictures of style tags, artists,
 characters and presets; save writes them as files so that you can look at them), library (what the user saved in Assets:
 characters, scenes, looks, reference pictures). `assets` is only about downloads.
+
+Questions about characters ("who has blonde hair", "girls of Blue Archive"): `characters "blonde hair, small breasts"`. It searches the
+app's character data. `search` and `tags` count posts and find tag names; they do not answer such questions.
 """
 from __future__ import annotations
 
@@ -112,6 +127,8 @@ def parser() -> argparse.ArgumentParser:
     page = commands.add_parser("page", help="Address of a page on this PC that shows this session's images")
     page.add_argument("--open", action="store_true", help="Also open it in the user's browser")
     commands.add_parser("serve", help="(internal) run as the resident server")
+    mcp = commands.add_parser("mcp", help="The same as a few permanent tools for an agent (MCP over stdio)")
+    mcp.add_argument("--config", action="store_true", help="Print the entry for the agent's MCP configuration instead of starting")
     connections = commands.add_parser("connections", help="Which engines (NAI, WEBUI, ComfyUI) are set up, which was used last, "
                                                           "what answers now, and the question to ask; `use` remembers the answer")
     connections.add_argument("action", choices=["status", "use"], nargs="?", default="status")
@@ -136,7 +153,7 @@ def parser() -> argparse.ArgumentParser:
     workflow.add_argument("--apply", action="store_true", help="Write the change to the user's profile; without it only the plan is shown")
     workflow.add_argument("--keep-preset", action="store_true", help="set-model: leave the current preset's model as it is")
     workflow.add_argument("--force", action="store_true", help="set-model: accept a name the server does not list")
-    search = commands.add_parser("search", help="Count and sample posts of the tag archive; no prompt is made")
+    search = commands.add_parser("search", help="Count and sample posts of the tag archive; no prompt is made. Which characters have some looks: characters")
     event_map = commands.add_parser("event-map", help="Tags that really occur together: find, explore and sample")
     event_map.add_argument("action", choices=EVENT_MAP_ACTIONS, nargs="?", default="state")
     event_map.add_argument("query", nargs="?", default="", help="narrow: show only remaining tags with this word; suggest: word, or several with commas (English or Korean); describe: tag")
@@ -205,7 +222,8 @@ def parser() -> argparse.ArgumentParser:
     tags = commands.add_parser("tags", help="Search the existing English/Korean tag index")
     tags.add_argument("query")
     tags.add_argument("--limit", type=int, default=20)
-    from core import agent_extras, agent_pictures
+    from core import agent_characters, agent_extras, agent_pictures
+    agent_characters.add_command(commands)
     agent_extras.add_commands(commands)
     agent_pictures.add_commands(commands)
     composing = []
@@ -259,13 +277,13 @@ def parser() -> argparse.ArgumentParser:
 _POSITIONALS = {"tags": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
                 "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "jobs": ("job",),
                 "server": ("action",), "page": (), "inspect": ("image",), "wildcards": ("name",),
-                "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",),
+                "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",), "characters": ("query",),
                 "thumbs": ("action", "query"), "library": ("action", "item")}
 # Options that may be given several times; a JSON request writes them as a list.
 _REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative"}
 _DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "server": "status",
                     "e621": "categories", "thumbs": "kinds", "library": "kinds"}
-_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset"}
+_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked"}
 
 
 def parse_args(argv=None):
@@ -903,6 +921,9 @@ def execute(context, source, args, secrets=(), session=None):
         return preset_sets(context, args)
     from core import agent_explore, agent_workflow
     from core.prompt_engineering_settings import get_prompt_engineering_store
+    if args.command == "characters":
+        from core import agent_characters
+        return agent_characters.find(context, source, args)
     if args.command == "search":
         return remember(session, args, "archive", agent_explore.search(source, args), "total")
     if args.command == "event-map":
@@ -1190,7 +1211,7 @@ RAW = {"capabilities", "call", "batch"}
 def uses_profile(args):
     if args.command in RAW:
         return bool(getattr(args, "standalone", False))
-    return args.command not in {"inspect", "profile"}
+    return args.command not in {"inspect", "profile", "mcp"}
 
 
 def session_command(session, args):
@@ -1264,6 +1285,9 @@ def dispatch(args, secrets, record):
         return (agent_profile.status(args) if args.action == "status"
                 else agent_profile.share_data(args.path) if args.action == "share"
                 else agent_profile.save_choice(args.path if args.action == "use" else None))
+    if args.command == "mcp":
+        from core.agent_mcp import config
+        return config(args)
     if args.command == "inspect":
         from core.agent_image import inspect
         if not Path(args.image).expanduser().is_file():

@@ -196,6 +196,8 @@ class Server:
         self.queue: queue.Queue[Job | None] = queue.Queue()
         self.guard = threading.Lock()
         self.setups: dict[str, Any] = {}   # session -> core.agent_setup_page.Setup
+        self.grids: dict[str, Any] = {}    # session -> core.agent_character_page.Grid
+        self.packs: dict[str, Any] = {}    # NAIA folder -> core.agent_character_page.Pack, a download for the page
         self.resident = Resident()
         self.used = time.monotonic()
         self.stopping = threading.Event()
@@ -227,8 +229,10 @@ class Server:
             self.http.shutdown()
 
     def busy(self) -> bool:
+        from core.agent_character_page import downloading
         with self.guard:
-            return any(job.state != "done" for job in self.jobs.values())
+            working = any(job.state != "done" for job in self.jobs.values())
+        return working or downloading(self)
 
     def stop(self) -> None:
         with self.guard:   # everything accepted before this is in the queue ahead of the end mark
@@ -265,8 +269,23 @@ class Server:
                 agent_cli.JOB = None
             if job.command == "generate" and payload.get("ok") and payload["result"].get("executed"):
                 payload["result"]["page"] = self.page_url(job.session)
+            if job.command == "characters" and payload.get("ok"):
+                payload, code = self._show_characters(job, payload, code)
             self._finish(job, payload, code)
             self.resident.rest()
+
+    def _show_characters(self, job: Job, payload: dict[str, Any], code: int) -> tuple[dict[str, Any], int]:
+        from core import agent_character_page
+        plan = payload["result"].pop("grid", None)
+        if plan is None:
+            if isinstance(payload["result"].get("pictures"), dict):   # missing: this server gets them, not the agent
+                payload["result"]["pictures"] = agent_character_page.fetch(self, payload["profile"]["user_data"])
+            return payload, code
+        try:
+            payload["result"] = {"page": agent_character_page.show(self, job.session, plan), **payload["result"]}
+        except (OSError, ValueError) as exc:   # the list itself is answered
+            payload["result"]["page"] = {"address": None, "note": f"The page could not be made ({type(exc).__name__}); tell the user the list instead"}
+        return payload, code
 
     def _finish(self, job: Job, payload: dict[str, Any], code: int) -> None:
         job.payload, job.code, job.finished, job.state = payload, code, time.time(), "done"
@@ -302,6 +321,12 @@ class Server:
 
     def setup_url(self, session: str) -> str:
         return f"http://127.0.0.1:{self.port}/setup#{session}:{self.setup_key(session)}"
+
+    def page_key(self, page: str, session: str) -> str:
+        return hmac.new(self.key.encode(), f"{page}:{session}".encode(), hashlib.sha256).hexdigest()
+
+    def page_key_url(self, page: str, session: str) -> str:
+        return f"http://127.0.0.1:{self.port}/{page}#{session}:{self.page_key(page, session)}"
 
     def session(self, name: str) -> Any:
         from core.agent_session import Session, name_of
@@ -364,19 +389,22 @@ class _Handler(BaseHTTPRequestHandler):
             if self.headers.get("Origin") or not hmac.compare_digest(given.encode(), owner.key.encode()):
                 return self._send(403, {"error": "key"})
             return self._control(owner, path[len("/control/"):])
-        from core import agent_page, agent_setup_page
-        files = {**agent_page.FILES, **agent_setup_page.FILES}
+        from core import agent_character_page, agent_page, agent_setup_page
+        files = {**agent_page.FILES, **agent_setup_page.FILES, **agent_character_page.FILES}
         if self.command == "GET" and path in files:
             kind, body = files[path]
             return self._send(200, body.encode("utf-8"), kind)
-        if path.startswith(("/page/", "/setup-page/")):
+        if path.startswith(("/page/", "/setup-page/", "/character-page/")):
             session, _, given = (self.headers.get("X-NAIA-Page") or "").partition(":")
             origin, setup = self.headers.get("Origin"), path.startswith("/setup-page/")
-            wanted = owner.setup_key(session) if setup else owner.view_key(session)
+            characters = path.startswith("/character-page/")
+            wanted = owner.setup_key(session) if setup else owner.page_key("characters", session) if characters else owner.view_key(session)
             if origin not in (None, f"http://127.0.0.1:{owner.port}") or not hmac.compare_digest(given.encode(), wanted.encode()):
                 return self._send(403, {"error": "key"})
             if setup:
                 return self._send(*agent_setup_page.answer(owner, session, self.command, path[len("/setup-page/"):], self._body))
+            if characters:
+                return self._send(*agent_character_page.answer(owner, session, self.command, path[len("/character-page/"):], self._body))
             status, body, kind = agent_page.answer(owner, session, self.command, path[len("/page/"):])
             return self._send(status, body, kind)
         self._send(404, {"error": "not found"})

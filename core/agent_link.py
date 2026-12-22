@@ -13,12 +13,12 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 import uuid
 
 # Commands that gain from a warm process. Everything else answers at once, or drives another server.
 SERVED = {"search", "event-map", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth", "setup",
-          "e621", "combos", "artists", "thumbs", "library"}
+          "characters", "e621", "combos", "artists", "thumbs", "library"}
 LOCAL = {"jobs", "server", "page"}
 ROOT = Path(__file__).resolve().parents[1]
 _ENV = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE")
@@ -163,7 +163,7 @@ def _lost(job: str, why: str) -> tuple[dict[str, Any], int]:
         "details": {"job": job, "next": [["jobs", job], ["session"]]}}}, 1
 
 
-def run(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any], int]:
+def run(args: Any, argv: list[str], stdin: str | None, started: Callable[[str], None] | None = None) -> tuple[dict[str, Any], int]:
     """Hand the command over and wait. LinkError only when it certainly did not reach the server."""
     link = connect(args)
     request = _request(args, argv, stdin)
@@ -175,6 +175,8 @@ def run(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any], 
         return _lost(request["id"], type(exc).__name__)
     if status != 202:
         raise LinkError(f"The server refused the command ({body.get('error')})")
+    if started:
+        started(request["id"])
     if args.no_wait:
         return {"ok": True, "schema_version": 1, "result": {"job": request["id"], "state": body["state"],
                 "next": f"jobs {request['id']}"}}, 0
@@ -207,7 +209,7 @@ def open_browser(url: str) -> bool:
         return False
 
 
-def setup(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any], int]:
+def setup(args: Any, argv: list[str], stdin: str | None, patience: float = 90) -> tuple[dict[str, Any], int]:
     """`setup` plus its page. The page opens before the answer is worked out, so the user can look at it at once."""
     from core import agent_connections, agent_profile
     from core.agent_session import Session, name_of
@@ -247,7 +249,7 @@ def setup(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any]
         def pending() -> bool:
             return choice() == before if changing else bool(still_open())
         if args.wait and (undecided or changing):
-            end = time.monotonic() + 90
+            end = time.monotonic() + patience
             while time.monotonic() < end and pending():
                 status, reply = link.ask("POST", "setup/wait", {"session": session, "seconds": min(3, end - time.monotonic())}, timeout=30)
                 if status != 200 or reply["answered"]:
@@ -273,6 +275,33 @@ def setup(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any]
                                "itself only if they explicitly ask for the NAIA program or the NAIA web app.")
         (payload["result"] if payload["ok"] else payload["error"].setdefault("details", {}))["page"] = page
     return payload, code
+
+
+def picked(args: Any, patience: float = 90) -> tuple[dict[str, Any], int]:
+    """`characters --picked`: read from the session file, so it needs no server."""
+    from core import agent_profile
+    from core.agent_session import Session, name_of
+    source, _ = agent_profile.resolve(args)
+    end = time.monotonic() + patience
+    while True:
+        found = Session(source, name_of(args)).data.get("picked")
+        if found:
+            return {"ok": True, "schema_version": 1, "result": {"picked": found["characters"], "time": found["time"],
+                    "note": "The characters the user chose. prompt = the tags that draw the character; put it into the prompt of generate."}}, 0
+        if time.monotonic() > end:
+            return {"ok": True, "schema_version": 1, "result": {
+                "waiting": True, "next": ["characters", "--picked"],
+                "note": "The user has not handed over a choice. Ask them to choose on the page and press its blue button; no page yet: characters \"...\" --page"}}, 0
+        time.sleep(0.3)
+
+
+def show_page(args: Any, payload: dict[str, Any]) -> None:
+    """`characters --page`: open the page, unless it is open and shows the new question by itself."""
+    page = (payload.get("result") or {}).get("page") if payload.get("ok") else None
+    if isinstance(page, dict) and page.get("address"):
+        page["opened"] = page.pop("open_now") or (not args.no_open and open_browser(page["address"]))
+        if not page["opened"]:
+            page["note"] = "Not opened by itself: give the user this address first (it works on this PC only). " + page["note"]
 
 
 def local(args: Any) -> tuple[dict[str, Any], int]:
@@ -327,13 +356,10 @@ def release_files(args: Any) -> tuple[dict[str, Any], int] | None:
         "code": "server_busy", "message": "A command is still running; install the data after it ends (see `jobs`)"}}, 2
 
 
-def main(argv: list[str] | None = None) -> int:
+def understand(argv: list[str]) -> tuple[Any, str | None, Exception | None]:
+    """(parsed command, or None with its problem; the text a JSON request came with)."""
     from core import agent_cli
-    argv = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
-    stdin = None
+    stdin = args = problem = None
     try:
         args = agent_cli.parser().parse_args(argv)
         if args.command == "run" and args.request == "-":
@@ -343,33 +369,59 @@ def main(argv: list[str] | None = None) -> int:
         agent_cli.validate(args)
     except SystemExit:
         raise   # --help
-    except Exception:
-        args = None   # respond() turns the same mistake into the usual JSON error
+    except Exception as exc:
+        args, problem = None, exc
     if stdin is not None:
         sys.stdin = io.StringIO(stdin)   # read again if the command runs here
+    return args, stdin, problem
+
+
+def outcome_of(args: Any, argv: list[str], stdin: str | None, *, started: Callable[[str], None] | None = None,
+               patience: float = 90) -> tuple[tuple[dict[str, Any], int] | None, str | None]:
+    """The answer, or None when the command has to run in a process of its own, and why the server was not used."""
+    if args.command in LOCAL:
+        return local(args), None
+    if args.command == "characters" and args.picked:
+        return picked(args, patience), None
+    if args.command in SERVED:
+        if args.no_server or os.environ.get("NAIA_CLI_NO_SERVER") == "1":
+            return None, "turned off for this call"
+        if args.credential_env or args.credentials_file:
+            return None, "a credential given on the command line stays in this process"
+        try:
+            if args.command == "setup":
+                return setup(args, argv, stdin, patience), None
+            outcome = run(args, argv, stdin, started)
+            if args.command == "characters" and args.page:
+                show_page(args, outcome[0])
+            return outcome, None
+        except LinkError as exc:
+            return None, exc.reason
+        except ValueError as exc:   # a bad --session or a profile folder that is gone, noticed before anything was sent
+            if not hasattr(exc, "code"):
+                raise
+            return None, None
+        except KeyboardInterrupt:
+            return _lost("", "interrupted"), None
+    if args.command == "assets" and args.action == "install":
+        return release_files(args), None   # the server may hold the file that is about to be replaced
+    return None, None
+
+
+def main(argv: list[str] | None = None) -> int:
+    from core import agent_cli
+    argv = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    args, stdin, _ = understand(argv)   # respond() turns a mistake into the usual JSON error
     if args is not None and args.command == "serve":
         from core.agent_server import serve
         return serve(args)
-    outcome = why = None
-    if args is not None and args.command in LOCAL:
-        outcome = local(args)
-    elif args is not None and args.command in SERVED:
-        if args.no_server or os.environ.get("NAIA_CLI_NO_SERVER") == "1":
-            why = "turned off for this call"
-        elif args.credential_env or args.credentials_file:
-            why = "a credential given on the command line stays in this process"
-        else:
-            try:
-                outcome = (setup if args.command == "setup" else run)(args, argv, stdin)
-            except LinkError as exc:
-                why = exc.reason
-            except ValueError as exc:   # a bad --session or a profile folder that is gone, noticed before anything was sent
-                if not hasattr(exc, "code"):
-                    raise
-            except KeyboardInterrupt:
-                outcome = _lost("", "interrupted")
-    if args is not None and args.command == "assets" and args.action == "install":
-        outcome = release_files(args)   # the server may hold the file that is about to be replaced
+    if args is not None and args.command == "mcp" and not args.config:
+        from core.agent_mcp import serve as serve_tools
+        return serve_tools(args)
+    outcome, why = outcome_of(args, argv, stdin) if args is not None else (None, None)
     if outcome is None:
         payload, code = agent_cli.respond(argv)
         if why:

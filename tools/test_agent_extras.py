@@ -373,8 +373,10 @@ class Helpers(unittest.TestCase):
         self.assertEqual([(row["prompt"], row["negative"]) for row in body["result"]["characters"]], [("girl, red hair", "scarf"), ("boy, coat", "")])
         request = seen["dispatch"].request
         self.assertEqual((request.params["characters"], request.params["uc"]), (["girl, red hair", "boy, coat"], ["scarf", ""]))
-        for wrong in (["COMFYUI", "--character", "girl"], ["NAI", "--character", ""], ["NAI", "--character-negative", "hat"],
-                      ["NAI", "--model", "NAID3", "--character", "girl"]):
+        code, body = dry("NAI", "--model", "NAID3", "--character", "boy, coat")   # no character prompts there: into the main one
+        self.assertEqual((code, body["result"]["prompt"], "characters" in body["result"]), (0, "2girls, coat", False), body)
+        for wrong in (["NAI", "--character", ""], ["NAI", "--character-negative", "hat"],
+                      ["NAI", "--model", "NAID3", "--character", "boy, coat", "--character-negative", "hat"]):
             code, body = dry(*wrong)
             self.assertEqual((code, body["error"]["code"]), (2, "invalid_arguments"), (wrong, body))
         self.assertEqual(dry("NAI", "--character", "asset:0000000000000000")[1]["error"]["code"], "library_item_not_found")

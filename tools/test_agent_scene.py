@@ -1,0 +1,193 @@
+"""generate/random --scene: the agent names a scene and characters, NAIA writes the prompt (core.agent_compose).
+
+A tiny real event map, the bundled character data, no archive and no engine."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+
+import test_agent_narrow as tiny  # noqa: E402
+from core import agent_compose, agent_mcp  # noqa: E402
+
+NAMES = ["1girl", "solo", "1boy", "2girls", "library", "book", "reading", "swimsuit", "dress", "black hair", "hair ornament", "holding hat",
+         "large breasts", "smile", "beach", "umbrella", "rain", "glasses", "alternate costume", "open mouth"]
+PARTS = ["g_1girl_solo", "g_2girls", "e_1girl_solo"]
+
+
+def post(part, *names):
+    return part, sorted(NAMES.index(name) for name in names)
+
+
+POSTS = [post(0, "1girl", "solo", "library", "book", "reading", "black hair", "hair ornament", "holding hat", "large breasts", "smile", "glasses",
+              "alternate costume", "open mouth"),
+         post(0, "1girl", "solo", "beach", "dress", "smile"), post(1, "2girls", "library", "black hair", "smile"),
+         post(2, "1girl", "solo", "umbrella", "rain"), post(0, "1girl", "solo", "rain", "smile")]
+
+
+class Scene(tiny.Narrow):
+    def setUp(self):
+        for name, value in (("NAMES", NAMES), ("PARTS", PARTS), ("POSTS", POSTS)):
+            change = patch.object(tiny, name, value)
+            change.start()
+            self.addCleanup(change.stop)
+        super().setUp()
+        for change in (patch.object(agent_compose, "ENOUGH", 1), patch.dict(os.environ, {"NAIA_CLI_NO_BROWSER": "1"}),
+                       # only this profile's data, not that of another NAIA folder on the PC
+                       patch("core.agent_profile.data_folders", side_effect=lambda source, *rest, **more: [(source.data_dir, "profile")])):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def body(self, result):
+        """The part of the prompt that comes from the post."""
+        text = result["prompt"].split("#랜덤프롬프트")[-1].split("\n\n")[0]
+        return [tag.strip() for tag in text.split(",") if tag.strip()]
+
+    def scene(self, scene, *people, more=(), command=("random",)):
+        words = [word for name in people for word in ("--character", name)]
+        return self.ok("--mode", "NAI", *command, "--scene", scene, *words, *more)
+
+    def test_a_named_character_gets_its_looks_and_the_post_loses_its_own(self):
+        result = self.scene("library, reading", "Flandre Scarlet")
+        person = result["cast"][0]
+        self.assertEqual((person["name"], person["in"]), ("flandre scarlet", "its own character prompt"))
+        self.assertIn("blonde hair", person["prompt"])
+        tags = self.body(result)
+        for foreign in ("black hair", "hair ornament", "holding hat", "large breasts", "glasses", "alternate costume"):
+            self.assertNotIn(foreign, tags)
+        for kept in ("library", "reading", "smile", "open mouth", "solo"):
+            self.assertIn(kept, tags)
+        self.assertIn("black hair", result["made_from"]["looks_taken_out"])
+        self.assertNotIn("flandre scarlet", result["prompt"])
+
+    def test_without_a_character_the_person_of_the_post_stays(self):
+        self.assertIn("black hair", self.body(self.scene("library, reading")))
+        self.assertIn("black hair", self.body(self.scene("library, reading", "girl")), "\"girl\" names nobody")
+
+    def test_a_look_the_user_asked_for_is_kept(self):
+        result = self.scene("library, glasses", "rumia")
+        self.assertIn("glasses", self.body(result))
+        self.assertNotIn("glasses", result["made_from"]["looks_taken_out"])
+
+    def test_names_in_the_scene_become_characters(self):
+        result = self.scene("flandre scarlet, rumia, library, touhou")
+        self.assertEqual([row["name"] for row in result["cast"]], ["flandre scarlet", "rumia"])
+        self.assertIn("2girls", result["made_from"]["posts_have"])
+        self.assertNotIn("rumia", result["prompt"])
+
+    def test_a_wish_no_post_has_is_still_in_the_prompt(self):
+        result = self.scene("beach, swimsuit, reading book, polar bear")
+        self.assertEqual(result["made_from"]["posts_have"], ["beach"])
+        tags = self.body(result)
+        for wish in ("beach", "swimsuit", "reading book", "polar bear"):
+            self.assertIn(wish, tags)
+        self.assertNotIn("dress", tags, "not a dress and a swimsuit")
+
+    def test_said_words_come_before_words_inside_a_phrase(self):
+        context = source = None
+        args = type("A", (), {"scene": "reading book, swimsuit"})
+        with patch("core.agent_characters._korean", side_effect=AssertionError):
+            search, write, lost = agent_compose._wishes(context, source, args, lambda tag: tag in NAMES)
+        self.assertEqual((search, write, lost), (["swimsuit", "reading", "book"], ["reading book"], []))
+
+    def test_the_rating_is_named_when_it_is_what_keeps_a_wish_away(self):
+        self.assertIn("umbrella", self.scene("umbrella")["made_from"]["ratings_note"])
+        self.assertNotIn("ratings_note", self.scene("umbrella", more=("--ratings", "e"))["made_from"])
+
+    def test_an_own_character_is_not_taken_for_a_known_one(self):
+        person = self.scene("library", "Sera, girl, silver hair, green eyes")["cast"][0]
+        self.assertNotIn("name", person)
+        self.assertEqual(person["prompt"], "girl, Sera, silver hair, green eyes")
+        self.assertNotIn("name", self.scene("library", "girl, shiroko, red hair")["cast"][0], "described from the start")
+        person = self.scene("library", "shiroko, red hair")["cast"][0]
+        self.assertEqual((person["name"], person["taken_for"]), ("shiroko (blue archive)", "shiroko -> shiroko (blue archive)"))
+
+    def test_a_changed_look_replaces_the_usual_one(self):
+        person = self.scene("library", "rumia, black hair")["cast"][0]
+        self.assertIn("black hair", person["prompt"])
+        self.assertNotIn("blonde hair", person["prompt"])
+        self.assertEqual(person["changed"], ["blonde hair -> black hair"])
+
+    def test_an_unknown_name_is_an_error_with_near_names(self):
+        code, body = self.call("--mode", "NAI", "random", "--scene", "library", "--character", "shirokoo")
+        self.assertEqual((code != 0, body["error"]["code"]), (True, "character_not_found"))
+        self.assertIn("shiroko (blue archive)", body["error"]["details"]["similar"])
+
+    def test_the_number_of_the_last_list(self):
+        listed = self.ok("characters", "blonde hair, short hair, 1girl", "--limit", "3")["characters"]
+        self.assertTrue(all(row["gender"] == "girl" for row in listed))
+        self.ok("characters", "blonde hair, short hair", "--gender", "girl", "--limit", "3", "--offset", "3")
+        for text, wish in (("3", ""), ("#3", ""), ("3번", ""), ("3, black hair", "black hair")):
+            person = self.scene("library", text)["cast"][0]
+            self.assertEqual(person["name"], listed[2]["name"], text)
+            self.assertIn(wish, person["prompt"])
+        self.assertEqual(self.call("--mode", "NAI", "random", "--scene", "", "--character", "99")[1]["error"]["code"], "character_not_found")
+
+    def test_the_options_of_the_session(self):
+        self.assertEqual(self.ok("options")["options"], {"prompt_from": "auto", "characters_in": "auto", "strip_looks": "auto"})
+        self.ok("options", "set", "characters_in", "main")
+        result = self.scene("library", "rumia")
+        self.assertEqual(result["cast"][0]["in"], "the main prompt")
+        self.assertIn("rumia", self.body(result))
+        self.assertNotIn("girl", self.body(result))
+        self.ok("options", "set", "strip_looks", "preset")
+        self.assertIn("black hair", self.body(self.scene("library", "rumia")))
+        self.ok("options", "set", "prompt_from", "written")
+        result = self.scene("library, polar bear", "rumia")
+        self.assertEqual(result["made_from"]["source"], "as written")
+        self.assertNotIn("smile", self.body(result))
+        self.assertEqual(self.call("options", "set", "strip_looks", "sometimes")[1]["error"]["code"], "invalid_arguments")
+        self.assertEqual(self.ok("options", "reset")["options"]["characters_in"], "auto")
+
+    def test_words_that_are_no_tag_are_reported(self):
+        body = self.call("--mode", "NAI", "random", "--scene", "우주정거장뭐시기")[1]
+        self.assertEqual(body["error"]["code"], "words_not_understood")
+        self.assertEqual(self.call("random", "--scene", "x", "--include", "y")[1]["error"]["code"], "invalid_arguments")
+
+    def test_generate_sends_the_characters(self):
+        from core.secure_token_manager import SecureTokenManager
+        (self.data / "config").mkdir(exist_ok=True)
+        SecureTokenManager(self.data / "config" / "secure_tokens.json").save_token("nai_token", "pst-test-not-real")
+        out = self.data.parent / "new.png"
+        given = self.scene("library", "rumia", more=("--model", "nai:NAID5F", "--output", out, "--dry-run"), command=("generate",))
+        self.assertEqual(given["characters"][0]["name"], "rumia")
+        old = self.scene("library", "rumia", more=("--model", "nai:NAID3", "--output", out, "--dry-run"), command=("generate",))
+        self.assertEqual(old["cast"][0]["in"], "the main prompt", "NAID3 has no character prompts")
+        exact = self.ok("--mode", "NAI", "generate", "--prompt", "1girl, robot", "--model", "nai:NAID5F", "--output", out, "--dry-run")
+        self.assertEqual(exact["prompt"], "1girl, robot")
+        self.assertIn("--scene", exact["prompt_note"])
+
+
+for _name in [name for name in dir(tiny.Narrow) if name.startswith("test_")]:
+    setattr(Scene, _name, None)
+
+
+class Tool(unittest.TestCase):
+    def words(self, **given):
+        return agent_mcp.command("generate", {"output": "x.png", **given}, Path())
+
+    def test_generate_takes_a_scene_and_names(self):
+        words = self.words(scene="library", characters=["rumia", "3"])
+        self.assertIn("--scene=library", words)
+        self.assertEqual([word for word in words if word.startswith("--character=")], ["--character=rumia", "--character=3"])
+        self.assertIn("--scene=", self.words(characters="rumia"), "a name alone is enough")
+        self.assertIn("--prompt=a robot", self.words(exact_prompt="a robot"))
+        for given in ({}, {"scene": "x", "exact_prompt": "y"}):
+            with self.assertRaises(agent_mcp.Refused):
+                self.words(**given)
+
+    def test_the_description_asks_for_wishes_not_for_a_prompt(self):
+        about, takes = agent_mcp.TOOLS["generate"][:2]
+        self.assertNotIn("prompt", takes)
+        self.assertIn("Do not write a prompt or looks yourself", about)
+        self.assertLess(len(json.dumps(agent_mcp.listing())), 14_000)
+
+
+if __name__ == "__main__":
+    unittest.main()

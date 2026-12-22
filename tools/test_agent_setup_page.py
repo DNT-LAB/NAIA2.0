@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -191,6 +192,33 @@ class SetupPage(_Workspace):
         code, body = self.cli("setup", "--wait")
         self.assertEqual((code, body["result"]["ready"], body["result"]["settings"]["model"], body["profile"]["user_data"]),
                          (0, True, offered[0], str(self.other)), body)
+
+    def test_options_of_the_session_are_chosen_with_the_rest(self):
+        from core import agent_compose, agent_setup_page
+        ways = agent_setup_page.JS.split("const WAYS = {", 1)[1].split("\n\n")[0]
+        for name, (_, values) in agent_compose.OPTIONS.items():
+            part = ways.split(f"  {name}: [", 1)[1].split("}]", 1)[0]
+            self.assertEqual(re.findall(r"^    '([a-z-]+)': \[", part, re.M), list(values), "the page offers what the CLI knows")
+        self.open()
+        state = self.ask("/setup-page/state")[1]
+        mine = state["folders"][0]["id"]
+        self.assertEqual(state["options"], {"prompt_from": "auto", "characters_in": "auto", "strip_looks": "auto"})
+        self.cli("options", "set", "characters_in", "main")   # no folder is chosen yet
+        self.assertEqual(self.ask(f"/setup-page/state/{mine}")[1]["options"]["characters_in"], "main", "said in the chat before the folder was chosen")
+        self.card(mine, "NAI")
+        body = {"folder": mine, "engine": "NAI", "preset": "app", "model": ""}
+        for wrong in ({"strip_looks": "sometimes"}, {"colour": "red"}, {"strip_looks": ["auto"]}, ["auto"], "auto"):
+            self.assertEqual(self.ask("/setup-page/choose", {**body, "options": wrong})[0], 409, wrong)
+        self.assertEqual(self.ask("/setup-page/state")[1]["decided"], "", "nothing was stored")
+        chosen = {"prompt_from": "written", "characters_in": "main", "strip_looks": "always"}
+        self.assertEqual(self.ask("/setup-page/choose", {**body, "options": chosen})[0], 200)
+        self.assertEqual(self.cli("setup", "--wait")[1]["result"]["options"], chosen)
+        self.assertEqual(self.ask("/setup-page/state")[1]["options"], chosen)
+        self.cli("options", "set", "strip_looks", "preset")
+        self.assertEqual(self.ask("/setup-page/state")[1]["options"], {**chosen, "strip_looks": "preset"}, "a change in chat is shown")
+        self.assertEqual(self.ask("/setup-page/choose", body)[0], 200, "a page without them changes none")
+        self.assertEqual(self.cli("options")[1]["result"]["options"], {**chosen, "strip_looks": "preset"})
+        self.assertEqual(self.cli("--session", "second", "options")[1]["result"]["options"]["strip_looks"], "auto", "this session only")
 
     def test_presets_are_listed_by_last_change_with_their_text(self):
         self.preset("older")

@@ -27,6 +27,7 @@ MOST = 16_000      # characters of one answer; clients cut the middle out of lon
 ABOUT = "NAIA image app on this PC: character looks, tags, prompt ideas, image generation"
 INSTRUCTIONS = ("Tools of the NAIA image app on this PC. Characters (looks, who has these looks, who is in this work): `character`. "
                 "One call answers such a question; do not check it again with archive_posts. A Korean word to a tag: `tags`. "
+                "An image: `generate` with scene and characters; it writes the prompt from real posts, so do not write one from memory. "
                 "Generate only when the user asks for an image.")
 
 _TEXT, _NUMBER, _YES = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
@@ -64,11 +65,18 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
                       {**_FILTER, "from": _described(_TEXT, "Continue a result such as r1 instead of query"),
                        "count": _described(_NUMBER, "Different prompts (default 1, up to 10)")}, [], True),
     "generate": (
-        "Make images, only when the user asks for one. Give either prompt, or random_from (tags) to compose it. A long run answers with a job "
-        "id: then call job, do not generate again.",
-        {"prompt": _described(_TEXT, "The exact prompt"), "random_from": _described(_TEXT, "Comma list of tags; the prompt is composed from a real post"),
-         "ratings": _RATINGS, "negative": _described(_TEXT, "Replaces the preset's negative prompt"),
-         "characters": {"type": "array", "items": _TEXT, "description": "NovelAI only: one prompt per character"},
+        "Make images, only when the user asks for one. Say WHAT to draw: scene, and characters by name. NAIA finds a real post with these tags, "
+        "writes the full prompt, adds each character's looks and puts them where they belong. Do not write a prompt or looks yourself. A long run "
+        "answers with a job id: then call job, do not generate again.",
+        {"scene": _described(_TEXT, "What the user asked to see, as a short comma list of tags without names and looks: \"library, reading\". "
+                                    "Only what they said: "
+                                    "NAIA adds the rest from the post. Empty when they gave no wish"),
+         "characters": {"type": "array", "items": _TEXT, "description": "One entry per character: only the name (\"shiroko (blue archive)\") or its number "
+                        "in the last character list (\"3\"). Add a look only if the user wants it different: \"rumia, black hair\". An own "
+                        "character: \"girl, black hair, red eyes\""},
+         "exact_prompt": _described(_TEXT, "Only when the user dictated the whole prompt word for word; replaces scene and leaves the preset's tags out"),
+         "ratings": _RATINGS, "exclude": _described(_TEXT, "Comma list of tags the source post must not have"),
+         "negative": _described(_TEXT, "Replaces the preset's negative prompt; normally omit it"),
          "count": _described(_NUMBER, "Images (default 1, up to 10)"), "width": _NUMBER, "height": _NUMBER, "seed": _NUMBER,
          "preset": _described(_TEXT, "A saved preset; omit it to use the current one"),
          "output": _described(_TEXT, "New PNG path; omit it to use NAIA's folder for these images"),
@@ -77,8 +85,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
             {"id": _TEXT, "cancel": _described(_YES, "Stop before the next image")}, ["id"], False),
     "setup": (
         "Engine and settings that would be used, and everything still missing with a question for the user (`ask`). Run it before the first "
-        "generate and when a tool answers with `needs`. After the user's answer, pass that answer's `then` list as run.",
-        {"run": {"type": "array", "items": _TEXT, "description": "A `then` list from `needs`, unchanged"},
+        "generate and when a tool answers with `needs`. After the user's answer, pass that answer's `then` list as run. Also shows and changes "
+        "how `generate` works in this session (`options`).",
+        {"run": {"type": "array", "items": _TEXT, "description": "A `then` list from `needs`, unchanged; or [\"options\"], [\"options\", \"set\", "
+                 "NAME, VALUE] when the user wants generate to work differently"},
          "show_page": _described(_YES, "Open the setup page in the user's browser"),
          "wait": _described(_YES, "Wait for the user's answer on that page")}, [], False),
     "more": (
@@ -93,7 +103,8 @@ READS: dict[str, tuple[str, ...] | None] = {
     "combos": None, "artists": None, "viewpoint": None, "e621": None, "event-map": None, "preset-sets": None, "presets": None, "models": None,
     "library": None, "inspect": None, "wildcards": None, "tags": None, "search": None, "thumbs": ("kinds", "categories", "search"),
     "workflow": ("status", "models"), "profile": ("status",), "assets": ("list",), "connections": ("status",), "session": ("show",)}
-ANSWERS = {"connections": ("status", "use"), "profile": ("use", "share"), "assets": ("install", "list"), "setup": None, "workflow": ("status", "models")}
+ANSWERS = {"connections": ("status", "use"), "profile": ("use", "share"), "assets": ("install", "list"), "setup": None, "workflow": ("status", "models"),
+           "options": ("show", "set", "reset")}
 
 
 class Refused(ValueError):
@@ -157,14 +168,16 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
     if tool == "random_prompt":
         return ["random", *_options(given, "query", "exclude", "ratings", "from"), f"--count={max(1, _whole(given, 'count', 1, 10))}"]
     if tool == "generate":
-        if bool(given.get("prompt")) == bool(given.get("random_from")):
-            raise Refused("Give either prompt or random_from")
-        what = [f"--prompt={given['prompt']}"] if given.get("prompt") else ["--random", f"--query={_query(given, 'random_from')}"]
-        if given.get("ratings") and not given.get("prompt"):
-            what += _options(given, "ratings")
+        if given.get("exact_prompt") and given.get("scene"):
+            raise Refused("Give scene, or exact_prompt when the user dictated the whole prompt; not both")
         people = given.get("characters") or []
+        people = [people] if isinstance(people, str) else people
+        if not any(given.get(name) for name in ("exact_prompt", "scene", "characters")) and given.get("scene") is None:
+            raise Refused("generate needs scene, characters or both")
+        what = [f"--prompt={given['exact_prompt']}"] if given.get("exact_prompt") else [
+            f"--scene={_query(given, 'scene')}", *_options(given, "ratings", "exclude")]
         if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
-            raise Refused("characters must be a list of prompts")
+            raise Refused("characters must be a list of names")
         output = given.get("output") or str(folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1000:03d}.png")
         return [*([] if given.get("dry_run") else ["--no-wait"]), "generate", *what,
                 *(["--negative=" + str(given["negative"])] if given.get("negative") is not None else []),
@@ -235,6 +248,9 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             result["characters_with_these_looks"] = {**result["characters_with_these_looks"], "more": "tool character with the same words"}
         if result.get("counts"):
             result["counts"] = "posts, not characters"
+    if tool in {"generate", "job"} and result.get("cast"):   # the same people, with where they went
+        for row in [result, *(result.get("items") or [])]:
+            row.pop("characters", None)
     if tool in {"generate", "job"} and result.get("job") and result.get("state") != "done":
         result["next"] = "job with this id. Do not call generate again"
     return result

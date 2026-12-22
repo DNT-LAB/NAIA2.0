@@ -316,23 +316,31 @@ def narrow(context: Any, source: Any, args: Any, service: Any, standing: str) ->
 
 def draw_narrowed_rows(context: Any, source: Any, args: Any, count: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """`count` posts that meet the conditions, as the rows Draft Mode's own Random gives to the prompt pipeline."""
-    from types import SimpleNamespace
     service, _, standing = event_map_service(context, source, args)
     engine, state = _conditions(service, args)
     total = engine.count(state)
     if not total:
         raise ExploreError("no_matches", "No event map post has these ratings and persons", {"ratings": args.ratings})
+    rows = rows_of(engine, state, count)
+    record = {"source": "event_map", "include": split_list(args.include), "exclude": split_list(args.exclude),
+              "persons": state["tags"]["persons"], "observed_posts": total}
+    if standing:
+        record["permanent_exclude"] = standing
+    return rows, record
+
+
+def rows_of(engine: Any, state: dict[str, Any], count: int) -> list[dict[str, Any]]:
+    from types import SimpleNamespace
+    total = engine.count(state)
+    if not total:
+        raise ExploreError("no_matches", "No event map post has these ratings and persons", {"ratings": state["ratings"]})
     places = random.sample(range(total), min(count, total))
     places += [random.randrange(total) for _ in range(count - len(places))]   # fewer posts than prompts: some repeat
     rows = []
     for place in places:
         drawn = engine.pick(state, rng=SimpleNamespace(choice=lambda posts, place=place: posts.nth(place)))
         rows.append(engine.build_row({**state, "extra": "", "drawn": {**drawn, "dropped": []}}))
-    record = {"source": "event_map", "include": split_list(args.include), "exclude": split_list(args.exclude),
-              "persons": state["tags"]["persons"], "observed_posts": total}
-    if standing:
-        record["permanent_exclude"] = standing
-    return rows, record
+    return rows
 
 
 def wildcards(context: Any, args: Any) -> dict[str, Any]:

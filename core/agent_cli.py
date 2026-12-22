@@ -13,8 +13,13 @@ Which command for which question:
   what is the tag for this (Korean or English) word                                tags "도서관, 책"
   how many posts have these tags                                                   search "tag, tag"
   ideas for an outfit, pose, expression, background                                preset-sets search <word> --kind outfit
-  a prompt from real posts / an image                                              random --query "tag" / generate --prompt "..." --output out.png
+  draw something / draw this character                                             generate --scene "library, reading" --character "shiroko (blue archive)"
+                                                                                   --output out.png   (random --scene ...: only the prompt)
   is everything ready to generate                                                  setup
+For an image use --scene: say what the user wants, a few tags and the names. NAIA finds a real post with these tags, takes the
+looks of the person on it out, gives each character its own prompt from the character data and adds the preset. A tag list written from
+memory is worse. --prompt sends exactly your words, without the preset's artists and quality tags: only for a prompt the user dictated.
+`options` shows and changes how --scene works, for this session.
 One call answers such a question. `mcp --config` gives an agent these as permanent tools.
 
 Start a task with `setup`: it says which image engine (NovelAI, WebUI, ComfyUI) would be used and lists everything
@@ -147,6 +152,11 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--check", action="store_true", help="Also contact NovelAI and addresses on other computers")
     session = commands.add_parser("session", help="What this conversation keeps: engine, results (r1..), images (g1..)")
     session.add_argument("action", choices=["show", "clear"], nargs="?", default="show")
+    options = commands.add_parser("options", help="How --scene makes prompts in this session: where they come from, where characters go, "
+                                                  "whose looks are taken out")
+    options.add_argument("action", choices=["show", "set", "reset"], nargs="?", default="show")
+    options.add_argument("name", nargs="?", default="")
+    options.add_argument("value", nargs="?", default="")
     workflow = commands.add_parser("workflow", help="ComfyUI: show the workflow and model really used, list server models, change them")
     workflow.add_argument("action", choices=["status", "models", "use", "load", "set-model"], nargs="?", default="status")
     workflow.add_argument("target", nargs="?", default="", help="use: custom|bypass|default; load: file; set-model: model file name; models: filter")
@@ -239,15 +249,18 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--steps", type=int)
         sub.add_argument("--cfg", type=float)
         sub.add_argument("--seed", type=int, help="Image generation seed")
+        sub.add_argument("--character", action="append", default=[], help="A character: just the name as in `characters`, or its number in the last "
+                         "list; its looks are added from the character data. Or a description \"girl, black hair, red eyes\", or asset:ID[:VARIATION] "
+                         "for one saved in Assets (see library). Repeatable, one per character")
+        source = sub.add_mutually_exclusive_group(required=name == "generate")
+        source.add_argument("--scene", help="What the user wants to see, without the characters' looks: \"library, reading\" (English or Korean; "
+                            "empty: anything). The prompt is made from a real post with these tags. The normal way to make an image")
         if name == "generate":
-            source = sub.add_mutually_exclusive_group(required=True)
             source.add_argument("--random", action="store_true", help="Compose a parquet prompt, then generate it")
-            source.add_argument("--prompt", help="Exact prompt (preset still supplies generation settings)")
+            source.add_argument("--prompt", help="Exactly this prompt, without the preset's own tags; for a prompt the user dictated")
             sub.add_argument("--output", required=True, help="New PNG path; existing files are never overwritten")
             sub.add_argument("--workflow", default="current",
                              help="ComfyUI: current, custom, bypass, default, or a workflow file; for this call only")
-            sub.add_argument("--character", action="append", default=[], help="NAI: a character prompt of its own, or asset:ID[:VARIATION] "
-                             "for a character saved in Assets (see library); repeatable, one per character")
             sub.add_argument("--character-negative", action="append", default=[], help="NAI: negative prompt of the character in the same place")
             sub.add_argument("--dry-run", action="store_true", help="Normalize request without calling the provider")
         composing.append(sub)
@@ -275,13 +288,13 @@ def parser() -> argparse.ArgumentParser:
 
 # Commands whose positional words come after the options in a JSON request.
 _POSITIONALS = {"tags": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
-                "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "jobs": ("job",),
+                "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "options": ("action", "name", "value"), "jobs": ("job",),
                 "server": ("action",), "page": (), "inspect": ("image",), "wildcards": ("name",),
                 "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",), "characters": ("query",),
                 "thumbs": ("action", "query"), "library": ("action", "item")}
 # Options that may be given several times; a JSON request writes them as a list.
 _REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative"}
-_DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "server": "status",
+_DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "options": "show", "server": "status",
                     "e621": "categories", "thumbs": "kinds", "library": "kinds"}
 _FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked"}
 
@@ -392,6 +405,11 @@ def validate(args):
         raise CliError("invalid_arguments", "--ratings must contain only g, s, q, e")
     if args.command in {"search", "event-map"}:
         return
+    if args.scene is not None:
+        if given := [key for key in ("parquet", "query", "include", "pins", "from_result") if getattr(args, key)]:
+            raise CliError("invalid_arguments", f"--scene finds its posts itself; leave out --{given[0].replace('_result', '')}")
+    elif args.character and args.command == "random":
+        raise CliError("invalid_arguments", "random takes --character together with --scene")
     most = 50 if args.command == "generate" else 100
     if not 1 <= args.count <= most:
         raise CliError("invalid_arguments", f"--count must be between 1 and {most}")
@@ -923,7 +941,12 @@ def execute(context, source, args, secrets=(), session=None):
     from core.prompt_engineering_settings import get_prompt_engineering_store
     if args.command == "characters":
         from core import agent_characters
-        return agent_characters.find(context, source, args)
+        result = agent_characters.find(context, source, args)
+        if session is not None:   # so that "number 3" means something to the next command
+            rows = [{key: row[key] for key in ("number", "name", "work")} for row in result["characters"]]
+            session.update(lambda data: data.__setitem__("listed", rows if not args.offset else [
+                row for row in data.get("listed") or [] if row["number"] <= args.offset] + rows))
+        return result
     if args.command == "search":
         return remember(session, args, "archive", agent_explore.search(source, args), "total")
     if args.command == "event-map":
@@ -995,6 +1018,14 @@ def execute(context, source, args, secrets=(), session=None):
             raise SetupRequired("model_selection_required", "Choose a model before generating in a fresh environment.",
                                 {"requires_user_input": True, "needs": [*missing_credential(context, "NAI").get("needs", []), nai_model_need(source)], "catalog": model_catalog(source)})
         args.model = resolve_model(source, chosen)
+    from core import agent_compose
+    chosen_options = agent_compose.options(session)
+    people = agent_compose.cast(context, source, args, session) if args.character or args.scene is not None else []
+    model = args.model or context.remote_params.get("model")
+    apart = args.mode == "NAI" and chosen_options["characters_in"] == "auto" and str(model or "") != "NAID3"
+    args.characters = [{key: row[key] for key in ("prompt", "negative", "name", "asset") if key in row} for row in people] if apart else []
+    if people and not apart and any(row["negative"] for row in people):
+        raise CliError("invalid_arguments", "--character-negative needs separate character prompts, which this engine, model or option does not have")
     params = overrides(args)
     warnings = []
     pipeline = None
@@ -1014,9 +1045,19 @@ def execute(context, source, args, secrets=(), session=None):
         if unused:
             warnings.append(f"The preset's {', '.join(unused)} not used: the user's workflow sets them itself (see `workflow`). "
                             "--workflow default uses them, for that call.")
-    composed = args.command == "random" or args.random
-    rows, info = draw_rows(context, source, args) if composed else ([None] * args.count, {})
+    composed = args.command == "random" or args.random or args.scene is not None
+    if args.scene is not None:
+        rows, info = agent_compose.rows(context, source, args, people, chosen_options, apart=apart)
+    else:
+        rows, info = draw_rows(context, source, args) if composed else ([None] * args.count, {})
+        if people and not apart and not composed:
+            args.prompt = ", ".join([args.prompt, *(agent_compose.in_main(row) for row in people)])
     base = {"mode": args.mode, "preset": selected, "settings": settings}
+    if people:
+        base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "changed", "prompt") if row.get(key)},
+                         "in": "its own character prompt" if apart else "the main prompt"} for row in people]
+    if args.command == "generate" and args.prompt is not None:
+        base["prompt_note"] = "Sent exactly as given, without the preset's artists and quality tags. --scene makes a prompt that has them."
     items = []
     service = None
     group = {"group": uuid.uuid4().hex[:12], "title": describe_request(args) if args.command == "generate" else ""}
@@ -1099,6 +1140,8 @@ def missing_credential(context, mode):
 
 def describe_request(args):
     """One line for the image page: what this command asked for."""
+    if getattr(args, "scene", None) is not None:
+        return " · ".join(["장면", *(row["name"] for row in getattr(args, "characters", None) or [] if row.get("name")), args.scene]).rstrip(" ·")[:80]
     if not getattr(args, "random", False):
         text = " ".join(args.prompt.split())
         return text[:80] + ("..." if len(text) > 80 else "")
@@ -1154,7 +1197,7 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
     for key, value in (("source_id", result.get("source_id")), ("event_map_pins", (info.get("dataset") or {}).get("pins")),
                        ("event_map_include", (info.get("dataset") or {}).get("include")),
                        ("event_map_exclude", (info.get("dataset") or {}).get("exclude")),
-                       ("random_seed", args.random_seed)):
+                       ("random_seed", args.random_seed), ("scene", args.scene), ("made_from", info.get("made_from"))):
         if value is not None:
             record[key] = value
     stored, size, metadata = save_image(service, request, target, record, secrets)
@@ -1215,10 +1258,11 @@ def uses_profile(args):
 
 
 def session_command(session, args):
+    from core.agent_compose import options
     if args.action == "clear":
-        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models", "presets")] and data.update(results=[], images=[]))
+        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models", "presets", "options", "listed")] and data.update(results=[], images=[]))
     return {"session": session.name, "engine": session.data.get("engine"), "models": session.data.get("models") or {},
-            "presets": session.data.get("presets") or {}, "results": session.data["results"], "images": session.data["images"]}
+            "presets": session.data.get("presets") or {}, "options": options(session), "results": session.data["results"], "images": session.data["images"]}
 
 
 def setup_command(source, args, session):
@@ -1237,9 +1281,11 @@ def setup_command(source, args, session):
     chosen, model = agent_connections.picked(session, args.mode, args)
     settings, pipeline, saved_model = request_settings(args, chosen, model)
     rules = guide(pipeline) if pipeline else []
+    from core.agent_compose import options
     return {**agent_setup.overview(source, args.mode, evidence, workflow=pipeline, session_model=model or saved_model,
                                    most_models=100000 if args.every_model else 40),
-            "engine_from": args.engine_from, "settings": settings, "workflow": pipeline,
+            "engine_from": args.engine_from, "settings": settings, "workflow": pipeline, "options": options(session),
+            "to_generate": "generate --scene \"what the user wants to see\" --character \"name\" --output out.png; do not write a prompt from memory",
             **({"workflow_guide": rules} if rules else {}), "presets": agent_setup.recent_presets(source, args.mode, chosen)}
 
 
@@ -1307,6 +1353,9 @@ def dispatch(args, secrets, record):
     session = Session(source, name_of(args))
     if args.command == "session":
         return session_command(session, args)
+    if args.command == "options":
+        from core.agent_compose import options_command
+        return options_command(session, args)
     if args.command == "connections":
         if args.action == "use":
             return agent_connections.choose(args, source, session)

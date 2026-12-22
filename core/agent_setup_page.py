@@ -2,8 +2,8 @@
 
 Opened by `setup` while something is undecided. The settings it shows for a choice are the answer of the `setup` command
 itself, run in the resident server's queue, so page and CLI cannot disagree; the preset list and the text of a preset are
-read from its files at once (core.agent_presets). Its button stores the same two things
-as the chat answers do: `profile use` (kept for this program folder) and `connections use` (this session only). The app's
+read from its files at once (core.agent_presets). Its button stores the same three things as the chat answers do:
+`profile use` (kept for this program folder), `connections use` and `options set` (this session only). The app's
 settings are never changed and no token is accepted here. The page has its own key; an image page cannot use it.
 """
 from __future__ import annotations
@@ -34,6 +34,7 @@ HTML = """<!DOCTYPE html>
 <section><h2>이 설정으로 만듭니다</h2><div id="problems"></div>
 <p id="pick" hidden><label for="model">모델</label><select id="model"></select></p>
 <dl id="settings"></dl><p id="graph" class="dim" hidden></p><p id="working" class="dim" role="status">설정을 읽고 있습니다.</p></section>
+<section><h2>이미지 요청을 처리하는 방식</h2><div id="ways"></div></section>
 <section><h2>큰 데이터</h2><dl id="data"></dl></section>
 <footer><button id="go" type="button">이 설정으로 시작</button><span id="said" class="dim" role="status">앱에 저장된 설정은 바뀌지 않습니다.</span></footer>
 </main><script src="/setup.js"></script></body></html>
@@ -83,13 +84,18 @@ dt{color:var(--dim)}dd{margin:0;overflow-wrap:anywhere}
 #pick label{color:var(--dim)}
 select{width:100%;padding:7px;border:1px solid var(--line);border-radius:6px;background:#2a2e35;color:var(--text);font:inherit}
 #working{margin:0}
+.way{display:grid;grid-template-columns:128px minmax(0,1fr);gap:0 12px;align-items:start;padding:10px 0;border-top:1px solid var(--line)}
+.way:first-child{border-top:0;padding-top:0}
+.way:last-child{padding-bottom:0}
+.way label{padding-top:7px;color:var(--dim)}
+.way p{margin:5px 0 0}
 footer{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:16px}
 #said{flex:1;min-width:220px}
 #go{padding:9px 18px;border:0;border-radius:7px;background:var(--text);color:#16181c;font:inherit;font-weight:600;cursor:pointer}
 #go:hover{background:#fff}
 button:focus-visible,select:focus-visible,input[type=search]:focus-visible{outline:2px solid var(--on);outline-offset:2px}
 @media(max-width:700px){.two{grid-template-columns:minmax(0,1fr)}#find{margin-left:0;width:100%}}
-@media(max-width:520px){dl,#pick{grid-template-columns:84px minmax(0,1fr)}.choice .badge{grid-column:2;justify-self:start}}
+@media(max-width:520px){dl,#pick,.way{grid-template-columns:84px minmax(0,1fr)}.choice .badge{grid-column:2;justify-self:start}}
 """
 
 JS = """'use strict';
@@ -106,9 +112,24 @@ const REMOVES = {remove_author: '작가', remove_work_title: '작품명', remove
   remove_expression: '표정', remove_pose_action: '포즈 · 동작', remove_meta_tags: '메타 태그', remove_object_tags: '사물', remove_noise_tags: '저빈도 태그'};
 const DOES = {closed_eyes_sync: '눈 구도 동기화', e621_auto_boost: 'e621 자동 보강', danbooru_auto_weight: 'Danbooru 자동 가중치',
   tag_implication_compression: '함의 태그 압축', category_annotation: '카테고리 주석'};
+/* the options of core.agent_compose: name -> [label, {value: [label, what it does]}] */
+const WAYS = {
+  prompt_from: ['프롬프트 재료', {
+    'auto': ['자동 (이벤트 맵, 없으면 태그 검색)', '실제 게시물의 태그로 장면을 채웁니다.'],
+    'event-map': ['이벤트 맵만', '이벤트 맵에서만 게시물을 찾습니다.'],
+    'archive': ['태그 검색만', '태그 검색 데이터에서만 게시물을 찾습니다.'],
+    'written': ['요청한 내용만', '게시물을 찾지 않고 요청한 내용과 프리셋만 사용합니다.']}],
+  characters_in: ['캐릭터 위치', {
+    'auto': ['자동 (캐릭터 프롬프트)', '인물마다 캐릭터 프롬프트를 따로 씁니다. 지원하지 않는 엔진에서는 메인 프롬프트에 넣습니다.'],
+    'main': ['메인 프롬프트', '모든 인물을 메인 프롬프트에 넣습니다.']}],
+  strip_looks: ['캐릭터 특징 제거', {
+    'auto': ['자동 (캐릭터를 지정했을 때)', '지정한 캐릭터와 섞이지 않도록 게시물 인물의 머리, 눈, 체형, 장신구 태그를 뺍니다.'],
+    'always': ['항상', '캐릭터를 지정하지 않아도 게시물 인물의 특징을 뺍니다.'],
+    'preset': ['프리셋 설정대로', '앱 프리셋의 제거 항목만 적용합니다.']}]};
 const FEW = 6, READING = 100;
 const UNCHANGED = '앱에 저장된 설정은 바뀌지 않습니다.';
 let folder = '', engine = '', enginePicked = false, state = null, stateShown = '', card = null, cardFor = '', failures = 0, turn = 0, sending = false, ended = false;
+let waysPicked = {};
 let presets = null, preset = '', presetPicked = false, presetsFor = '', presetsShown = '', all = false, insideFor = '', insideText = '';
 const ask = (path, options = {}) => fetch('/setup-page/' + path, {...options, headers: {'X-NAIA-Page': key}});
 function make(tag, text, name) { const node = document.createElement(tag); if (text) node.textContent = text; if (name) node.className = name; return node; }
@@ -225,6 +246,25 @@ function drawCard() {
     ['저장 형식', flow ? flow.saves_as : ''], ['비용', anlasText(s)]]);
   rows('data', card.data.map(row => [{tag_archive: '태그 검색', event_map: '이벤트 맵'}[row.id], dataText(row)]));
 }
+function wayText(name) { el(name + '-does').textContent = WAYS[name][1][el(name).value][1]; }
+function buildWays() {
+  el('ways').replaceChildren(...Object.entries(WAYS).map(([name, [title, values]]) => {
+    const row = make('div', '', 'way'), label = make('label', title), box = make('div'), list = make('select'), does = make('p', '', 'dim');
+    label.htmlFor = list.id = name; does.id = name + '-does'; list.setAttribute('aria-describedby', does.id);
+    list.append(...Object.entries(values).map(([value, words]) => { const node = make('option', words[0]); node.value = value; return node; }));
+    list.addEventListener('change', () => { waysPicked[name] = list.value; wayText(name); say(UNCHANGED); });
+    box.append(list, does); row.append(label, box);
+    return row;
+  }));
+  Object.keys(WAYS).forEach(wayText);
+}
+/* what the session has now, except where the user picked something on this page */
+function drawWays() {
+  for (const name of Object.keys(WAYS)) {
+    const value = waysPicked[name] || state.options[name];
+    if (el(name).value !== value) { el(name).value = value; wayText(name); }
+  }
+}
 /* folders, engines and the preset list; also settles what is selected */
 async function readChoices(mine) {
   const answer = await ask('state' + (folder ? '/' + folder : ''));
@@ -237,6 +277,7 @@ async function readChoices(mine) {
   folder = state.folder;
   if (!enginePicked) engine = state.suggested;
   if (now + engine !== stateShown) { stateShown = now + engine; drawChoices(); }
+  drawWays();
   notice(state.decided && !sending ? '지금 정해진 값은 ' + state.decided + '입니다. 바꾸시려면 고른 뒤 다시 눌러 주세요.' : '');
   const listed = await ask('presets/' + folder + '/' + engine);
   if (mine !== turn) return;
@@ -287,7 +328,8 @@ el('go').addEventListener('click', async () => {
   if (modelNeed() && !el('model').value) { el('model').focus(); return say('먼저 모델을 골라 주세요.'); }
   sending = true; say('전달하고 있습니다.');
   try {
-    const answer = await ask('choose', {method: 'POST', body: JSON.stringify({folder, engine, preset, model: modelNeed() ? el('model').value : ''})});
+    const answer = await ask('choose', {method: 'POST', body: JSON.stringify({folder, engine, preset, model: modelNeed() ? el('model').value : '',
+      options: Object.fromEntries(Object.keys(WAYS).map(name => [name, el(name).value]))})});
     const done = await answer.json();
     if (!answer.ok) say(done.message || '저장하지 못했습니다. 다시 눌러 주세요.');
     else say(done.waiting ? '에이전트에게 전달했습니다. 대화로 돌아가셔도 됩니다.' : '저장했습니다. 대화로 돌아가 에이전트에게 계속하라고 말씀해 주세요.');
@@ -295,6 +337,7 @@ el('go').addEventListener('click', async () => {
   sending = false; refresh();
 });
 window.addEventListener('hashchange', () => location.reload());
+buildWays();
 refresh();
 """
 
@@ -348,13 +391,17 @@ def _source(setup: Setup, row: dict[str, Any]) -> Any:
 
 
 def _state(owner: Any, setup: Setup, wanted: str) -> dict[str, Any]:
-    from core import agent_connections, agent_profile
+    from core import agent_compose, agent_connections, agent_profile
     from core.agent_session import Session
     rows = agent_profile.folders(setup.args, env=setup.env)
     row = next((row for row in rows if _id(row["path"]) == wanted), rows[0])
     source = _source(setup, row)
     evidence = setup.engines(source)
-    chosen = Session(source, setup.session).data.get("engine")
+    here = Session(source, setup.session)
+    chosen = here.data.get("engine")
+    # A session belongs to a folder. Until one is chosen here, `options set` in the chat goes to the folder the CLI resolves to.
+    said = Session(agent_profile.resolve(setup.args, env=setup.env)[0], setup.session).data.get("options") or {}
+    ways = SimpleNamespace(data={"options": {**(here.data.get("options") or {}), **said}})
     configured = [item["mode"] for item in evidence["engines"] if item["configured"]]
     suggested = chosen or evidence["suggested"] or (evidence["last_used"] or {}).get("mode") or (configured or ["NAI"])[0]
     decided = ""
@@ -369,7 +416,7 @@ def _state(owner: Any, setup: Setup, wanted: str) -> dict[str, Any]:
         busy = any(job.state == "running" and job.command != "setup" for job in owner.jobs.values())
     return {"folder": _id(row["path"]), "folders": [{"id": _id(item["path"]), **item} for item in rows],
             "engines": [{key: item.get(key) for key in ("mode", "label", "configured", "address", "answers_now")} for item in evidence["engines"]],
-            "suggested": suggested, "decided": decided, "busy": busy}
+            "suggested": suggested, "decided": decided, "busy": busy, "options": agent_compose.options(ways)}
 
 
 IN_APP = "app"   # the id of the preset the app is using: choosing it means following the app, not pinning its name
@@ -428,7 +475,7 @@ def _card(owner: Any, setup: Setup, row: dict[str, Any], mode: str, preset: dict
 
 
 def _choose(owner: Any, setup: Setup, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    from core import agent_connections, agent_profile
+    from core import agent_compose, agent_connections, agent_profile
     from core.agent_session import Session
     row = next((row for row in agent_profile.folders(setup.args, env=setup.env) if _id(row["path"]) == body.get("folder")), None)
     mode, model = body.get("engine"), str(body.get("model") or "")
@@ -445,8 +492,12 @@ def _choose(owner: Any, setup: Setup, body: dict[str, Any]) -> tuple[int, dict[s
     allowed = {option["value"] for need in card["needs"] for option in need["options"]}
     if bool(allowed or card["needs"]) != bool(model) or (model and model not in allowed):
         return 409, {"message": "먼저 모델을 골라 주세요."}
-    # The engine first: once the folder is saved, a waiting `setup` may already read that folder's session.
     source = _source(setup, row)
+    try:   # before anything else is stored
+        agent_compose.keep_options(Session(source, setup.session), body.get("options") or {})
+    except (agent_compose.ComposeError, AttributeError):
+        return 409, {"message": "이미지 요청을 처리하는 방식을 다시 골라 주세요."}
+    # The engine first: once the folder is saved, a waiting `setup` may already read that folder's session.
     agent_connections.choose(SimpleNamespace(engine=mode, model=model or None, app_preset=preset["in_app"],
                                                 preset=None if preset["in_app"] else preset["name"]), source, Session(source, setup.session))
     if not row["in_use"] and (row["saved"] or (source.data_dir / "tags").is_dir()):   # nothing to remember on a PC without NAIA data

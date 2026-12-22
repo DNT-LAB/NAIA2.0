@@ -323,10 +323,10 @@ class Tools(_Server):
             self.assertEqual(self.tool("setup", run=words)["error"]["code"], "invalid_arguments", words)
 
     def test_generation(self):
-        answer = self.tool("generate", prompt="robot", count="2")
+        answer = self.tool("generate", exact_prompt="robot", count="2")
         self.assertEqual([Path(item["output"]).parent for item in answer["items"]], [self.data / "cli_images"] * 2, answer)
         self.assertEqual(len(self.comfy.graphs), 2)
-        self.assertEqual(self.tool("generate", prompt="robot", random_from="x")["error"]["code"], "invalid_arguments")
+        self.assertEqual(self.tool("generate", exact_prompt="robot", scene="x")["error"]["code"], "invalid_arguments")
         self.assertEqual(self.tool("generate")["error"]["code"], "invalid_arguments")
         self.assertEqual(len(self.comfy.graphs), 2)
 
@@ -340,7 +340,7 @@ class Tools(_Server):
             go.wait(20)
             return make(*args, **kwargs)
         with patch.object(agent_cli, "generate_one", slow), patch.object(agent_mcp, "PATIENCE", 0.3):
-            answer = self.tool("generate", prompt="robot")
+            answer = self.tool("generate", exact_prompt="robot")
             self.assertEqual(answer["state"], "running", answer)
             self.assertIn("Do not call generate again", answer["next"])
             self.assertEqual(self.tool("job", id=answer["job"])["state"], "running")
@@ -358,7 +358,7 @@ class Tools(_Server):
                 return {"ok": False, "error": {"code": "server_unavailable", "message": "timeout"}}, 2
             return real(args)
         with patch.object(agent_link, "local", gone), patch.object(agent_mcp, "PATIENCE", 0.1):
-            answer = self.tool("generate", prompt="robot")
+            answer = self.tool("generate", exact_prompt="robot")
             self.assertEqual((answer["job"], answer["state"]), (first[0], "unknown"))
             self.assertIn("Do not call generate again", answer["next"])
             self.assertFalse(self.tool("job", id=first[0])["ok"])
@@ -374,7 +374,7 @@ class Tools(_Server):
             return make(*args, **kwargs)
         with patch.object(agent_cli, "generate_one", slow):
             with patch.object(agent_mcp, "PATIENCE", 0.1):
-                job = self.tool("generate", prompt="robot", count=2)["job"]
+                job = self.tool("generate", exact_prompt="robot", count=2)["job"]
             thread = threading.Thread(target=self.tool, args=("job", call), kwargs={"id": job})
             thread.start()
             time.sleep(0.3)
@@ -395,7 +395,7 @@ class Tools(_Server):
             go.wait(20)
             return make(*args, **kwargs)
         with patch.object(agent_cli, "generate_one", slow):
-            thread = threading.Thread(target=self.tool, args=("generate", call), kwargs={"prompt": "robot", "count": 3})
+            thread = threading.Thread(target=self.tool, args=("generate", call), kwargs={"exact_prompt": "robot", "count": 3})
             thread.start()
             self.assertTrue(making.wait(20))
             self.bridge.stop(call)
@@ -419,7 +419,7 @@ class Tools(_Server):
             self.assertEqual(self.tool("character", picked=True)["next"], "character with picked: true")
         self.tokens.save_token("webui_url", "http://192.0.2.1:7860")
         with patch("core.agent_connections._answers", return_value=True):
-            asked = self.tool("generate", prompt="robot", dry_run=True)
+            asked = self.tool("generate", exact_prompt="robot", dry_run=True)
         self.assertIn("setup as run", asked["next"])
         then = asked["error"]["details"]["needs"][0]["options"][0]["then"]
         self.assertNotEqual(self.tool("setup", run=then).get("ok"), False)
@@ -443,7 +443,7 @@ class Leaving(base.Profile):
                                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment)
             self.addCleanup(lambda: process.poll() is None and process.kill())
             process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                "name": "generate", "arguments": {"prompt": "robot"}}}).encode() + b"\n")
+                "name": "generate", "arguments": {"exact_prompt": "robot"}}}).encode() + b"\n")
             process.stdin.flush()
             self.assertTrue(asked.wait(60))
             process.stdin.close()

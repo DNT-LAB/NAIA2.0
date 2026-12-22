@@ -437,12 +437,10 @@ def saved_character(source: Any, item: str, variation: str = "") -> dict[str, An
 
 
 def prompt_characters(args: Any, source: Any) -> list[dict[str, str]]:
-    """generate --character: each value is prompt text, or asset:ID[:VARIATION] for a saved character."""
-    if len(args.character) > 25 or len(args.character_negative) > len(args.character):
+    """generate --character: asset:ID[:VARIATION] becomes the saved character; core.agent_compose.cast reads the others."""
+    negatives = getattr(args, "character_negative", None) or []
+    if len(args.character) > 25 or len(negatives) > len(args.character):
         raise PictureError("invalid_arguments", "At most 25 --character, and not more --character-negative than --character")
-    if args.mode != "NAI":
-        raise PictureError("invalid_arguments", f"{args.mode} has no separate character prompts; put the character's tags into the prompt "
-                           "(library show ID --kind character gives them)")
     rows = []
     for index, text in enumerate(args.character):
         row = {"prompt": text.strip(), "negative": ""}
@@ -452,8 +450,8 @@ def prompt_characters(args: Any, source: Any) -> list[dict[str, str]]:
             row = {"prompt": saved["character_prompt"], "negative": saved["character_negative"], "asset": item, "name": saved["name"]}
         if not row["prompt"]:
             raise PictureError("invalid_arguments", f"--character number {index + 1} has no prompt text")
-        if index < len(args.character_negative):
-            row["negative"] = args.character_negative[index]
+        if index < len(negatives):
+            row["negative"] = negatives[index]
         rows.append(row)
     return rows
 

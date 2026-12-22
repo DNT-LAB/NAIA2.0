@@ -117,6 +117,10 @@ def find(context: Any, source: Any, args: Any) -> dict[str, Any]:
     if args.page and agent_cli.JOB is None:
         raise CharacterError("server_unavailable", "The page needs the CLI server; run the command without --page to get the list only")
     asked, left_out = ([word.strip() for word in text.split(",") if word.strip()] for text in (args.query, args.exclude))
+    from core.agent_compose import _HEADS
+    heads = [word for word in asked if word.lower() in _HEADS or word.lower() == "solo"]   # "1girl" is a gender here, not a look
+    asked = [word for word in asked if word not in heads]
+    args.gender = args.gender or next((_HEADS[word.lower()] for word in heads if word.lower() in _HEADS), None)
     if not asked and not left_out and not args.gender:
         raise CharacterError("invalid_arguments", "characters needs looks, a work or a name")
     store = CharacterThumbs(source, args.mode)
@@ -140,7 +144,8 @@ def find(context: Any, source: Any, args: Any) -> dict[str, Any]:
            **({"about": about(store, best(service, names[0], found["items"]))} if len(names) == 1 and found["items"] and not args.offset else {}),
            "characters": people,
            "order": "most posts first",
-           "note": "This is the full answer; no search of posts is needed. Check read_as: if a word was taken for something else, ask again "
+           "note": "This is the full answer; no search of posts is needed. The user picks by `number` (it is on the picture too): keep these numbers "
+                   "in your answer, also when you leave some out. Check read_as: if a word was taken for something else, ask again "
                    "with one of its \"or\" tags. A look counts when it is usual for the character (the most common breast size, tags on a "
                    "fifth or more of the pictures). posts = pictures this data was made from. prompt = the tags that draw the character. "
                    "Characters the user hid in the app are left out."}

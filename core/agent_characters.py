@@ -57,6 +57,22 @@ def _usual(rows: list[tuple[str, int]]) -> list[str]:
     return [tag for tag, _ in rows[first:first + 1] + rows[:first] + rows[first + 1:]]
 
 
+CLEAR = 5    # a name means its most drawn character when no other one with that name comes near it
+WHOLE = 10   # "shiroko" is first of all somebody called shiroko, then shiroko terror; but "miku" is hatsune miku
+
+
+def _short(name: str) -> str:
+    """The name without what stands in parentheses (the work, the outfit)."""
+    return re.sub(r" \(.*", "", name)
+
+
+def ranked(rows: list[tuple[float, str, str]]) -> tuple[list[tuple[float, str, str]], bool]:
+    """((weight, work, name), most likely first) and whether the first one is clearly meant."""
+    rows = sorted(rows, key=lambda row: -row[0])
+    rivals = [row[0] for row in rows[1:] if (row[1], _short(row[2])) != (rows[0][1], _short(rows[0][2]))]   # not her other outfits
+    return rows, bool(rows) and rows[0][0] >= CLEAR * max(rivals, default=0)
+
+
 class _Words:
     """What each word of the query means in this data: a look, a work, or part of a name."""
 
@@ -75,6 +91,29 @@ class _Words:
         found = [(count, name) for name, work, count in self.people if parts and parts & (own := set(re.findall(r"[a-z0-9]+", name)))
                  and parts <= own | set(re.findall(r"[a-z0-9]+", work))]
         return [name for _, name in sorted(found, reverse=True)]
+
+    def called(self, word: str) -> tuple[dict[str, int], bool]:
+        """({name: weight}, whether the word is a name or a whole word of one): whom the English word can mean."""
+        if word in self.names and "(" in word:
+            return {word: 1}, True
+        parts, near = set(re.findall(r"[a-z0-9]+", word)), ({}, {}, {})
+        for name in self.names if parts else ():   # the work in the name does not count: "rossi" is not in "(animal crossing)"
+            own = _short(name)
+            pieces = re.findall(r"[a-z0-9]+", own)
+            if own == word or parts <= set(pieces):
+                near[0][name] = WHOLE if own == word else 1
+            elif any(piece.startswith(word) for piece in pieces):
+                near[1][name] = 1
+            elif word in own:
+                near[2][name] = 1
+        if near[0] or (loose := dict.fromkeys(self.loosely(word), 1)):
+            return near[0] or loose, True
+        return near[1] or near[2], False
+
+    def called_in_korean(self, tag: str, others: list[str]) -> dict[str, int]:
+        """The same for the dictionary's answers: "앨리스" gives alice (nikke) and others, but Alice Margatroid is an alice too."""
+        short = _short(tag)
+        return {**dict.fromkeys([tag, *others], 1), **(self.called(short)[0] if " " not in short and short.isascii() else {})}
 
     def korean(self, word: str) -> tuple[str, str, list[str]] | None:
         answers = [[(self.service._norm_feature(tag), posts) for tag, posts in rows] for rows in _korean(self.context, self.source, word)]
@@ -100,10 +139,8 @@ class _Words:
         if not word.isascii():
             if meant := self.korean(word):
                 return meant
-        elif any(word in name for name in self.names):
+        elif self.called(word)[0]:
             return "name", word, []
-        elif found := self.loosely(word):
-            return "name", found[0], found[1:5]
         near = difflib.get_close_matches(word, [*self.looks, *self.works], 5, 0.7) or [
             row["tag"] for row in self.service.feature_suggest(word.split()[-1], limit=5)["rows"]]
         raise CharacterError("tag_not_found", f"The character data has no look, work or name \"{text}\"",
@@ -133,17 +170,27 @@ def find(context: Any, source: Any, args: Any) -> dict[str, Any]:
     def terms(rows: list[tuple[str, str, list[str]]]) -> list[str]:
         return [("work:" if kind == "work" else "") + tag for kind, tag, _ in rows if kind != "name"]
 
-    names = [tag for kind, tag, _ in read if kind == "name"]
-    plan = {"query": ", ".join(names), "include": terms(read), "exclude": terms(without), "genders": [args.gender] if args.gender else None}
+    names, sure = [], True   # one entry per name in the question; two names are two people
+    for word, (kind, tag, others) in zip(asked, read):
+        if kind == "name":
+            who, known = words.called(tag) if word.isascii() else (words.called_in_korean(tag, others), True)
+            text = tag if word.isascii() else _short(tag)
+            within = any(text in name for name in who)   # one question to the list gives all of these
+            names.append({"ask": [*([text] if within else []), *[name for name in who if text not in name][:agent_sheet.MOST]], "who": who})
+            sure = sure and known
+    plan = {"query": "", "names": names, "include": terms(read), "exclude": terms(without), "genders": [args.gender] if args.gender else None}
     found = listed(service, plan, args.offset, args.limit)
     end = args.offset + args.limit
     people = [{"number": number, **row_of(store, row)} for number, row in enumerate(found["items"], args.offset + 1)]
-    out = {**picture_of(source, store, people), "query": args.query, "read_as": [{"word": word, kind: tag, **({"or": others} if others else {})} for word, (kind, tag, others) in zip(asked, read)],
+    clear = sure and all(ranked(rows)[1] for rows in found.get("ranked", ()))
+    out = {**picture_of(source, store, people), **({"which": {"ask": ASK, "note": "Several characters fit this name. If the user means one of them, do not "
+                                                              "choose yourself: show the picture in the chat and ask for the number"}}
+                                                   if names and people and not clear else {}), "query": args.query, "read_as": [{"word": word, kind: tag, **({"or": others} if others else {})} for word, (kind, tag, others) in zip(asked, read)],
            **({"exclude": [tag for _, tag, _ in without]} if without else {}),
            "total": found["total"], "offset": args.offset, "next_offset": end if end < found["total"] else None,
-           **({"about": about(store, best(service, names[0], found["items"]))} if len(names) == 1 and found["items"] and not args.offset else {}),
+           **({"about": about(store, (found["items"][0]["group"], found["items"][0]["character"]))} if len(names) == 1 and clear and people and not args.offset else {}),
            "characters": people,
-           "order": "most posts first",
+           "order": "whole names first, then most posts" if names else "most posts first",
            "note": "This is the full answer; no search of posts is needed. The user picks by `number` (it is on the picture too): keep these numbers "
                    "in your answer, also when you leave some out. Check read_as: if a word was taken for something else, ask again "
                    "with one of its \"or\" tags. A look counts when it is usual for the character (the most common breast size, tags on a "
@@ -159,14 +206,41 @@ def find(context: Any, source: Any, args: Any) -> dict[str, Any]:
 
 
 def listed(service: Any, plan: dict[str, Any], offset: int, limit: int) -> dict[str, Any]:
+    if plan.get("names"):
+        rows, groups = {}, []
+        for name in plan["names"]:
+            group = []
+            for query in name["ask"]:
+                for row in listed(service, {**plan, "names": None, "query": query}, 0, 1000)["items"]:
+                    weight = name["who"].get(service._norm_feature(row["character"]))
+                    if weight and (row["group"], row["character"]) not in [who[1:] for who in group]:
+                        group.append((weight * row["count"], row["group"], row["character"]))
+                        rows[row["group"], row["character"]] = row
+            groups.append(group)
+        order = [who[1:] for group in groups for who in ranked(group)[0]]
+        return {"total": len(rows), "items": [rows[who] for who in list(dict.fromkeys(order))[offset:offset + limit]], "ranked": groups}
     return service.build_list(service.GROUP_ALL, plan["query"], thumb_first=False, include=plan["include"], exclude=plan["exclude"],
                               genders=plan["genders"], offset=offset, limit=limit)
 
 
-def best(service: Any, name: str, rows: list[dict[str, Any]]) -> tuple[str, str]:
-    """The character a name means: the one with exactly this name, or the one with the most pictures."""
-    row = next((row for row in rows if service._norm_feature(row["character"]) == name), rows[0])
-    return row["group"], row["character"]
+ASK = "어느 캐릭터를 말씀하시는 건가요? 그림의 번호로 알려 주세요."
+
+
+def question(source: Any, store: CharacterThumbs, groups: list[tuple[str, list[tuple[str, str]]]]) -> dict[str, Any]:
+    """Names of a request that fit several characters: one numbered picture of all of them, to ask the user with."""
+    people = []
+    for word, rows in groups:
+        for work, name in rows:
+            plan = {"query": store.service._norm_feature(name), "include": [], "exclude": [], "genders": None}
+            row = next((row for row in listed(store.service, plan, 0, 1000)["items"] if (row["group"], row["character"]) == (work, name)), None)
+            if row:   # not one the user has hidden
+                people.append({"number": len(people) + 1, "for": word, **row_of(store, row)})
+    shown = picture_of(source, store, people)
+    if shown:
+        shown["picture"]["note"] = ("Show this image IN THE CHAT with your tool that sends or presents files, or by putting `markdown` into your answer. "
+                                    "If you cannot show pictures, write the numbered names.")
+    return {"requires_user_input": True, "ask": ASK, **shown,
+            "characters": [{key: row[key] for key in ("number", "for", "name", "work", "work_ko", "posts")} for row in people]}
 
 
 def about(store: CharacterThumbs, who: tuple[str, str]) -> dict[str, Any]:

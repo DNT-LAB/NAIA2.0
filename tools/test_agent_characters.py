@@ -280,6 +280,16 @@ class Tools(_Server):
             self.assertIn("under the sun", [row["name"] for row in about["outfits"]])
             self.assertLess(len(agent_mcp.written(answer)), 3000)
         self.assertIn("again", self.tool("character", query="maiden nikke"))
+        rossi = self.tool("character", query="Rossi")
+        self.assertEqual((rossi["about"]["name"], rossi["total"]), ("rossi (arknights)", 1), "not everybody of animal cROSSIng")
+        for word in ("asuna", "앨리스"):   # no answer about one of them before the user said which
+            asked = self.tool("character", query=word)
+            self.assertIn("번호", asked["which"]["ask"])
+            self.assertNotIn("about", asked)
+            self.assertGreater(len(asked["characters"]), 2)
+        self.assertIn("alice margatroid", [row["name"] for row in asked["characters"]])
+        clear = self.tool("character", query="shiroko")
+        self.assertEqual((clear["about"]["name"], "which" in clear), ("shiroko (blue archive)", False))
         self.assertNotIn("again", self.tool("character", query="rumia"))
 
     def test_a_search_of_posts_also_answers_the_question_about_characters(self):

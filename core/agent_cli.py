@@ -14,12 +14,14 @@ Which command for which question:
   how many posts have these tags                                                   search "tag, tag"
   ideas for an outfit, pose, expression, background                                preset-sets search <word> --kind outfit
   draw something / draw this character                                             generate --scene "library, reading" --character "shiroko (blue archive)"
-                                                                                   --output out.png   (random --scene ...: only the prompt)
+                                                                                   (random --scene ...: only the prompt)
   is everything ready to generate                                                  setup
 For an image use --scene: say what the user wants, a few tags and the names. NAIA finds a real post with these tags, takes the
 looks of the person on it out, gives each character its own prompt from the character data and adds the preset. A tag list written from
 memory is worse. --prompt sends exactly your words, without the preset's artists and quality tags: only for a prompt the user dictated.
-`options` shows and changes how --scene works, for this session.
+`options` shows and changes how --scene works, for this session. When a name fits several characters the answer is `character_unclear`
+with a numbered picture: show it, ask the user, and repeat the command with the number. --dry-run shows a prompt; the same command without
+it makes that one.
 One call answers such a question. `mcp --config` gives an agent these as permanent tools.
 
 Start a task with `setup`: it says which image engine (NovelAI, WebUI, ComfyUI) would be used and lists everything
@@ -61,6 +63,7 @@ import argparse
 from collections import deque
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
+import hashlib
 import io
 import json
 import math
@@ -70,6 +73,7 @@ import random
 import shutil
 import sys
 import tempfile
+import time
 from typing import Any
 import uuid
 
@@ -258,11 +262,13 @@ def parser() -> argparse.ArgumentParser:
         if name == "generate":
             source.add_argument("--random", action="store_true", help="Compose a parquet prompt, then generate it")
             source.add_argument("--prompt", help="Exactly this prompt, without the preset's own tags; for a prompt the user dictated")
-            sub.add_argument("--output", required=True, help="New PNG path; existing files are never overwritten")
+            sub.add_argument("--output", help="New PNG path; existing files are never overwritten. Omit it unless the user named a place: "
+                             "the image then goes into the cli_images folder of the NAIA folder")
             sub.add_argument("--workflow", default="current",
                              help="ComfyUI: current, custom, bypass, default, or a workflow file; for this call only")
             sub.add_argument("--character-negative", action="append", default=[], help="NAI: negative prompt of the character in the same place")
-            sub.add_argument("--dry-run", action="store_true", help="Normalize request without calling the provider")
+            sub.add_argument("--dry-run", action="store_true", help="Show the request and its cost only. The same command without it then makes "
+                             "exactly the shown prompts")
         composing.append(sub)
     search.add_argument("query", nargs="?", default="", help="Existing search syntax: comma AND, {a|b} OR, *exact; not ratings")
     for sub in (*composing, search, event_map):
@@ -429,6 +435,8 @@ def validate(args):
             raise CliError("invalid_arguments", "--prompt must not be empty")
         if args.prompt is not None and (args.parquet or args.query or args.exclude or args.include or args.pins or args.persons or args.from_result):
             raise CliError("invalid_arguments", "Parquet/search options require --random")
+        if not args.output:
+            args.output = str(new_output(args))
         target = Path(args.output).expanduser().resolve()
         if target.suffix.lower() != ".png":
             raise CliError("invalid_arguments", "--output must be a .png path")
@@ -883,6 +891,30 @@ def is_nai_model(context, name):
         return False
 
 
+def new_output(args):
+    from core import agent_profile
+    folder = agent_profile.resolve(args)[0].user_root / "cli_images"
+    return folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.png"
+
+
+# What decides which posts are drawn and what the prompt is made of them.
+_DRAWN_BY = ("mode", "preset", "scene", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
+             "no_permanent_exclude", "count", "model")
+PREVIEW_HOURS = 6
+
+
+def draw_seed(session, args):
+    """(seed of the draw, key, whether it repeats a shown prompt). An agent looks at --dry-run (or random) first and then generates:
+    the image has to be of the prompt that was shown. Once it is made, the same command draws anew."""
+    from core.agent_compose import options
+    asked = {**{name: getattr(args, name, None) for name in _DRAWN_BY}, "options": options(session)}
+    key = hashlib.sha256(json.dumps(asked, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    shown = (session.data.get("shown") or {}) if session is not None else {}
+    if args.command == "generate" and not args.dry_run and shown.get("key") == key and 0 <= time.time() - shown["time"] < PREVIEW_HOURS * 3600:
+        return shown["seed"], key, True
+    return random.SystemRandom().randrange(2**32), key, False
+
+
 def output_paths(args):
     target = Path(args.output).expanduser().resolve()
     if args.count == 1:
@@ -990,6 +1022,9 @@ def execute(context, source, args, secrets=(), session=None):
         if len(words) > 1:
             return {"queries": [{"query": word, "tags": rows} for word, rows in zip(words, found)]}
         return {"query": args.query, "tags": found[0]}
+    drawn = None
+    if args.random_seed is None and (args.command == "random" or args.random or args.scene is not None):
+        args.random_seed, *drawn = draw_seed(session, args)
     if args.random_seed is not None:
         import numpy as np
         random.seed(args.random_seed)
@@ -1091,6 +1126,14 @@ def execute(context, source, args, secrets=(), session=None):
         items.append(result)
     if warnings:
         base["warnings"] = warnings
+    if drawn and session is not None:
+        made = args.command == "generate" and not args.dry_run
+        session.update(lambda data: data.pop("shown", None) if made else data.__setitem__(
+            "shown", {"key": drawn[0], "seed": args.random_seed, "time": time.time()}))
+        if made and drawn[1]:
+            base["prompt_as_shown"] = True
+        elif args.command == "generate":
+            base["next"] = "The same call without dry-run makes exactly this prompt"
     if args.command == "generate":
         base.update(executed=not args.dry_run, **({"workflow": pipeline} if pipeline else {}))
         if args.dry_run:
@@ -1260,7 +1303,7 @@ def uses_profile(args):
 def session_command(session, args):
     from core.agent_compose import options
     if args.action == "clear":
-        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models", "presets", "options", "listed")] and data.update(results=[], images=[]))
+        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models", "presets", "options", "listed", "shown")] and data.update(results=[], images=[]))
     return {"session": session.name, "engine": session.data.get("engine"), "models": session.data.get("models") or {},
             "presets": session.data.get("presets") or {}, "options": options(session), "results": session.data["results"], "images": session.data["images"]}
 
@@ -1285,7 +1328,7 @@ def setup_command(source, args, session):
     return {**agent_setup.overview(source, args.mode, evidence, workflow=pipeline, session_model=model or saved_model,
                                    most_models=100000 if args.every_model else 40),
             "engine_from": args.engine_from, "settings": settings, "workflow": pipeline, "options": options(session),
-            "to_generate": "generate --scene \"what the user wants to see\" --character \"name\" --output out.png; do not write a prompt from memory",
+            "to_generate": "generate --scene \"what the user wants to see\" --character \"name\"; do not write a prompt from memory",
             **({"workflow_guide": rules} if rules else {}), "presets": agent_setup.recent_presets(source, args.mode, chosen)}
 
 

@@ -119,6 +119,62 @@ class Scene(tiny.Narrow):
         self.assertEqual((code != 0, body["error"]["code"]), (True, "character_not_found"))
         self.assertIn("shiroko (blue archive)", body["error"]["details"]["similar"])
 
+    def test_a_name_of_several_characters_is_asked_with_numbers(self):
+        code, body = self.call("--mode", "NAI", "random", "--scene", "library", "--character", "rumia", "--character", "asuna, red hair", "--character", "alice")
+        details = body["error"]["details"]
+        self.assertEqual((code, body["error"]["code"], details["requires_user_input"]), (2, "character_unclear", True), body)
+        self.assertEqual(details["characters_then"], ["rumia", "NUMBER, red hair", "NUMBER"])
+        rows = details["characters"]
+        self.assertEqual([row["number"] for row in rows], list(range(1, len(rows) + 1)), "one list for both names")
+        self.assertEqual({row["for"] for row in rows}, {"asuna", "alice"})
+        self.assertTrue(Path(details["picture"]["file"]).is_file())
+        self.assertIn("IN THE CHAT", details["picture"]["note"])
+        sao, alice = (next(row for row in rows if row["name"] == name) for name in ("asuna (sao)", "alice margatroid"))
+        cast = self.scene("library", "rumia", f"{sao['number']}, red hair", str(alice["number"]))["cast"]
+        self.assertEqual([row["name"] for row in cast], ["rumia", "asuna (sao)", "alice margatroid"])
+        self.assertIn("red hair", cast[1]["prompt"])
+
+    def test_a_clear_or_full_name_is_not_asked(self):
+        for text, name in (("miku", "hatsune miku"), ("shiroko", "shiroko (blue archive)"), ("alice (nikke)", "alice (nikke)"), ("kizuna akari", "kizuna akari"), ("asuna, blue archive", "asuna (blue archive)")):
+            self.assertEqual(self.scene("library", text)["cast"][0]["name"], name)
+
+    def test_the_shown_prompt_is_the_one_that_is_made(self):
+        from core import agent_cli
+        tiny_posts = [post(0, "1girl", "solo", "library", extra) for extra in NAMES if extra not in ("1girl", "solo", "1boy", "2girls", "library")]
+        (self.data / "data" / "event_map" / "event_map.naiamap").unlink()
+        (self.data / "data" / "event_map").rmdir()
+        with patch.object(tiny, "POSTS", tiny_posts):
+            tiny.write_index(self.data / "data" / "event_map" / "event_map.naiamap")
+        made = []
+
+        def fake(context, service, args, result, *rest):
+            made.append(result["prompt"])
+            return {} if not args.dry_run else {"cost": {"applicable": False}}
+        ask = ("--mode", "NAI", "generate", "--scene", "library", "--model", "nai:NAID5F", "--count", "3")
+        with patch.object(agent_cli, "generate_one", fake), patch.object(agent_cli, "keep_image", lambda *_: {}):
+            self.assertIn("without dry-run", self.ok(*ask, "--dry-run")["next"])
+            self.ok(*ask, "--dry-run")
+            self.assertNotIn("prompt_as_shown", self.ok(*ask, "--exclude", "rain"))   # another request
+            self.ok(*ask, "--dry-run")
+            self.assertTrue(self.ok(*ask, "--output", self.data / "x.png", "--width", "832")["prompt_as_shown"])
+            self.assertNotIn("prompt_as_shown", self.ok(*ask), "then a new draw")
+        runs = [made[at:at + 3] for at in range(0, len(made), 3)]
+        self.assertEqual(runs[3], runs[4], "the last one shown")
+        self.assertEqual(len({tuple(run) for run in (runs[0], runs[1], runs[3], runs[5])}), 4, "otherwise every call draws anew")
+
+    def test_without_output_the_image_goes_into_the_profile(self):
+        from core import agent_cli
+        places = []
+
+        def fake(context, service, args, *rest):
+            places.extend(agent_cli.output_paths(args))
+            return {}
+        with patch.object(agent_cli, "generate_one", fake), patch.object(agent_cli, "keep_image", lambda *_: {}):
+            for _ in range(2):
+                self.ok("--mode", "NAI", "generate", "--prompt", "robot", "--model", "nai:NAID5F")
+        self.assertEqual({path.parent for path in places}, {(self.data / "cli_images").resolve()})
+        self.assertEqual(len(set(places)), 2)
+
     def test_the_number_of_the_last_list(self):
         listed = self.ok("characters", "blonde hair, short hair, 1girl", "--limit", "3")["characters"]
         self.assertTrue(all(row["gender"] == "girl" for row in listed))

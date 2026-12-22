@@ -15,6 +15,7 @@ from typing import Any
 
 from core import agent_explore
 from core.agent_pictures import CharacterThumbs, PictureError
+SHOWN = 6         # characters to choose from, for one name
 
 # name -> (what it decides, {value: meaning}); the first value is the default
 OPTIONS: dict[str, tuple[str, dict[str, str]]] = {
@@ -41,6 +42,10 @@ _LITTLE_WORDS = {"a", "an", "the", "in", "on", "at", "of", "with", "and", "to", 
 
 class ComposeError(PictureError):
     pass
+
+
+class Unclear(Exception):
+    """A name that fits several characters: (the word, [(work, name)])."""
 
 
 # -- the user's standing choices --
@@ -99,24 +104,28 @@ class Cast:
             self.rows.setdefault(self.store.service._norm_feature(name), []).append((int(data.get("total_rows") or 0), work, name))
         self.listed = (session.data.get("listed") or []) if session is not None else []
 
-    def by_name(self, term: str, works: set[str] = frozenset(), *, exact: bool = False) -> tuple[str, str] | None:
-        word, names = _plain(term), []
+    def by_name(self, term: str, works: set[str] = frozenset(), *, exact: bool = False, whole: bool = False) -> tuple[str, str] | None:
+        """Whom a word means. Raises Unclear when that is for the user to say."""
+        from core.agent_characters import WHOLE, ranked
+        word, names, sure = _plain(term), {}, True
         if word in self.rows:
-            names = [word]
+            names = {word: 1}
         elif exact or word in self.words.looks or word in self.words.works or not word:
             return None
         elif not word.isascii():
             meant = self.words.korean(word)
-            names = [meant[1]] if meant and meant[0] == "name" else []
+            names = self.words.called_in_korean(meant[1], meant[2]) if meant and meant[0] == "name" else {}
         else:
-            parts = re.findall(r"[a-z0-9]+", word)
-            names = [name for name in self.rows if set(parts) <= set(re.findall(r"[a-z0-9]+", name))] or self.words.loosely(word)
-        found = [row for name in names for row in self.rows.get(name, [])]
+            names, sure = self.words.called(word)
+        found = [(weight * count, work, name) for name, weight in names.items() if weight == WHOLE or not whole for count, work, name in self.rows.get(name, [])]
+        norm = self.store.service._norm_feature
+        found = [row for row in found if norm(row[1]) in works] or found
         if not found:
             return None
-        norm = self.store.service._norm_feature
-        _, work, name = max(found, key=lambda row: (norm(row[1]) in works, row[0]))
-        return work, name
+        rows, clear = ranked(found)
+        if word not in self.rows and not (sure and clear):   # a full name is what the lists here call somebody: asking again would not end
+            raise Unclear(term, [row[1:] for row in rows[:SHOWN]])
+        return rows[0][1:]
 
     def person(self, text: str) -> dict[str, Any]:
         """{prompt, gender, name?} for one entry: a name, a number of the last list, a name with wishes, or a description."""
@@ -132,9 +141,8 @@ class Cast:
         described = any(_plain(term) in _HEADS for term in terms)
         found = next(((term, who) for term in rest if (who := self.by_name(term, works, exact=True))), None)
         if not found and rest:   # "sera, girl, silver hair, green eyes" is somebody the user made up, not the nearest known name
-            alone = len(rest) == 1
-            who = None if described else self.by_name(rest[0], works)
-            if who and (alone or re.sub(r" \(.*", "", self.store.service._norm_feature(who[1])) == _plain(rest[0])):
+            who = None if described else self.by_name(rest[0], works, whole=len(rest) > 1)
+            if who:
                 found = rest[0], who
         if found:
             row = self.known(*found[1], [_plain(term) for term in rest if term != found[0]])
@@ -181,10 +189,24 @@ def cast(context: Any, source: Any, args: Any, session: Any) -> list[dict[str, A
         args.scene = ", ".join([*head_count([{"gender": _HEADS.get(_plain(_split(row["prompt"])[0]), "girl")} for row in rows]), args.scene])
         return []
     who = Cast(context, source, args.mode, session)
-    out = []
+    out, unclear, again = [], [], []
     for row in rows:
-        out.append({**row, "gender": _HEADS.get(_plain(_split(row["prompt"])[0]), "girl")} if row.get("asset")
-                   else {**who.person(row["prompt"]), "negative": row["negative"]})
+        try:
+            out.append({**row, "gender": _HEADS.get(_plain(_split(row["prompt"])[0]), "girl")} if row.get("asset")
+                       else {**who.person(row["prompt"]), "negative": row["negative"]})
+            changed = [] if row.get("asset") else [term for term in _split(row["prompt"])[1:]]
+            again.append(f"asset:{row['asset']}" if row.get("asset") else ", ".join([out[-1]["name"], *changed]) if out[-1].get("name") else row["prompt"])
+        except Unclear as exc:
+            unclear.append(exc.args)
+            again.append(", ".join(["NUMBER", *(term for term in _split(row["prompt"]) if term != exc.args[0])]))
+    if unclear:   # one question for all of them; the numbers then mean this list
+        from core.agent_characters import question
+        asked = question(source, who.store, unclear)
+        if session is not None and asked["characters"]:
+            listed = [{key: row[key] for key in ("number", "name", "work")} for row in asked["characters"]]
+            session.update(lambda data: data.__setitem__("listed", listed))
+        raise ComposeError("character_unclear", "A name fits several characters. The user has to say which one; do not choose yourself.",
+                           {**asked, "then": "Repeat the same command with these characters, the user's number in place of NUMBER", "characters_then": again})
     if not rows:   # an agent that puts the name into the scene
         named = [(term, found) for term in wanted if (found := who.by_name(term, exact=True))]
         out = [{**who.known(*found, []), "negative": ""} for _, found in named]

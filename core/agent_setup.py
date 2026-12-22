@@ -36,6 +36,15 @@ def engine_need(evidence):
                          "then": ["connections", "use", row["mode"]]} for row in order]}
 
 
+def profile_need(rows):
+    """Several NAIA folders and none chosen. `rows` as from agent_profile.folders, the most recently used one first."""
+    names = ", ".join(f"{row['label']}({row['saved']} 저장)" if row["saved"] else row["label"] for row in rows)
+    return {"id": "profile", "kind": "choice",
+            "ask": f"NAIA 폴더가 여러 개 있습니다. 어느 폴더의 프리셋과 설정으로 만들까요? ({names})",
+            "options": [{"value": row["path"], "label": row["label"], "settings_saved": row["saved"], "last_used": row["last_used"],
+                         "then": ["profile", "use", row["path"]]} for row in rows]}
+
+
 def credential_need(mode):
     if mode == "NAI":
         return {"id": "nai_token", "kind": "secret",
@@ -65,10 +74,10 @@ def nai_model_need(paths):
             "more": "`models` lists what each one supports"}
 
 
-def comfy_model_need(names):
+def comfy_model_need(names, most=40):
     return {"id": "comfyui_model", "kind": "choice", "ask": "ComfyUI에서 쓸 모델 파일을 골라 주세요.",
             "options": [{"value": name, "label": name, "then": ["connections", "use", "COMFYUI", "--model", name]}
-                        for name in names[:40]],
+                        for name in names[:most]],
             "total": len(names), "more": "`--mode COMFYUI workflow models <word>` searches the whole list"}
 
 
@@ -84,12 +93,43 @@ def download_need(row):
     if not row.get("downloadable"):
         return {"id": row["id"], "kind": "file", "ask": f"{label} 파일이 없습니다. 같은 버전의 NAIA 배포본에서 복원해 주시겠습니까?",
                 "target": row.get("target"), "then": ["assets"]}
-    return {"id": row["id"], "kind": "download", "ask": f"{label} ({size}): 내려받아 설치할까요?", "approx_mb": megabytes,
+    ask, elsewhere = f"{label} ({size}): 내려받아 설치할까요?", {}
+    if row.get("searched"):
+        ask = (f"{label}: 이 PC의 NAIA 폴더에서 찾지 못했습니다. NAIA 포터블이 다른 위치에 있으면 그 폴더를 알려 주세요. "
+               f"없으면 새로 내려받을까요? ({size})")
+        elsewhere = {"if_the_user_names_a_folder": ["profile", "share", "<that folder>"], "searched": row["searched"]}
+    return {"id": row["id"], "kind": "download", "ask": ask, **elsewhere, "approx_mb": megabytes,
             "from": row.get("url") or row.get("urls"), "to": row.get("target"),
             "then": ["assets", "install", row["id"], "--approve-download", row["id"]]}
 
 
-def overview(paths, mode, evidence, *, session_model=None, workflow=None):
+def data_sources(paths, assets):
+    """Where the large data is read from, for the user: this folder, another NAIA folder, the program folder or nowhere."""
+    from core.agent_profile import data_folders, label_of
+    import os
+    rows = []
+    for key in ("tag_archive", "event_map"):
+        item = assets[key]
+        row = {"id": key, "ready": item["ready"], "from": None, "approx_mb": _size(item)[0]}
+        if item["ready"]:
+            row["from"], where = item.get("availability_source") or "profile", Path(item["available_at"])
+            folder = next((folder for folder, _ in data_folders(paths) if where.is_relative_to(folder)), None)
+            row.update(files=item.get("file_count"), folder=str(folder or where),
+                       label=label_of(folder.parent, paths.project_root, os.environ) if folder else None)
+        rows.append(row)
+    return rows
+
+
+def recent_presets(paths, mode, chosen, most=5):
+    """The presets the user used last, for a question in chat."""
+    from core import agent_presets
+    rows = agent_presets.names(paths, mode)
+    return {"in_app": agent_presets.current(paths, mode, [row["name"] for row in rows]), "chosen_for_this_session": chosen,
+            "latest": rows[:most], "total": len(rows),
+            "change": ["connections", "use", mode, "--preset", "<name>"], "follow_the_app_again": ["connections", "use", mode, "--app-preset"]}
+
+
+def overview(paths, mode, evidence, *, session_model=None, workflow=None, most_models=40):
     """Everything one engine still needs, at once. Reads only; `needs` block generation, `optional` only their feature."""
     row = next(item for item in evidence["engines"] if item["mode"] == mode)
     needs = []
@@ -104,12 +144,12 @@ def overview(paths, mode, evidence, *, session_model=None, workflow=None):
     elif mode == "COMFYUI" and row["configured"] and row["answers_now"] and not (session_model or (workflow or {}).get("model")):
         from core.agent_connections import credentials
         from core.agent_workflow import server_models
-        needs.append(comfy_model_need(server_models(credentials(paths)["COMFYUI"]) or []))
+        needs.append(comfy_model_need(server_models(credentials(paths)["COMFYUI"]) or [], most_models))
     assets = {item["id"]: item for item in asset_catalog(paths, archives_only=True)["items"]}
     optional = [{**download_need(assets[key]), "for": use} for key, use in
                 (("tag_archive", "search, random, generate --random --query"),
                  ("event_map", "event-map, random/generate --include or --pins")) if not assets[key]["ready"]]
-    return {"engine": mode, "ready": not needs, "needs": needs, "optional": optional,
+    return {"engine": mode, "ready": not needs, "needs": needs, "optional": optional, "data": data_sources(paths, assets),
             "rule": "Ask the user every question in `needs` at once, then run `then` for each answer. Never take a token in chat."}
 
 
@@ -213,22 +253,33 @@ def _artist_rows(paths):
                "purpose": "Optional artist preview images; not required to type an artist tag."}
 
 
+SHARED = {"tag_archive", "tag_archive_increment", "corpus_archive", "event_map"}
+
+
 def asset_catalog(paths, *, archives_only=False):
     """archives_only: the tag, event map and similar archives, without opening every other pack (seconds)."""
     from core.runtime_install_manager import RuntimeInstallManager, EVENT_MAP_INDEX_APPROX_MB, STYLE_VARIANTS_APPROX_MB
     manager = RuntimeInstallManager(paths)
+    from core.agent_profile import data_folders
     from core.runtime_paths import RuntimePaths
-    legacy = RuntimeInstallManager(RuntimePaths(paths.project_root, paths.resource_root, paths.project_root, paths.portable))
+    others = [(whose, RuntimeInstallManager(RuntimePaths(paths.project_root, paths.resource_root, folder.parent, paths.portable)))
+              for folder, whose in data_folders(paths)[1:]]
     rows = []
     for key, spec in manager._specs.items():
         # snapshot() creates directories; the per-archive read is intentionally used.
         row = manager._archive_snapshot(spec, {})
         row["available_at"] = row["target"] if row["ready"] else None
-        # Search and event services also consume existing source-tree data.
-        if not row["ready"] and key in {"tag_archive", "tag_archive_increment", "corpus_archive", "event_map"}:
-            fallback = legacy._archive_snapshot(legacy._specs[key], {})
-            if fallback["ready"]:
-                row.update(ready=True, available_at=fallback["target"], availability_source="existing_source_data")
+        # The search and event map services also read other NAIA folders on this PC; downloading is the last resort.
+        if key in SHARED:
+            for whose, other in others:
+                if row["ready"]:
+                    break
+                found = other._archive_snapshot(other._specs[key], {})
+                if found["ready"]:
+                    row.update(ready=True, available_at=found["target"], availability_source=whose,
+                               file_count=found["file_count"])
+            if not row["ready"]:
+                row["searched"] = [str(folder) for folder, _ in data_folders(paths)]
         row.update(id=key, size_bytes=None, readiness_check="installer availability check",
                    requires=["tag_archive"] if key == "tag_archive_increment" else [])
         if key in {"event_map", "style_variants"}:

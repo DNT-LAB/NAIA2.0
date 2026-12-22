@@ -17,7 +17,7 @@ from typing import Any
 import uuid
 
 # Commands that gain from a warm process. Everything else answers at once, or drives another server.
-SERVED = {"search", "event-map", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth"}
+SERVED = {"search", "event-map", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth", "setup"}
 LOCAL = {"jobs", "server", "page"}
 ROOT = Path(__file__).resolve().parents[1]
 _ENV = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE")
@@ -194,6 +194,68 @@ def run(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any], 
             return body["payload"], body["code"]
 
 
+def open_browser(url: str) -> bool:
+    if os.environ.get("NAIA_CLI_NO_BROWSER") == "1":
+        return False
+    if os.name != "nt" and sys.platform != "darwin" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False   # a text browser would take over the terminal
+    import webbrowser
+    try:
+        return bool(webbrowser.open(url))
+    except (OSError, webbrowser.Error):
+        return False
+
+
+def setup(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any], int]:
+    """`setup` plus its page. The page opens before the answer is worked out, so the user can look at it at once."""
+    from core import agent_connections, agent_profile
+    from core.agent_session import Session, name_of
+
+    def still_open() -> list[str]:
+        source, _ = agent_profile.resolve(args)
+        return agent_connections.undecided(args, source, Session(source, name_of(args)))
+    session, undecided = name_of(args), still_open()
+    link = connect(args)
+    # Only a folder the caller named is final; otherwise the page offers the others too.
+    request = {"session": session, "user_data": str(agent_profile.resolve(args)[0].user_root) if args.user_data else None,
+               "env": {key: value for key, value in os.environ.items() if key.startswith("NAIA_") or key in _ENV}}
+    body = {"page": None, "open_now": False}
+    try:
+        # A waiting call keeps the question that is already open: its answer may be there.
+        if args.wait and not args.page:
+            status, body = link.ask("POST", "setup/wait", {"session": session, "seconds": 0})
+        asked = args.wait and not args.page and status == 200
+        if not asked:
+            status, body = link.ask("POST", "setup", request)
+            if status != 200:
+                raise LinkError(f"The server refused the setup page ({body.get('error')})")
+        opened = False
+        if not asked and not args.no_open and not body["open_now"] and (undecided or args.page):
+            opened = open_browser(body["page"])
+        if args.wait and (undecided or args.page):
+            end = time.monotonic() + 90
+            while time.monotonic() < end and (args.page or still_open()):
+                status, reply = link.ask("POST", "setup/wait", {"session": session, "seconds": min(3, end - time.monotonic())}, timeout=30)
+                if status != 200 or reply["answered"]:
+                    break
+            else:
+                if args.page or still_open():
+                    return {"ok": True, "schema_version": 1, "result": {
+                        "waiting": True, "undecided": undecided, "page": body["page"], "next": ["setup", "--wait"],
+                        "note": "The user has not answered yet. Run `next` again, or ask in chat and run `then` for the answer."}}, 0
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise LinkError(type(exc).__name__) from exc
+    payload, code = run(args, argv, stdin)   # after a choice this may be the server of another NAIA folder
+    if not args.wait and isinstance(payload.get("result") or payload.get("error"), dict):
+        pending = not payload["ok"] or bool(payload["result"].get("needs"))
+        page = {"address": body["page"], "opened": opened or body["open_now"]}
+        if pending:
+            page.update(next=["setup", "--wait"], note="The user can answer on this page or in chat. Tell them the page is there, ask the "
+                        "questions, and run `next`: it returns as soon as they press the button.")
+        (payload["result"] if payload["ok"] else payload["error"].setdefault("details", {}))["page"] = page
+    return payload, code
+
+
 def local(args: Any) -> tuple[dict[str, Any], int]:
     """jobs, server and page: questions about the server itself."""
     from core.agent_session import name_of
@@ -207,8 +269,7 @@ def local(args: Any) -> tuple[dict[str, Any], int]:
         if args.command == "page":
             url = connect(args).ask("POST", "page", {"session": name_of(args)})[1]["page"]
             if args.open:
-                import webbrowser
-                webbrowser.open(url)
+                open_browser(url)
             return answer({"page": url, "session": name_of(args),
                            "note": "Give this address to the user. It opens only on this PC and only while the server runs."})
         link = Link.read(folder_of(args))
@@ -280,9 +341,12 @@ def main(argv: list[str] | None = None) -> int:
             why = "a credential given on the command line stays in this process"
         else:
             try:
-                outcome = run(args, argv, stdin)
+                outcome = (setup if args.command == "setup" else run)(args, argv, stdin)
             except LinkError as exc:
                 why = exc.reason
+            except ValueError as exc:   # a bad --session or a profile folder that is gone, noticed before anything was sent
+                if not hasattr(exc, "code"):
+                    raise
             except KeyboardInterrupt:
                 outcome = _lost("", "interrupted")
     if args is not None and args.command == "assets" and args.action == "install":

@@ -58,12 +58,14 @@ def update_starting(root: Path, *, within: float = 180) -> bool:
     """
     if root.name.lower() != "naia-backend" or root.parent.name.lower() != "resources":
         return False
-    install = root.parent.parent
-    marker = install / "user-data" / ".updates" / "apply.json"
-    try:
-        return -5 < time.time() - marker.stat().st_mtime < within
-    except OSError:
-        return False
+    folders = [root.parent.parent / "user-data", *([Path(os.environ["APPDATA"]) / "NAIA"] if os.environ.get("APPDATA") else [])]
+    for folder in folders:   # the app keeps its data in the second one when the first does not exist
+        try:
+            if -5 < time.time() - (folder / ".updates" / "apply.json").stat().st_mtime < within:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 class Resident:
@@ -193,6 +195,7 @@ class Server:
         self.jobs: OrderedDict[str, Job] = OrderedDict()
         self.queue: queue.Queue[Job | None] = queue.Queue()
         self.guard = threading.Lock()
+        self.setups: dict[str, Any] = {}   # session -> core.agent_setup_page.Setup
         self.resident = Resident()
         self.used = time.monotonic()
         self.stopping = threading.Event()
@@ -294,6 +297,12 @@ class Server:
     def page_url(self, session: str) -> str:
         return f"http://127.0.0.1:{self.port}/#{session}:{self.view_key(session)}"
 
+    def setup_key(self, session: str) -> str:
+        return hmac.new(self.key.encode(), b"setup:" + session.encode(), hashlib.sha256).hexdigest()
+
+    def setup_url(self, session: str) -> str:
+        return f"http://127.0.0.1:{self.port}/setup#{session}:{self.setup_key(session)}"
+
     def session(self, name: str) -> Any:
         from core.agent_session import Session, name_of
         name_of(SimpleNamespace(session=name))   # a name is part of a file name
@@ -355,16 +364,19 @@ class _Handler(BaseHTTPRequestHandler):
             if self.headers.get("Origin") or not hmac.compare_digest(given.encode(), owner.key.encode()):
                 return self._send(403, {"error": "key"})
             return self._control(owner, path[len("/control/"):])
-        from core import agent_page
-        if self.command == "GET" and path in agent_page.FILES:
-            kind, body = agent_page.FILES[path]
+        from core import agent_page, agent_setup_page
+        files = {**agent_page.FILES, **agent_setup_page.FILES}
+        if self.command == "GET" and path in files:
+            kind, body = files[path]
             return self._send(200, body.encode("utf-8"), kind)
-        if path.startswith("/page/"):
+        if path.startswith(("/page/", "/setup-page/")):
             session, _, given = (self.headers.get("X-NAIA-Page") or "").partition(":")
-            origin = self.headers.get("Origin")
-            if (origin not in (None, f"http://127.0.0.1:{owner.port}")
-                    or not hmac.compare_digest(given.encode(), owner.view_key(session).encode())):
+            origin, setup = self.headers.get("Origin"), path.startswith("/setup-page/")
+            wanted = owner.setup_key(session) if setup else owner.view_key(session)
+            if origin not in (None, f"http://127.0.0.1:{owner.port}") or not hmac.compare_digest(given.encode(), wanted.encode()):
                 return self._send(403, {"error": "key"})
+            if setup:
+                return self._send(*agent_setup_page.answer(owner, session, self.command, path[len("/setup-page/"):], self._body))
             status, body, kind = agent_page.answer(owner, session, self.command, path[len("/page/"):])
             return self._send(status, body, kind)
         self._send(404, {"error": "not found"})
@@ -388,6 +400,9 @@ class _Handler(BaseHTTPRequestHandler):
         if what == ("POST", "page"):
             owner.used = time.monotonic()
             return self._send(200, {"page": owner.page_url(str(self._body().get("session") or "default"))})
+        if what in {("POST", "setup"), ("POST", "setup", "wait")}:
+            from core import agent_setup_page
+            return self._send(*agent_setup_page.control(owner, what[1:], self._body()))
         if what == ("POST", "stop"):
             busy = owner.busy()
             if not busy:

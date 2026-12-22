@@ -450,6 +450,8 @@ class HeadlessSearchStateService:
                 context.runtime_paths.data_dir / "tags",
                 "runtime tag archive parquet",
             ))
+            directories.extend((folder / "tags", "shared tag archive parquet")   # Agent CLI 만
+                               for folder in getattr(context.runtime_paths, "shared_data_dirs", ()))
             directories.append((
                 context.runtime_paths.resource_path("data") / "tags",
                 "resource tag archive parquet",

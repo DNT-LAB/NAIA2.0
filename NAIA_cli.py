@@ -1,9 +1,13 @@
 """Agent-friendly command line entrypoint; uses the existing headless services."""
-from core.agent_link import main
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent
+if ROOT.name.lower() == "naia-backend":
+    sys.dont_write_bytecode = True   # a portable: an update replaces this folder and its Python as a whole
+
+from core.agent_runtime import main  # noqa: E402
 
 
 if __name__ == "__main__":
-    code = main()
-    from core.agent_tags import exit_after
-    exit_after(code)
-    raise SystemExit(code)
+    raise SystemExit(main(ROOT))

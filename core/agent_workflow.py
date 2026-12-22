@@ -108,11 +108,61 @@ def pipeline(params: dict[str, Any]) -> dict[str, Any]:
     if fixed:
         result["loaders"] = loaders
     if kind == "bypass":
+        # The app writes into the naia_* nodes; a size node nothing reads has no effect.
+        read = {str(value[0]) for node in graph.values() for value in _inputs(node).values() if _linked(value)}
+        result["filled_by_naia"] = ["prompt", "negative_prompt", *(
+            ["width", "height"] if {str(node_map.get(key)) for key in ("width_primitive", "height_primitive")} <= read else []), "seed"]
         samplers = _samplers(graph)
         result["fixed_by_workflow"] = {
             key: _inputs(samplers[0][1]).get(name) for key, name in _SAMPLER_INPUTS.items()
             if len(samplers) == 1 and not isinstance(_inputs(samplers[0][1]).get(name), (list, type(None)))}
     return result
+
+
+def unused_preset_values(active: dict[str, Any], preset: dict[str, Any]) -> list[str]:
+    """Settings of a chosen preset that this workflow replaces with other values of its own."""
+    own = dict(active.get("fixed_by_workflow") or {})
+    if active["model_from"] == "workflow node":
+        own["model"] = active["model"]
+    return [key for key in ("model", "steps", "cfg_scale", "sampler", "scheduler")
+            if preset.get(key) not in (None, "") and own.get(key) is not None and own[key] != preset[key]]
+
+
+def guide(active: dict[str, Any]) -> list[str]:
+    """What an agent has to know before it changes a setting on this workflow. Empty for the built-in graphs."""
+    if active["workflow"] == "default":
+        return []
+    once = "They are for that call only. To change it for good: `workflow set-model <file>` shows the plan; add --apply only if the user agrees."
+    if active["workflow"] == "custom":
+        fixed = active["model_from"] == "workflow node"
+        return ["The user's own ComfyUI graph is in use. NAIA fills in the prompt, negative prompt, size, seed, steps, CFG, sampler and scheduler"
+                + ("; the model stays as the graph has it, so a preset's model is not used." if fixed else " and the model.")
+                + " Everything else in the graph (LoRAs, upscalers, extra nodes) stays as the user made it.",
+                *(["Do not pass --model unless the user asks for another model. " + once] if fixed else [])]
+    sized = "width" in active["filled_by_naia"]
+    settable = [option for option, key in (("--steps", "steps"), ("--cfg", "cfg_scale")) if key in active["fixed_by_workflow"]]
+    refused = [option for option in ("--steps", "--cfg") if option not in settable]
+    if len(active["loaders"]) == 1:
+        settable.insert(0, "--model")
+    else:
+        refused.insert(0, "--model")
+    lines = [
+        "The user's own ComfyUI graph is in use as it is (Bypass). NAIA fills in only the prompt, the negative prompt"
+        + (", the size" if sized else "") + " and the seed. Model, LoRAs, steps, CFG, sampler and scheduler come from the graph: "
+        "see `model` and `fixed_by_workflow`.",
+        "So another preset changes the prompt parts (prefix, postfix, tag filters)" + (", the negative prompt and the size" if sized else " and the negative prompt")
+        + ", not the model or the sampling. If the user wants a preset's own model and sampling, tell them this and offer "
+        "`generate --workflow default`, which uses the built-in graph for that call."]
+    if not sized:
+        lines.append("The graph does not read NAIA's size, so --width and --height have no effect.")
+    if settable:
+        lines.append(f"{', '.join(settable)} would change the user's graph values. Pass them only if the user asks. " + once)
+    if refused:
+        lines.append(f"{', '.join(refused)}: refused on this graph, because it does not have exactly one place for the value.")
+    if active["fixed_by_workflow"].get("cfg_scale") == 1:
+        lines.append("CFG is 1: ComfyUI then normally ignores the negative prompt. Leave unwanted things out of the prompt itself "
+                     "(for random prompts with --exclude) instead of adding them to --negative.")
+    return lines
 
 
 def _sync_ui(graph_ui: Any, node_id: str, old: Any, new: Any) -> None:
@@ -244,7 +294,7 @@ def status(context: Any, preset: tuple[str, dict[str, Any]] | None = None) -> di
     if preset_row:
         places += [(f"workflow in preset {preset_row['name']}", model) for model in preset_row.get("workflow_models", [])]
     different = [{"place": place, "model": model} for place, model in places if model != active["model"]]
-    return {"in_use": active, "parameters_model": params.get("model"), "remembered": remembered, "preset": preset_row,
+    return {"in_use": active, "guide": guide(active), "parameters_model": params.get("model"), "remembered": remembered, "preset": preset_row,
             "consistent": not different, "different": different,
             "note": "in_use.model is what will be sent. uploaded_as is only the name of the uploaded file; it does not follow "
                     "later model changes. `workflow set-model <file>` changes every place at once."}

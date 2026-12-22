@@ -38,6 +38,7 @@ def _data_roots(context: WebSessionContext) -> list[Path]:
     runtime_paths = getattr(context, "runtime_paths", None)
     if runtime_paths is not None:
         roots.append(Path(runtime_paths.data_dir))
+        roots.extend(getattr(runtime_paths, "shared_data_dirs", ()))   # Agent CLI 만
     roots.append(Path(context.repo_root) / "data")
     return roots
 

@@ -26,6 +26,11 @@ class AgentSetupTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.paths = RuntimePaths(self.root, self.root, self.root / "user", False)
+        # The developer's own NAIA folders would lend their data; these tests are about a PC without any.
+        for name, nothing in (("_candidates", []), ("_pins", {})):
+            alone = patch(f"core.agent_profile.{name}", return_value=nothing)
+            alone.start()
+            self.addCleanup(alone.stop)
 
     def test_catalogs_in_empty_environment_are_offline_and_do_not_create_user_data(self):
         with patch("urllib.request.urlopen", side_effect=AssertionError("Unexpected network")):

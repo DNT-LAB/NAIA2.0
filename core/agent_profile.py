@@ -6,11 +6,14 @@ One rule decides the folder for every command, and every result names it. Order:
   3. the folder saved with `profile use <path>` (kept per program folder)
   4. the `user-data` next to the portable that contains this program
   5. %APPDATA%/NAIA
+Settings, presets and credentials come from that folder only. The large read-only data (tag archive, event map) is shared:
+if the folder lacks it, another NAIA folder on this PC lends its copy before anything is downloaded (`data_folders`).
 Reading a profile never writes to it: a command works on a private copy of the settings built by `mirror_settings`.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -46,11 +49,7 @@ def _pin_file(env: Mapping[str, str]) -> Path:
 
 
 def _pins(env: Mapping[str, str]) -> dict[str, str]:
-    try:
-        data = json.loads(_pin_file(env).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    pins = data.get("profiles") if isinstance(data, dict) else None
+    pins = _settings(env).get("profiles")
     return {str(key): str(value) for key, value in pins.items()} if isinstance(pins, dict) else {}
 
 
@@ -76,6 +75,55 @@ def _candidates(project_root: Path, env: Mapping[str, str]) -> list[Path]:
              project_root / "user-data", _default_root(env)]
     unique = {os.path.normcase(str(path.resolve())): path.resolve() for path in found if path is not None}
     return [path for path in unique.values() if _used(path)]
+
+
+def _user_data_of(path: str | Path) -> Path:
+    """A portable's own folder (with NAIA.exe) stands for the user-data inside it."""
+    root = Path(path).expanduser().resolve()
+    return root / "user-data" if not _used(root) and _used(root / "user-data") else root
+
+
+def _settings(env: Mapping[str, str]) -> dict[str, Any]:
+    try:
+        data = json.loads(_pin_file(env).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def data_folders(paths: RuntimePaths, *, env: Mapping[str, str] | None = None) -> list[tuple[Path, str]]:
+    """(`data` folder, whose it is), in the order they are read: this profile, other NAIA folders, the program folder."""
+    env = os.environ if env is None else env
+    saved = _settings(env).get("data_folders")
+    named = [Path(str(item)) for item in saved] if isinstance(saved, list) else []
+    others = [*named, *(Path(value) for value in _pins(env).values()), *_candidates(paths.project_root, env)]
+    rows = [(paths.data_dir, "profile"), *((root / "data", "other_profile") for root in others),
+            (paths.project_root / "data", "program_folder")]
+    unique: dict[str, tuple[Path, str]] = {}
+    for folder, whose in rows:
+        if whose == "profile" or folder.is_dir():
+            unique.setdefault(os.path.normcase(str(folder.resolve())), (folder, whose))
+    return list(unique.values())
+
+
+def share_data(path: str, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """`profile share <folder>`: a NAIA folder elsewhere on this PC whose large data may be read."""
+    env = os.environ if env is None else env
+    root = _user_data_of(path)
+    if not (root / "data").is_dir():
+        raise ProfileError("profile_not_found", "Not a NAIA folder: it has no data folder", {"user_data": str(root)})
+    settings = _settings(env)
+    folders = [str(item) for item in settings.get("data_folders") or [] if os.path.normcase(str(item)) != os.path.normcase(str(root))]
+    _write_settings({**settings, "version": 1, "data_folders": [str(root), *folders]}, env)
+    return {"data_folders": [str(root), *folders], "note": "Only its tag archive and event map are read. Settings still come from the profile."}
+
+
+def _write_settings(settings: dict[str, Any], env: Mapping[str, str]) -> None:
+    file = _pin_file(env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    temporary = file.with_name(f"{file.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, file)
 
 
 def resolve(args: Any = None, *, env: Mapping[str, str] | None = None) -> tuple[RuntimePaths, str]:
@@ -114,6 +162,40 @@ def describe(args: Any, *, env: Mapping[str, str] | None = None) -> dict[str, An
             record["warning"] = ("No profile was selected, so this is the default folder. Other NAIA folders with their own "
                                  "presets and settings exist. Pass --user-data, or save the choice with `profile use <path>`.")
     return record
+
+
+def label_of(root: Path, project_root: Path, env: Mapping[str, str]) -> str:
+    """The name of a NAIA folder for the user."""
+    def same(other: Path) -> bool:
+        return os.path.normcase(str(root.resolve())) == os.path.normcase(str(other.resolve()))
+    if same(_default_root(env)):
+        return "설치판 기본 폴더"
+    if same(project_root / "user-data"):
+        return "개발 폴더"
+    return root.parent.name if root.name.lower() == "user-data" else root.name
+
+
+def folders(args: Any, *, env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """The NAIA folders the user can choose from. Only one if the caller named it (--user-data or the environment)."""
+    env = os.environ if env is None else env
+    paths, source = resolve(args, env=env)
+    roots = [paths.user_root]
+    if source not in {"argument", "environment"}:
+        known = _candidates(paths.project_root, env)
+        roots = ([paths.user_root] if source != "default" or _used(paths.user_root) or not known else []) + known
+    rows: dict[str, dict[str, Any]] = {}
+    for root in roots:
+        file = root / "save" / "app_settings.json"
+        saved = file.stat().st_mtime if file.is_file() else None
+        rows.setdefault(os.path.normcase(str(root.resolve())), {
+            "path": str(root), "label": label_of(root, paths.project_root, env), "time": saved,
+            "saved": datetime.fromtimestamp(saved).strftime("%Y-%m-%d %H:%M") if saved else None,
+            "in_use": source != "default" and root == paths.user_root})
+    latest = max(rows.values(), key=lambda row: row["time"] or 0)
+    for row in rows.values():
+        row["last_used"] = len(rows) > 1 and row is latest and bool(row.pop("time"))
+        row.pop("time", None)
+    return sorted(rows.values(), key=lambda row: (not row["in_use"], not row["last_used"]))
 
 
 def app_state(paths: RuntimePaths) -> dict[str, Any]:
@@ -181,13 +263,11 @@ def mirror_settings(source: RuntimePaths, private: RuntimePaths, mode: str) -> N
 
 
 def tag_archive(paths: RuntimePaths) -> tuple[Path, list[Path], str]:
-    """(folder, files, where) of the tag archive this profile uses. The program folder is only the fallback."""
-    folder = paths.data_dir / "tags"
-    files = sorted(folder.glob("tags_*.parquet"))
-    if files:
-        return folder, files, "profile"
-    fallback = paths.project_root / "data" / "tags"
-    return fallback, sorted(fallback.glob("tags_*.parquet")), "program_folder"
+    """(folder, files, where) of the one tag archive that is read: the profile's own, else the fullest other copy."""
+    found = [(folder / "tags", sorted((folder / "tags").glob("tags_*.parquet")), where) for folder, where in data_folders(paths)]
+    if found[0][1]:
+        return found[0]
+    return max(found, key=lambda row: len(row[1]))   # the first of equals
 
 
 def _archive_stat(folder: Path) -> dict[str, tuple[int, int, int]]:
@@ -223,8 +303,9 @@ def status(args: Any, *, env: Mapping[str, str] | None = None) -> dict[str, Any]
                      for root in _candidates(paths.project_root, env)],
         "tag_archive": {"directory": str(folder), "source": where, "files": len(files),
                         "bytes": sum(row[0] for row in mine.values()),
-                        "authority": "Searches read only this directory; other copies are never read or merged."},
+                        "authority": "Searches read only this directory. Another copy is read instead only if this profile has none; copies are never merged."},
         "other_tag_archives": copies,
+        "shared_data_order": [str(folder) for folder, _ in data_folders(paths, env=env)],
     }
     if copies:
         result["note"] = ("Other copies belong to other NAIA folders. The CLI never deletes them; ask the user before "
@@ -240,17 +321,13 @@ def save_choice(path: str | None, *, env: Mapping[str, str] | None = None) -> di
     if path is None:
         previous = pins.pop(_key(base.project_root), None)
     else:
-        root = Path(path).expanduser().resolve()
+        root = _user_data_of(path)
         if not _used(root):
             raise ProfileError("profile_not_found", "Not a NAIA user-data folder (no save/app_settings.json and no data/tags)",
                                {"user_data": str(root)})
         previous = pins.get(_key(base.project_root))
         pins[_key(base.project_root)] = str(root)
     if path is not None or previous is not None:
-        file = _pin_file(env)
-        file.parent.mkdir(parents=True, exist_ok=True)
-        temporary = file.with_name(f"{file.name}.{os.getpid()}.tmp")
-        temporary.write_text(json.dumps({"version": 1, "profiles": pins}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary, file)
+        _write_settings({**_settings(env), "version": 1, "profiles": pins}, env)
     return {"program_folder": str(base.project_root), "saved": None if path is None else str(root), "previous": previous,
             "note": "Applies to CLI calls from this program folder that do not pass --user-data."}

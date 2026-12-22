@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 from pathlib import Path
+import socket
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -49,8 +50,20 @@ def _verified(source: Any) -> dict[str, str]:
     return {mode: str(data.get(key + "_last_verified") or "") for mode, key in KEYS.items()} if isinstance(data, dict) else {}
 
 
+def _listening(url: str) -> bool:
+    """Is the port of an address on this PC open? Windows needs 2 s per attempt to report a closed one; an open one takes 1 ms."""
+    parts = urlsplit(url if "://" in url else "http://" + url)
+    try:
+        socket.create_connection((parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)), timeout=0.4).close()
+        return True
+    except OSError:
+        return False
+
+
 def _answers(mode: str, value: str) -> bool:
     from core import api_verification
+    if mode != "NAI" and _place(value)["on_this_pc"] and not _listening(value):
+        return False
     check = {"NAI": api_verification.verify_nai_token, "WEBUI": api_verification.verify_webui_url,
              "COMFYUI": api_verification.verify_comfyui_url}[mode]
     try:
@@ -115,18 +128,52 @@ def _question(rows: list[dict[str, Any]], last: str | None, suggested: str | Non
     return " ".join([*facts, "이번에는 무엇으로 만들까요? (" + ", ".join(dict.fromkeys(first + names)) + ")"])
 
 
+def picked(session: Any, mode: str, args: Any = None) -> tuple[str | None, str | None]:
+    """(preset, model) chosen for this engine; None = as in the app. With --preset or --app-preset in `args`: as if that were chosen.
+
+    A model belongs to the preset it was chosen for: another preset brings its own.
+    """
+    preset, model = ((session.data.get(key) or {}).get(mode) for key in ("presets", "models"))
+    if args is not None and (args.preset or args.app_preset):
+        wanted = None if args.app_preset else args.preset
+        return wanted, model if wanted == preset else None
+    return preset, model
+
+
 def choose(args: Any, source: Any, session: Any) -> dict[str, Any]:
-    """`connections use <engine> [--model X]`: remember the user's answer for this session. The app is not changed."""
-    models = dict(session.data.get("models") or {})
+    """`connections use <engine> [--preset P] [--model X]`: remember the user's answer for this session. The app is not changed."""
+    if args.preset:
+        from core import agent_presets
+        from core.agent_session import SessionError
+        import difflib
+        known = [row["name"] for row in agent_presets.names(source, args.engine)]
+        if args.preset not in known:
+            raise SessionError("preset_not_found", f"{args.engine} has no preset {args.preset}",
+                               {"similar": difflib.get_close_matches(args.preset, known, 8, 0.4), "latest": known[:8]})
+    preset, model = picked(session, args.engine, args)
+    presets, models = ({key: value for key, value in (session.data.get(name) or {}).items() if key != args.engine}
+                       for name in ("presets", "models"))
+    if preset:
+        presets[args.engine] = preset
+    if model:
+        models[args.engine] = model
     if args.model:
         model = args.model
         if args.engine == "NAI":
             from core.agent_setup import resolve_model
             model = "nai:" + resolve_model(source, model)
         models[args.engine] = model
-    chosen = session.choose(engine=args.engine, models=models)
+    chosen = session.choose(engine=args.engine, models=models, presets=presets)
     return {"session": session.name, **chosen,
-            "note": "Used by later commands of this session that do not pass --mode or --model. The app's settings are unchanged."}
+            "note": "Used by later commands of this session that do not pass --mode, --preset or --model. The app's settings are unchanged."}
+
+
+def undecided(args: Any, source: Any, session: Any) -> list[str]:
+    """What only the user can settle before a generation: which NAIA folder, which engine. Contacts nothing."""
+    open_questions = ["profile"] if agent_profile.describe(args).get("other_profiles") else []
+    if not args.mode and session.data.get("engine") not in ENGINES and sum(map(bool, credentials(source).values())) != 1:
+        open_questions.append("engine")
+    return open_questions
 
 
 def settle(args: Any, source: Any, session: Any) -> tuple[str, str]:

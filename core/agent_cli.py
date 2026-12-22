@@ -7,8 +7,9 @@ settings the app last saved; they do not define the full feature boundary.
 
 Start a task with `setup`: it says which image engine (NovelAI, WebUI, ComfyUI) would be used and lists everything
 missing, each with a question for the user (`ask`) and the command to run on their answer (`then`). When several engines
-are set up and the user did not name one, ask them; `connections use <engine>` remembers the answer. Any setup error has
-the same `needs` list and `resume`, the stopped command.
+are set up and the user did not name one, ask them; `connections use <engine> [--preset NAME]` remembers the answer. Any setup error has
+the same `needs` list and `resume`, the stopped command. While something is undecided `setup` also opens a page in the user's
+browser where they can choose by clicking; `setup --wait` returns as soon as they did.
 
 Every result names the NAIA folder it used (`profile`). See `profile` and `workflow status`
 first when a model, preset or workflow is not the expected one. Typical flow:
@@ -91,8 +92,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--log", help="Append service diagnostics (secrets removed) to this .log or .txt file")
     commands = p.add_subparsers(dest="command", required=True)
     profile = commands.add_parser("profile", help="Show which NAIA folder is used and why; save or clear the choice")
-    profile.add_argument("action", choices=["status", "use", "clear"], nargs="?", default="status")
-    profile.add_argument("path", nargs="?", default="", help="use: the user-data folder to use from now on")
+    profile.add_argument("action", choices=["status", "use", "clear", "share"], nargs="?", default="status")
+    profile.add_argument("path", nargs="?", default="", help="use: the NAIA folder to work in from now on. share: a NAIA folder "
+                         "elsewhere whose tag archive and event map may be read, so they are not downloaded again")
     p.add_argument("--no-server", action="store_true", help="Run in this process instead of the resident CLI server")
     p.add_argument("--no-wait", action="store_true", help="Return a job id at once; `jobs <id>` has the answer")
     jobs = commands.add_parser("jobs", help="Commands the CLI server ran or is running; with an id, its full answer")
@@ -108,7 +110,15 @@ def parser() -> argparse.ArgumentParser:
     connections.add_argument("action", choices=["status", "use"], nargs="?", default="status")
     connections.add_argument("engine", choices=["", "NAI", "WEBUI", "COMFYUI"], nargs="?", default="")
     connections.add_argument("--model", help="use: also remember this model for the engine")
-    setup = commands.add_parser("setup", help="Everything the engine still needs, in one answer, with the questions for the user. Installs nothing")
+    connections.add_argument("--preset", help="use: also remember this preset for the engine, with its own model, size and sampling")
+    connections.add_argument("--app-preset", action="store_true", help="use: follow the app's current preset again")
+    setup = commands.add_parser("setup", help="Everything the engine still needs, in one answer, with the questions for the user, and a "
+                                              "page where they can answer by clicking (it opens by itself while something is undecided). Installs nothing")
+    setup.add_argument("--wait", action="store_true", help="Wait up to 90 seconds until the user answered on the page or in the app")
+    setup.add_argument("--page", action="store_true", help="Open the page even if nothing is undecided, to change the choice")
+    setup.add_argument("--no-open", action="store_true", help="Only return the page's address, do not open the browser")
+    for option, kind in (("--every-model", {"action": "store_true"}), ("--app-preset", {"action": "store_true"}), ("--preset", {})):
+        setup.add_argument(option, help=argparse.SUPPRESS, **kind)   # the setup page's previews
     for sub in (connections, setup):
         sub.add_argument("--check", action="store_true", help="Also contact NovelAI and addresses on other computers")
     session = commands.add_parser("session", help="What this conversation keeps: engine, results (r1..), images (g1..)")
@@ -191,7 +201,7 @@ def parser() -> argparse.ArgumentParser:
     composing = []
     for name in ("random", "generate"):
         sub = commands.add_parser(name, help="Compose a parquet prompt" if name == "random" else "Generate and save one image")
-        sub.add_argument("--preset", help="Omit to use the app's current preset and settings; override only for a deliberate change")
+        sub.add_argument("--preset", help="Omit to use the preset chosen for this session, or else the app's current preset and settings")
         sub.add_argument("--query", default="", help="Existing search syntax: comma AND, {a|b} OR, *exact; not ratings")
         sub.add_argument("--count", type=int, default=1, help="Number of different prompts/images (random: 1..100, generate: 1..50)")
         sub.add_argument("--negative", help="Override the preset negative, including an empty string")
@@ -237,7 +247,7 @@ _POSITIONALS = {"tags": ("query",), "search": ("query",), "event-map": ("action"
                 "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "jobs": ("job",),
                 "server": ("action",), "page": (), "inspect": ("image",), "wildcards": ("name",)}
 _DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "server": "status"}
-_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open"}
+_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset"}
 
 
 def parse_args(argv=None):
@@ -398,6 +408,7 @@ def isolated_session(args, secrets: list[str]):
 
     @dataclass(frozen=True)
     class SessionPaths(RuntimePaths):
+        shared_data_dirs = tuple(folder for folder, whose in agent_profile.data_folders(source) if whose == "other_profile")
         borrowed_data = True   # a CLI command never writes the bundled dictionaries into the user's folder
 
         def writable_dir(self, name):
@@ -717,6 +728,14 @@ def generation_cost(context, params, mode):
             "note": "Local estimate only. Zero requires eligible Opus access and available free usage; otherwise anlas_if_paid applies. Actual provider billing may differ."}
 
 
+def use_chosen_preset(args, store, name):
+    """The preset the user chose for this session, as if --preset had been given."""
+    if name and name not in store.preset_options():
+        raise CliError("preset_not_found", f"The preset chosen for this session no longer exists: {name}",
+                       {"then": ["connections", "use", args.mode, "--app-preset"], "or": ["connections", "use", args.mode, "--preset", "<name>"]})
+    args.preset = name
+
+
 def app_or_preset_settings(context, source, args, store):
     """Settle the settings of one request, in the app's order.
 
@@ -884,10 +903,15 @@ def execute(context, source, args, secrets=(), session=None):
             selected = select_preset(context, args.name)
             return {"mode": args.mode, "preset": selected, "current_preset": current,
                     **preset_summary(store, selected, current), "data": store.read_preset_data(selected, store.mode())}
-        names = store.preset_options()
-        return {"mode": args.mode, "current_preset": current, "presets": names,
-                "items": [preset_summary(store, name, current) for name in names],
-                "selection_help": "Omit --preset to use the user's current preset; only override settings you have a reason to change."}
+        from core import agent_connections, agent_presets
+        changed = {row["name"]: row["modified"] for row in agent_presets.names(source, args.mode)}
+        order = {name: place for place, name in enumerate(changed)}
+        names = sorted(store.preset_options(), key=lambda name: order.get(name, len(order)))
+        return {"mode": args.mode, "current_preset": current, "presets": names, "order": "last used in the app first",
+                "chosen_for_this_session": agent_connections.picked(session, args.mode)[0] if session is not None else None,
+                "items": [{**preset_summary(store, name, current), "modified": changed.get(name)} for name in names],
+                "selection_help": "Omit --preset to use the user's current preset; only override settings you have a reason to change. "
+                                  f"To keep one for this session: connections use {args.mode} --preset NAME"}
     if args.command == "tags":
         from app.backend.server.autocomplete_commands import search_kr_tags
         from core import agent_tags
@@ -906,9 +930,13 @@ def execute(context, source, args, secrets=(), session=None):
         import numpy as np
         random.seed(args.random_seed)
         np.random.seed(args.random_seed % (2**32))
+    chosen_model = None
+    if session is not None and not args.preset:
+        from core import agent_connections
+        chosen_preset, chosen_model = agent_connections.picked(session, args.mode)
+        use_chosen_preset(args, store, chosen_preset)
     selected, saved, settings = app_or_preset_settings(context, source, args, store)
-    chosen_model = ((session.data.get("models") or {}).get(args.mode) if session is not None else None)
-    if chosen_model and not args.model and not args.preset:
+    if chosen_model and not args.model:
         args.model = chosen_model
     if args.command == "generate" and args.workflow != "current" and args.mode != "COMFYUI":
         raise CliError("invalid_arguments", "--workflow is for --mode COMFYUI")
@@ -941,6 +969,10 @@ def execute(context, source, args, secrets=(), session=None):
                 raise CliError("model_mode_mismatch", message, comfy_needs(context))
             warnings.append(message)
         params.update(patched)
+        unused = agent_workflow.unused_preset_values(pipeline, saved) if args.preset else []
+        if unused:
+            warnings.append(f"The preset's {', '.join(unused)} not used: the user's workflow sets them itself (see `workflow`). "
+                            "--workflow default uses them, for that call.")
     composed = args.command == "random" or args.random
     rows, info = draw_rows(context, source, args) if composed else ([None] * args.count, {})
     base = {"mode": args.mode, "preset": selected, "settings": settings}
@@ -1136,33 +1168,74 @@ def uses_profile(args):
 
 def session_command(session, args):
     if args.action == "clear":
-        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models")] and data.update(results=[], images=[]))
+        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models", "presets")] and data.update(results=[], images=[]))
     return {"session": session.name, "engine": session.data.get("engine"), "models": session.data.get("models") or {},
-            "results": session.data["results"], "images": session.data["images"]}
+            "presets": session.data.get("presets") or {}, "results": session.data["results"], "images": session.data["images"]}
 
 
 def setup_command(source, args, session):
-    from core import agent_connections, agent_setup
+    from core import agent_connections, agent_profile, agent_setup
     evidence = agent_connections.evidence(source, check=args.check)
+    needs = []
+    if agent_profile.describe(args).get("other_profiles"):
+        needs.append(agent_setup.profile_need(agent_profile.folders(args)))
     if args.engine_from in {"default", "app_last_used"} and sum(row["configured"] for row in evidence["engines"]) != 1:
-        raise agent_setup.engine_needed(evidence)
-    pipeline = None
-    if args.mode == "COMFYUI":
-        from core import agent_workflow
-        with isolated_session(args, []) as (context, _):
-            pipeline = agent_workflow.pipeline(context.remote_params)
-    return {**agent_setup.overview(source, args.mode, evidence, workflow=pipeline,
-                                   session_model=(session.data.get("models") or {}).get(args.mode)),
-            "engine_from": args.engine_from, "workflow": pipeline}
+        needs.append(agent_setup.engine_need(evidence))
+    if needs:
+        code = "engine_choice_required" if needs[0]["id"] == "engine" else "profile_selection_required"
+        raise agent_setup.SetupRequired(code, "The user has to choose first. Ask every question in `needs`, then run `then` in this order.",
+                                        {"requires_user_input": True, "needs": needs, "evidence": evidence})
+    from core.agent_workflow import guide
+    chosen, model = agent_connections.picked(session, args.mode, args)
+    settings, pipeline, saved_model = request_settings(args, chosen, model)
+    rules = guide(pipeline) if pipeline else []
+    return {**agent_setup.overview(source, args.mode, evidence, workflow=pipeline, session_model=model or saved_model,
+                                   most_models=100000 if args.every_model else 40),
+            "engine_from": args.engine_from, "settings": settings, "workflow": pipeline,
+            **({"workflow_guide": rules} if rules else {}), "presets": agent_setup.recent_presets(source, args.mode, chosen)}
+
+
+def request_settings(args, chosen, model):
+    """(what a generation without further options would use, the ComfyUI pipeline or None, the model a chosen preset brings)."""
+    from core import agent_workflow
+    from core.prompt_engineering_settings import get_prompt_engineering_store
+    with isolated_session(args, []) as (context, source):
+        store = get_prompt_engineering_store(context)
+        use_chosen_preset(args, store, chosen)
+        preset, saved, origin = app_or_preset_settings(context, source, args, store)
+        if model and args.mode == "NAI":
+            from core.agent_setup import resolve_model
+            model = resolve_model(source, model)   # stored as nai:<key>
+        params, pipeline = {"model": model} if model else {}, None
+        if args.mode == "COMFYUI":
+            agent_workflow.select(context, "current")
+            params.update(agent_workflow.patch_request(context.remote_params, params))
+            pipeline = agent_workflow.pipeline({**context.remote_params, **params})
+        # The app's own request builder fills in what was never saved, as for a real generation; nothing is queued.
+        from core.headless_generation_service import HeadlessGenerationService
+        params = HeadlessGenerationService(context)._normalized_params({"prompt": "", "overrides": params}, args.mode, "")
+        if pipeline:
+            params.update({**pipeline.get("fixed_by_workflow", {}), "model": pipeline["model"]})
+        if args.mode != "NAI" and is_nai_model(context, params.get("model")):
+            params["model"] = None   # the default of a profile that was never set up for this engine
+            if pipeline:
+                pipeline["model"] = None
+        settings = {"preset": preset, "from": origin["from"],
+                    **{key: params.get(key) for key in ("model", "width", "height", "steps", "cfg_scale", "sampler", "scheduler")}}
+        if args.mode == "NAI":
+            cost = generation_cost(context, params, "NAI")
+            settings.update(anlas=cost["anlas"], anlas_if_paid=cost["anlas_if_paid"])
+        return settings, pipeline, saved.get("model") if chosen else None
 
 
 def dispatch(args, secrets, record):
     """Run one parsed command. `record` is the profile record that goes with the answer."""
     from core import agent_profile
     if args.command == "profile":
-        if args.action == "use" and not args.path:
-            raise CliError("invalid_arguments", "profile use needs a folder")
+        if args.action in {"use", "share"} and not args.path:
+            raise CliError("invalid_arguments", f"profile {args.action} needs a folder")
         return (agent_profile.status(args) if args.action == "status"
+                else agent_profile.share_data(args.path) if args.action == "share"
                 else agent_profile.save_choice(args.path if args.action == "use" else None))
     if args.command == "inspect":
         from core.agent_image import inspect

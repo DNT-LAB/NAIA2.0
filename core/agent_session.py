@@ -1,4 +1,4 @@
-"""What one CLI conversation keeps between commands: chosen engine and model, results (r1..) and images (g1..).
+"""What one CLI conversation keeps between commands: chosen engine, preset and model, results (r1..) and images (g1..).
 
 A small JSON file per session name, so it works with or without the resident server and survives a restart. A result is
 kept as its conditions, not as posts: it is evaluated again when used. No credentials are ever written here.
@@ -92,7 +92,7 @@ class Session:
             for key, value in values.items():
                 data.pop(key, None) if value is None else data.__setitem__(key, value)
         self.update(change)
-        return {key: self.data.get(key) for key in ("engine", "models")}
+        return {key: self.data.get(key) for key in ("engine", "models", "presets")}
 
     def add(self, group: str, row: dict[str, Any]) -> str:
         """Store one row under the next free id; ids are not used twice in a session."""

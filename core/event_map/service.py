@@ -110,6 +110,7 @@ def default_roots(context: Any) -> list[Path]:
             roots.append(Path(runtime_paths.data_dir))
         except Exception:
             pass
+    roots.extend(getattr(runtime_paths, "shared_data_dirs", ()))   # Agent CLI: 이 PC 의 다른 NAIA 폴더(앱에는 없다)
     repo_root = getattr(context, "repo_root", None)
     if repo_root:
         roots.append(Path(repo_root) / "data")

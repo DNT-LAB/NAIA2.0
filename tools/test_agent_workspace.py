@@ -536,7 +536,8 @@ class Workspace(unittest.TestCase):
         self.assertEqual(prepare.call_count, 2)
 
     def test_missing_event_map_asks_for_the_download(self):
-        error = self.fails("asset_setup_required", "event-map", "explore", "--pins", "reading")
+        with patch.object(agent_profile, "_candidates", return_value=[self.data]):   # no other NAIA folder has it either
+            error = self.fails("asset_setup_required", "event-map", "explore", "--pins", "reading")
         self.assertEqual(error["details"]["items"][0]["id"], "event_map")
 
     def test_json_requests_take_the_new_commands(self):

@@ -48,7 +48,9 @@ def archive_files(source: Any, given: list[str]) -> tuple[list[Path], dict[str, 
         from core.agent_setup import asset_catalog, request_assets
         request_assets(asset_catalog(source, archives_only=True), ["tag_archive"], request={"command": "search"})
     record = {"source": where, "directory": str(folder), "files": len(files)}
-    if where == "program_folder":
+    if where == "other_profile":
+        record["note"] = "This profile has no tag archive; it is read from another NAIA folder on this PC. Nothing was copied."
+    elif where == "program_folder":
         record["warning"] = "This profile has no tag archive; the copy in the program folder was used and may be older."
     return files, record
 

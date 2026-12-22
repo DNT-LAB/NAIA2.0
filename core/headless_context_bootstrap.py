@@ -40,10 +40,12 @@ def initialize_web_session_context(context: Any) -> None:
     # ⚠️ **여기서 불러야 한다.** `RuntimeInstallManager.initialize()` 는 아카이브
     #    다운로드를 시작할 때만 도는데(`start_archive_download`), 태그를 이미 받아 둔
     #    기존 사용자는 그 길을 다시 안 지난다 — 사전을 고쳐 배포해도 닿지 않았다.
+    # Agent CLI 는 남의 user-data 를 빌려 쓰므로 여기서 복사하지 않는다(프로그램 폴더의 원본을 읽는다).
     try:
         from core.runtime_install_manager import refresh_bootstrap_data_files
 
-        refresh_bootstrap_data_files(context.runtime_paths)
+        if not getattr(context.runtime_paths, "borrowed_data", False):
+            refresh_bootstrap_data_files(context.runtime_paths)
     except Exception as exc:  # noqa: BLE001 - 사전 갱신 실패가 기동을 막으면 안 된다
         print(f"[data] bootstrap refresh skipped: {exc}", flush=True)
 

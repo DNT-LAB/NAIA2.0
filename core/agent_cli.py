@@ -5,10 +5,18 @@ registered transports on a live backend, using that backend's state and credenti
 Convenience commands (all others) own a separate serverless session that starts from the
 settings the app last saved; they do not define the full feature boundary.
 
+Start a task with `setup`: it says which image engine (NovelAI, WebUI, ComfyUI) would be used and lists everything
+missing, each with a question for the user (`ask`) and the command to run on their answer (`then`). When several engines
+are set up and the user did not name one, ask them; `connections use <engine>` remembers the answer. Any setup error has
+the same `needs` list and `resume`, the stopped command.
+
 Every result names the NAIA folder it used (`profile`). See `profile` and `workflow status`
 first when a model, preset or workflow is not the expected one. Typical flow:
-  profile -> presets -> search "tag, tag" (or event-map narrow --include "tag, *tag" --exclude "tag")
+  setup -> presets -> search "tag, tag" (or event-map narrow --include "tag, *tag" --exclude "tag")
   -> generate --random --query "tag, tag" (or the same --include/--exclude) --count 4 --output out.png --dry-run -> without --dry-run
+A search or narrow result has a short name (r1); --from r1 continues it. `page` gives the user an address that shows this
+session's images. Commands run in a resident server that starts by itself; if a call is cut off, look at `jobs` and
+`session` before repeating it. Several conversations at once: give each its own --session NAME.
 Images carry their prompt, seed and model; read them back with `inspect <image>`.
 
 preset-sets is the read-only browser for the web UI's /의상 · /자세 · /표정 · /배경 popup: ready-made tag sets
@@ -35,6 +43,11 @@ import shutil
 import sys
 import tempfile
 from typing import Any
+import uuid
+
+# Set by core.agent_server only: resources that outlive a command, and the job being run.
+RESIDENT: Any = None
+JOB: Any = None
 
 
 class CliError(ValueError):
@@ -70,13 +83,36 @@ def parser() -> argparse.ArgumentParser:
     p = JsonParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--user-data", help="Existing NAIA user-data directory (default: see `profile`)")
     p.add_argument("--credentials-file", help="Existing secure_tokens.json; contents are never printed")
-    p.add_argument("--mode", choices=["NAI", "WEBUI", "COMFYUI"], help="Provider (default: NAI)")
+    p.add_argument("--mode", choices=["NAI", "WEBUI", "COMFYUI"],
+                   help="Image engine for this command (default: the session's choice, see `connections`)")
+    p.add_argument("--session", help="Name of the conversation whose engine choice, results and images are used "
+                                     "(default: NAIA_CLI_SESSION, or \"default\")")
     p.add_argument("--credential-env", help="Read a credential from this environment variable, without saving it")
     p.add_argument("--log", help="Append service diagnostics (secrets removed) to this .log or .txt file")
     commands = p.add_subparsers(dest="command", required=True)
     profile = commands.add_parser("profile", help="Show which NAIA folder is used and why; save or clear the choice")
     profile.add_argument("action", choices=["status", "use", "clear"], nargs="?", default="status")
     profile.add_argument("path", nargs="?", default="", help="use: the user-data folder to use from now on")
+    p.add_argument("--no-server", action="store_true", help="Run in this process instead of the resident CLI server")
+    p.add_argument("--no-wait", action="store_true", help="Return a job id at once; `jobs <id>` has the answer")
+    jobs = commands.add_parser("jobs", help="Commands the CLI server ran or is running; with an id, its full answer")
+    jobs.add_argument("job", nargs="?", default="")
+    jobs.add_argument("--cancel", action="store_true", help="Stop before the next image. The image being made is finished and kept")
+    server = commands.add_parser("server", help="The resident CLI server (starts by itself, ends after 30 idle minutes)")
+    server.add_argument("action", choices=["status", "stop"], nargs="?", default="status")
+    page = commands.add_parser("page", help="Address of a page on this PC that shows this session's images")
+    page.add_argument("--open", action="store_true", help="Also open it in the user's browser")
+    commands.add_parser("serve", help="(internal) run as the resident server")
+    connections = commands.add_parser("connections", help="Which engines (NAI, WEBUI, ComfyUI) are set up, which was used last, "
+                                                          "what answers now, and the question to ask; `use` remembers the answer")
+    connections.add_argument("action", choices=["status", "use"], nargs="?", default="status")
+    connections.add_argument("engine", choices=["", "NAI", "WEBUI", "COMFYUI"], nargs="?", default="")
+    connections.add_argument("--model", help="use: also remember this model for the engine")
+    setup = commands.add_parser("setup", help="Everything the engine still needs, in one answer, with the questions for the user. Installs nothing")
+    for sub in (connections, setup):
+        sub.add_argument("--check", action="store_true", help="Also contact NovelAI and addresses on other computers")
+    session = commands.add_parser("session", help="What this conversation keeps: engine, results (r1..), images (g1..)")
+    session.add_argument("action", choices=["show", "clear"], nargs="?", default="show")
     workflow = commands.add_parser("workflow", help="ComfyUI: show the workflow and model really used, list server models, change them")
     workflow.add_argument("action", choices=["status", "models", "use", "load", "set-model"], nargs="?", default="status")
     workflow.add_argument("target", nargs="?", default="", help="use: custom|bypass|default; load: file; set-model: model file name; models: filter")
@@ -178,8 +214,11 @@ def parser() -> argparse.ArgumentParser:
     for sub in (*composing, search, event_map):
         everything = sub is search
         sub.add_argument("--exclude", default="", help="Terms or tags to leave out")
-        sub.add_argument("--ratings", default="gsqe" if everything else "g",
-                         help="Allowed ratings, e.g. g or gsqe (default: %(default)s). The only way to filter by rating")
+        sub.add_argument("--ratings", help="Allowed ratings, e.g. g or gsqe (default: "
+                                           f"{'gsqe' if everything else 'g'}). The only way to filter by rating")
+        if not everything:
+            sub.add_argument("--from", dest="from_result", default="", metavar="RESULT",
+                             help="Continue a result of this session (r1, from search or event-map narrow): its conditions, plus any given here")
         sub.add_argument("--random-seed", type=int, help="Seed Python/NumPy prompt sampling separately from image seed")
         sub.add_argument("--no-permanent-exclude", action="store_true",
                          help="Do not apply the app's standing exclusion line (reported as permanent_exclude; never applied to --parquet)")
@@ -195,20 +234,24 @@ def parser() -> argparse.ArgumentParser:
 
 # Commands whose positional words come after the options in a JSON request.
 _POSITIONALS = {"tags": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
-                "workflow": ("action", "target"), "inspect": ("image",), "wildcards": ("name",)}
-_DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status"}
-_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude"}
+                "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "jobs": ("job",),
+                "server": ("action",), "page": (), "inspect": ("image",), "wildcards": ("name",)}
+_DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "server": "status"}
+_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open"}
 
 
 def parse_args(argv=None):
     args = _parse(argv)
-    args.mode_given = args.mode is not None
-    args.mode = args.mode or ("COMFYUI" if args.command == "workflow" else "NAI")
+    args.engine_from = "argument" if args.mode else None   # settled in respond(), where the session is known
+    if hasattr(args, "ratings"):
+        args.ratings_given = args.ratings is not None
+        args.ratings = args.ratings if args.ratings_given else ("gsqe" if args.command == "search" else "g")
     return args
 
 
 def _parse(argv):
     args = parser().parse_args(argv)
+    args.from_request = False
     if args.command != "run":
         return args
     try:
@@ -221,7 +264,7 @@ def _parse(argv):
     tokens = []
     request = dict(request)
     command = request.pop("command")
-    for key in ("user_data", "credentials_file", "credential_env", "mode", "log"):
+    for key in ("user_data", "credentials_file", "credential_env", "mode", "session", "log"):
         value = request.pop(key, getattr(args, key))
         if value is not None:
             tokens.extend(["--" + key.replace("_", "-"), str(value)])
@@ -236,6 +279,8 @@ def _parse(argv):
         tokens.extend([str(request.pop("action", "kinds")), str(request.pop("query", ""))])
     words = [str(request.pop(key, _DEFAULT_ACTIONS.get(command, "") if key == "action" else ""))
              for key in _POSITIONALS.get(command, ())]
+    if "from" in request and command in {"random", "generate", "event-map"}:
+        tokens.append("--from=" + str(request.pop("from")))
     for key, value in request.items():
         if key == "input" and command in {"call", "batch"} and isinstance(value, (dict, list)):
             value = json.dumps(value, ensure_ascii=False)
@@ -255,7 +300,9 @@ def _parse(argv):
             tokens.append("--" + key.replace("_", "-") + "=" + str(item))
     if words:
         tokens.extend(["--", *words])
-    return parser().parse_args(tokens)
+    given, args = args, parser().parse_args(tokens)
+    args.from_request, args.no_server, args.no_wait = True, given.no_server, given.no_wait
+    return args
 
 
 def check_log(args):
@@ -277,7 +324,13 @@ def validate(args):
                            + ", ".join("a query" if name == "query" else "--" + name for name in missing))
         if not 1 <= args.limit <= 500 or args.offset < 0:
             raise CliError("invalid_arguments", "--limit must be between 1 and 500 and --offset must not be negative")
+    if args.command == "jobs" and args.cancel and not args.job:
+        raise CliError("invalid_arguments", "jobs --cancel needs a job id")
+    if args.command == "connections" and (args.action == "use") != bool(args.engine):
+        raise CliError("invalid_arguments", "connections use needs NAI, WEBUI or COMFYUI")
     if args.command == "event-map":
+        if args.from_result and args.action != "narrow":
+            raise CliError("invalid_arguments", "--from is for event-map narrow, random and generate --random")
         need = EVENT_MAP_NEEDS.get(args.action)
         if need and not str(getattr(args, need)).strip():
             raise CliError("invalid_arguments", f"event-map {args.action} requires " + ("a word" if need == "query" else "--" + need))
@@ -310,10 +363,8 @@ def validate(args):
     if args.command == "generate":
         if args.prompt is not None and not args.prompt.strip():
             raise CliError("invalid_arguments", "--prompt must not be empty")
-        if args.prompt is not None and (args.parquet or args.query or args.exclude or args.include or args.pins or args.persons):
+        if args.prompt is not None and (args.parquet or args.query or args.exclude or args.include or args.pins or args.persons or args.from_result):
             raise CliError("invalid_arguments", "Parquet/search options require --random")
-        if args.workflow != "current" and args.mode != "COMFYUI":
-            raise CliError("invalid_arguments", "--workflow is for --mode COMFYUI")
         target = Path(args.output).expanduser().resolve()
         if target.suffix.lower() != ".png":
             raise CliError("invalid_arguments", "--output must be a .png path")
@@ -347,6 +398,8 @@ def isolated_session(args, secrets: list[str]):
 
     @dataclass(frozen=True)
     class SessionPaths(RuntimePaths):
+        borrowed_data = True   # a CLI command never writes the bundled dictionaries into the user's folder
+
         def writable_dir(self, name):
             # Large shared dictionaries, wildcards and rebuildable caches stay in
             # their normal locations. All settings/results use the private root.
@@ -380,6 +433,8 @@ def isolated_session(args, secrets: list[str]):
             from core.web_session_context import WebSessionContext
             context = WebSessionContext(runtime_paths=paths, token_manager=InMemoryTokenManager(values))
             context.agent_source_paths = source
+            if RESIDENT is not None:
+                RESIDENT.lend(context)
             # Read installed previews from persistent storage; panel preferences
             # remain private even though images live alongside them in Web mode.
             from core.artist_thumbnail_service import ArtistThumbnailService
@@ -393,13 +448,27 @@ def isolated_session(args, secrets: list[str]):
                 context.remote_params["comfyui_engine"] = "external"
             yield context, source
         finally:
-            if getattr(context, "event_map_service", None) is not None:
+            if RESIDENT is not None and context is not None:
+                RESIDENT.take_back(context)
+                forget_session(context, root)
+            elif getattr(context, "event_map_service", None) is not None:
                 context.event_map_service.close()   # the index is a mapped file; do not hold it past this call
             for key, value in before.items():
                 if value is None:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
+
+
+def forget_session(context, root):
+    """Things a finished process would have dropped: open connections and cached copies of the private presets."""
+    from core import prompt_engineering_settings as presets
+    comfy = getattr(getattr(context, "api_service", None), "comfyui_service", None)
+    if getattr(comfy, "_http", None) is not None:
+        comfy._http.close()
+    with presets._preset_data_cache_lock:
+        for path in [path for path in presets._preset_data_cache if path.is_relative_to(root)]:
+            del presets._preset_data_cache[path]
 
 
 def select_preset(context, name):
@@ -429,7 +498,7 @@ def overrides(args):
 def draw_rows(context, source, args):
     """Pick --count source posts from the event map (--include/--pins/--persons) or the tag archive."""
     from core import agent_explore
-    if args.include:
+    if args.include or getattr(args, "event_map_rows", False):
         rows, info = agent_explore.draw_narrowed_rows(context, source, args, args.count)
         return rows, {"dataset": info, "matched_rows": info["observed_posts"]}
     if args.pins or args.persons:
@@ -790,15 +859,16 @@ def save_image(service, request, target, record, secrets):
     return stored, len(png), metadata
 
 
-def execute(context, source, args, secrets=()):
+def execute(context, source, args, secrets=(), session=None):
     if args.command == "preset-sets":
         return preset_sets(context, args)
     from core import agent_explore, agent_workflow
     from core.prompt_engineering_settings import get_prompt_engineering_store
     if args.command == "search":
-        return agent_explore.search(source, args)
+        return remember(session, args, "archive", agent_explore.search(source, args), "total")
     if args.command == "event-map":
-        return agent_explore.event_map(context, source, args)
+        result = agent_explore.event_map(context, source, args)
+        return remember(session, args, "event_map", result, "remaining") if args.action == "narrow" else result
     if args.command == "wildcards":
         return agent_explore.wildcards(context, args)
     store = get_prompt_engineering_store(context)
@@ -837,8 +907,13 @@ def execute(context, source, args, secrets=()):
         random.seed(args.random_seed)
         np.random.seed(args.random_seed % (2**32))
     selected, saved, settings = app_or_preset_settings(context, source, args, store)
+    chosen_model = ((session.data.get("models") or {}).get(args.mode) if session is not None else None)
+    if chosen_model and not args.model and not args.preset:
+        args.model = chosen_model
+    if args.command == "generate" and args.workflow != "current" and args.mode != "COMFYUI":
+        raise CliError("invalid_arguments", "--workflow is for --mode COMFYUI")
     if args.command == "generate" and args.mode == "NAI":
-        from core.agent_setup import SetupRequired, model_catalog, resolve_model
+        from core.agent_setup import SetupRequired, model_catalog, nai_model_need, resolve_model
         # A generated default preset is not a user's model choice. The app's own
         # settings, existing saved presets and explicit --preset/--model remain authoritative.
         persisted = any((base / "presets" / args.mode / (selected + ".json")).is_file()
@@ -849,7 +924,7 @@ def execute(context, source, args, secrets=()):
                   or (saved.get("model") if persisted else None))
         if not chosen:
             raise SetupRequired("model_selection_required", "Choose a model before generating in a fresh environment.",
-                                {"requires_user_input": True, "catalog": model_catalog(source)})
+                                {"requires_user_input": True, "needs": [*missing_credential(context, "NAI").get("needs", []), nai_model_need(source)], "catalog": model_catalog(source)})
         args.model = resolve_model(source, chosen)
     params = overrides(args)
     warnings = []
@@ -863,7 +938,7 @@ def execute(context, source, args, secrets=()):
             message = ((f"{pipeline['model']} is a NovelAI model, not a ComfyUI model file. " if pipeline["model"] else "")
                        + "No ComfyUI model is set in this profile; pass --model <file> (list: workflow models)")
             if not args.dry_run:
-                raise CliError("model_mode_mismatch", message)
+                raise CliError("model_mode_mismatch", message, comfy_needs(context))
             warnings.append(message)
         params.update(patched)
     composed = args.command == "random" or args.random
@@ -871,6 +946,7 @@ def execute(context, source, args, secrets=()):
     base = {"mode": args.mode, "preset": selected, "settings": settings}
     items = []
     service = None
+    group = {"group": uuid.uuid4().hex[:12], "title": describe_request(args) if args.command == "generate" else ""}
     if args.command == "generate":
         from core.headless_generation_service import HeadlessGenerationService
         service = HeadlessGenerationService(context)
@@ -878,11 +954,17 @@ def execute(context, source, args, secrets=()):
             raise CliError("generation_disabled", "Generation execution is disabled by the environment")
     for index, row in enumerate(rows):
         try:
+            if JOB is not None:
+                JOB.progress = (index, len(rows))
+                if JOB.stop.is_set():
+                    raise CliError("cancelled", "Cancelled as requested")
             result = compose_row(context, args, params, row) if composed else {
                 "prompt": args.prompt, "negative_prompt": (
                     args.negative if args.negative is not None else context.negative_prompt_text)}
             if service is not None:
                 result.update(generate_one(context, service, args, {**result, **base}, params, pipeline, index, info, secrets))
+                if not args.dry_run and session is not None:
+                    result.update(keep_image(session, args, {**result, **base}, group))
         except Exception as exc:
             failure = {"provider_errors": provider_errors(service)} if service is not None and provider_errors(service) else {}
             if not items:
@@ -904,11 +986,64 @@ def execute(context, source, args, secrets=()):
     return {**info, **base, "count": len(items), "items": items}
 
 
+def remember(session, args, kind, result, total):
+    """Give a result a short name, so that the next command can continue it with --from."""
+    if session is None or not result[total]:
+        return result
+    from core.agent_session import keep_result
+    identifier = keep_result(session, args, kind, result[total])
+    return {"result": identifier, **result, "continue": f"random --from {identifier}" + (
+        f" | event-map narrow --from {identifier} --include ..." if kind == "event_map" else "")}
+
+
 def batch_cost(costs):
     if len(costs) == 1 or not costs[0]["applicable"]:
         return costs[0]
     return {**costs[0], "images": len(costs), "anlas_each": [cost["anlas"] for cost in costs],
             "anlas": sum(cost["anlas"] for cost in costs), "anlas_if_paid": sum(cost["anlas_if_paid"] for cost in costs)}
+
+
+def comfy_needs(context):
+    from core.agent_setup import comfy_model_need
+    if missing := missing_credential(context, "COMFYUI"):
+        return missing
+    names = agent_models(context)
+    return {"requires_user_input": True, "needs": [comfy_model_need(names)]} if names else {}
+
+
+def agent_models(context):
+    from core.agent_workflow import server_models
+    return server_models(context.secure_token_manager.get_token("comfyui_url")) or []
+
+
+def missing_credential(context, mode):
+    from core.agent_setup import credential_need
+    key = {"NAI": "nai_token", "WEBUI": "webui_url", "COMFYUI": "comfyui_url"}[mode]
+    if context.secure_token_manager.get_token(key):
+        return {}
+    return {"requires_user_input": True, "needs": [credential_need(mode)]}
+
+
+def describe_request(args):
+    """One line for the image page: what this command asked for."""
+    if not getattr(args, "random", False):
+        text = " ".join(args.prompt.split())
+        return text[:80] + ("..." if len(text) > 80 else "")
+    parts = [("검색", args.query), ("포함", args.include), ("태그", args.pins), ("인원", args.persons), ("제외", args.exclude)]
+    return "랜덤 프롬프트" + "".join(f" · {name}: {value}" for name, value in parts if value)
+
+
+def keep_image(session, args, result, group):
+    """Note a saved image in the session. The image exists by now, so a failure here must not look like a failed generation."""
+    try:
+        stat = os.stat(result["output"])
+        params = result["parameters"]
+        return {"image": session.add("images", {
+            **group, "file": result["output"], "stamp": [stat.st_size, stat.st_mtime_ns], "mode": args.mode,
+            "model": params.get("model"), "seed": params.get("seed"), "width": result["width"], "height": result["height"],
+            "preset": result["preset"], "prompt": result["prompt"], "negative_prompt": result["negative_prompt"]})}
+    except Exception as exc:
+        return {"image": None, "session_note": f"The image is saved but not listed in the session: {exc}"}
 
 
 def generate_one(context, service, args, result, params, pipeline, index, info, secrets):
@@ -917,7 +1052,7 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
         "negative_prompt": result["negative_prompt"], "prompt_run_id": result.get("prompt_run_id", ""),
         "overrides": {**params, "seed": seed, **({"_comfyui_bypass_seed": seed} if pipeline else {})}}, enqueue=False)
     if not dispatch.ok:
-        raise CliError("generation_blocked", dispatch.blocked_reason)
+        raise CliError("generation_blocked", dispatch.blocked_reason, missing_credential(context, args.mode))
 
     def effective(values):
         # A Bypass or locked graph fixes these itself; report what is really used.
@@ -990,18 +1125,97 @@ def write_log(path, lines):
         pass   # a missing log must not turn a finished generation into an error
 
 
+RAW = {"capabilities", "call", "batch"}
+
+
 def uses_profile(args):
-    if args.command in {"capabilities", "call", "batch"}:
+    if args.command in RAW:
         return bool(getattr(args, "standalone", False))
     return args.command not in {"inspect", "profile"}
 
 
-def main(argv=None):
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+def session_command(session, args):
+    if args.action == "clear":
+        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models")] and data.update(results=[], images=[]))
+    return {"session": session.name, "engine": session.data.get("engine"), "models": session.data.get("models") or {},
+            "results": session.data["results"], "images": session.data["images"]}
+
+
+def setup_command(source, args, session):
+    from core import agent_connections, agent_setup
+    evidence = agent_connections.evidence(source, check=args.check)
+    if args.engine_from in {"default", "app_last_used"} and sum(row["configured"] for row in evidence["engines"]) != 1:
+        raise agent_setup.engine_needed(evidence)
+    pipeline = None
+    if args.mode == "COMFYUI":
+        from core import agent_workflow
+        with isolated_session(args, []) as (context, _):
+            pipeline = agent_workflow.pipeline(context.remote_params)
+    return {**agent_setup.overview(source, args.mode, evidence, workflow=pipeline,
+                                   session_model=(session.data.get("models") or {}).get(args.mode)),
+            "engine_from": args.engine_from, "workflow": pipeline}
+
+
+def dispatch(args, secrets, record):
+    """Run one parsed command. `record` is the profile record that goes with the answer."""
+    from core import agent_profile
+    if args.command == "profile":
+        if args.action == "use" and not args.path:
+            raise CliError("invalid_arguments", "profile use needs a folder")
+        return (agent_profile.status(args) if args.action == "status"
+                else agent_profile.save_choice(args.path if args.action == "use" else None))
+    if args.command == "inspect":
+        from core.agent_image import inspect
+        if not Path(args.image).expanduser().is_file():
+            raise CliError("missing_data", "Image file does not exist")
+        return inspect(args.image)
+    if args.command in RAW:
+        args.mode = args.mode or "NAI"
+        from core.agent_client import run_discovery_command
+        return run_discovery_command(args, Path(__file__).resolve().parents[1], secrets)
+
+    if args.command in {"jobs", "server", "page", "serve"}:
+        raise CliError("invalid_arguments", f"{args.command} is answered by NAIA_cli.py itself")
+
+    from core import agent_connections
+    from core.agent_session import Session, apply_result, name_of
+    source, _ = agent_profile.resolve(args)
+    session = Session(source, name_of(args))
+    if args.command == "session":
+        return session_command(session, args)
+    if args.command == "connections":
+        if args.action == "use":
+            return agent_connections.choose(args, source, session)
+        return {"session": session.name, "chosen": session.data.get("engine"), **agent_connections.evidence(source, check=args.check)}
+    args.mode, args.engine_from = agent_connections.settle(args, source, session)
+    record.update(engine=args.mode, engine_from=args.engine_from)
+    app_mode = record.get("app_mode")
+    if (args.engine_from in {"only_configured", "default", "model"} and app_mode not in (None, args.mode)
+            and args.command in {"presets", "random", "generate"}):
+        record["mode_note"] = (f"The app is in {app_mode} mode; this call used {args.mode}. "
+                               f"Pass --mode {app_mode} for the app's own settings")
+    if args.command in {"models", "assets"}:
+        from core.agent_setup import model_catalog, asset_catalog, install_asset
+        if args.command == "models":
+            return model_catalog(source, args.mode)
+        return asset_catalog(source) if args.action == "list" else install_asset(source, args.item, args.approve_download)
+    if args.command == "setup":
+        return setup_command(source, args, session)
+    if getattr(args, "from_result", ""):
+        apply_result(session, args)
+    with isolated_session(args, secrets) as (context, source):
+        return execute(context, source, args, secrets, session)
+
+
+def stopped_command(argv, args):
+    """What to run again after the user answered: the same words (a JSON request keeps its file or stdin form)."""
+    return {"argv": list(argv), **({"note": "Send the same JSON request again"} if args.from_request else {})}
+
+
+def respond(argv):
+    """(payload, exit code) for one command. Never raises; everything services print stays out of the payload."""
     secrets: list[str] = []
-    args = profile = None
+    args, record = None, {}
     diagnostics = Diagnostics()
     from core.agent_client import AgentCallError
     try:
@@ -1012,38 +1226,11 @@ def main(argv=None):
         with redirect_stdout(diagnostics), redirect_stderr(diagnostics):
             from core import agent_profile
             if uses_profile(args):
-                profile = agent_profile.describe(args)
-                app_mode = profile.get("app_mode")
-                if not args.mode_given and app_mode not in (None, args.mode) and args.command in {"presets", "random", "generate"}:
-                    profile["mode_note"] = f"The app is in {app_mode} mode; this call used {args.mode}. Pass --mode {app_mode} for the app's own settings"
-                if args.command == "generate" and not args.dry_run and profile.get("other_profiles"):
-                    raise CliError("profile_selection_required", profile["warning"] + " Nothing was generated.",
-                                   {"requires_user_input": True, **profile})
-            if args.command == "profile":
-                if args.action == "use" and not args.path:
-                    raise CliError("invalid_arguments", "profile use needs a folder")
-                result = (agent_profile.status(args) if args.action == "status"
-                          else agent_profile.save_choice(args.path if args.action == "use" else None))
-            elif args.command == "inspect":
-                from core.agent_image import inspect
-                if not Path(args.image).expanduser().is_file():
-                    raise CliError("missing_data", "Image file does not exist")
-                result = inspect(args.image)
-            elif args.command in {"models", "assets"}:
-                from core.agent_setup import source_paths, model_catalog, asset_catalog, install_asset
-                source = source_paths(args)
-                if args.command == "models":
-                    result = model_catalog(source, args.mode)
-                elif args.action == "list":
-                    result = asset_catalog(source)
-                else:
-                    result = install_asset(source, args.item, args.approve_download)
-            elif args.command in {"capabilities", "call", "batch"}:
-                from core.agent_client import run_discovery_command
-                result = run_discovery_command(args, Path(__file__).resolve().parents[1], secrets)
-            else:
-                with isolated_session(args, secrets) as (context, source):
-                    result = execute(context, source, args, secrets)
+                record.update(agent_profile.describe(args))
+                if args.command == "generate" and not args.dry_run and record.get("other_profiles"):
+                    raise CliError("profile_selection_required", record["warning"] + " Nothing was generated.",
+                                   {"requires_user_input": True, **record})
+            result = dispatch(args, secrets, record)
         payload, code = {"ok": True, "schema_version": 1, "result": result}, 0
     except AgentCallError as exc:
         payload, code = {"ok": False, "schema_version": 1, "error": {
@@ -1061,15 +1248,25 @@ def main(argv=None):
         if not known or exc.code in PROVIDER_FAILURES:
             error["log_tail"] = diagnostics.tail(secrets)
         payload, code = {"ok": False, "schema_version": 1, "error": error}, 2 if known and exc.code not in PROVIDER_FAILURES else 1
-    if profile:
-        payload["profile"] = profile
+    if args is not None and args.command not in RAW and isinstance((payload.get("error") or {}).get("details"), dict) and payload["error"]["details"].get("needs"):
+        payload["error"]["details"]["resume"] = stopped_command(argv, args)
+    if record:
+        payload["profile"] = record
     if args is not None and args.log:
         write_log(args.log, redact(list(diagnostics.lines), secrets))
+    payload = redact(payload, secrets)
     try:
-        serialized = json.dumps(redact(payload, secrets), ensure_ascii=False, allow_nan=False)
+        json.dumps(payload, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError):
-        serialized = json.dumps({"ok": False, "schema_version": 1, "error": {
-            "code": "serialization_failed", "message": "Service result is not valid JSON"}})
-        code = 1
-    print(serialized)
+        payload, code = {"ok": False, "schema_version": 1, "error": {
+            "code": "serialization_failed", "message": "Service result is not valid JSON"}}, 1
+    return payload, code
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    payload, code = respond(sys.argv[1:] if argv is None else [str(item) for item in argv])
+    print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
     return code

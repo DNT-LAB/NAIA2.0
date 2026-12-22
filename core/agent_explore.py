@@ -46,7 +46,7 @@ def archive_files(source: Any, given: list[str]) -> tuple[list[Path], dict[str, 
     folder, files, where = agent_profile.tag_archive(source)
     if not files:
         from core.agent_setup import asset_catalog, request_assets
-        request_assets(asset_catalog(source), ["tag_archive"], request={"command": "random"})
+        request_assets(asset_catalog(source, archives_only=True), ["tag_archive"], request={"command": "search"})
     record = {"source": where, "directory": str(folder), "files": len(files)}
     if where == "program_folder":
         record["warning"] = "This profile has no tag archive; the copy in the program folder was used and may be older."
@@ -132,7 +132,7 @@ def event_map_service(context: Any, source: Any, args: Any):
     state = service.status()
     if state.get("state") != "ready":
         from core.agent_setup import asset_catalog, request_assets
-        request_assets(asset_catalog(source), ["event_map"], request={"command": args.command})
+        request_assets(asset_catalog(source, archives_only=True), ["event_map"], request={"command": args.command})
     return service, state, standing
 
 

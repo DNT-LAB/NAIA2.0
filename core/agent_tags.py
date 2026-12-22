@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 FOLDER = "agent_tags"
@@ -101,6 +102,9 @@ def _load(context: Any, source: Any) -> str:
             context.kr_tags_raw, context.tag_search_index = restored
             context.autocomplete_state.kr_tags_loaded = True
             return "cli"
+        # The app's own cache writer waits for a start-up step that a CLI session never has; it would wait, and hold the
+        # session in memory, for as long as this process lives. The cache is written below instead.
+        context._tag_cache_write_thread = SimpleNamespace(is_alive=lambda: True)
         index = tags.ensure_tag_search_index(context)
         raw = context.kr_tags_raw
         # The loader marks the raw records only when every source was read without a warning.

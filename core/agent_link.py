@@ -1,0 +1,297 @@
+"""The CLI side of the resident server: find or start it, hand over one command, wait for its answer.
+
+Whatever goes wrong before a command was handed over, the command runs in this process as it did without a server. After
+that it is never sent or run a second time: a generation may already cost something.
+"""
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Any
+import uuid
+
+# Commands that gain from a warm process. Everything else answers at once, or drives another server.
+SERVED = {"search", "event-map", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth"}
+LOCAL = {"jobs", "server", "page"}
+ROOT = Path(__file__).resolve().parents[1]
+_ENV = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE")
+
+
+class LinkError(Exception):
+    """The server cannot be used; `sent` says whether a command may have reached it."""
+
+    def __init__(self, reason: str, sent: bool = False):
+        super().__init__(reason)
+        self.reason, self.sent = reason, sent
+
+
+class Link:
+    def __init__(self, folder: Path, state: dict[str, Any]):
+        self.folder, self.state = folder, state
+
+    @classmethod
+    def read(cls, folder: Path) -> "Link | None":
+        try:
+            state = json.loads((folder / "server.json").read_text(encoding="utf-8"))
+            return cls(folder, {"port": int(state["port"]), "pid": int(state["pid"]), "key": str(state["key"]),
+                                "fingerprint": str(state["fingerprint"])})
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def ask(self, method: str, path: str, body: dict[str, Any] | None = None, *, timeout: float = 5) -> tuple[int, dict[str, Any]]:
+        # http.client: no proxy, no redirect, so the key reaches nothing but this port.
+        connection = http.client.HTTPConnection("127.0.0.1", self.state["port"], timeout=timeout)
+        try:
+            connection.request(method, "/control/" + path, None if body is None else json.dumps(body).encode("utf-8"),
+                               {"X-NAIA-Agent": self.state["key"], "Content-Type": "application/json"})
+            answer = connection.getresponse()
+            return answer.status, json.loads(answer.read() or b"{}")
+        finally:
+            connection.close()
+
+    def health(self) -> dict[str, Any] | None:
+        try:
+            status, body = self.ask("GET", "health", timeout=3)
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
+        return body if status == 200 and not body.get("stopping") else None
+
+
+def folder_of(args: Any) -> Path:
+    from core import agent_profile
+    from core.agent_server import FOLDER
+    return agent_profile.resolve(args)[0].cache_dir / FOLDER
+
+
+def _spawn(folder: Path, args: Any) -> subprocess.Popen:
+    from core import agent_profile
+    root = str(agent_profile.resolve(args)[0].user_root)
+    command = [sys.executable, "-X", "utf8", str(ROOT / "NAIA_cli.py"), "--user-data", root, "serve"]
+    options: dict[str, Any] = {"stdin": subprocess.DEVNULL, "close_fds": True, "cwd": str(folder)}
+    with (folder / "server.log").open("wb") as log:
+        options.update(stdout=log, stderr=log)
+        if os.name != "nt":
+            return subprocess.Popen(command, start_new_session=True, **options)
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        try:   # agents often run commands inside a job that is killed as a whole
+            return subprocess.Popen(command, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+        except OSError:
+            return subprocess.Popen(command, creationflags=flags, **options)
+
+
+def _start(folder: Path, args: Any) -> Link:
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = folder / "starting.lock"
+    deadline = time.monotonic() + 25
+    mine = False
+    child = None
+    try:
+        while time.monotonic() < deadline:
+            link = Link.read(folder)
+            if link and link.health():
+                return link
+            if not mine:
+                try:
+                    os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                    mine = True
+                    child = _spawn(folder, args)
+                except (FileExistsError, PermissionError):
+                    try:
+                        if time.time() - lock.stat().st_mtime > 30:   # its owner was killed while starting
+                            lock.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            elif child is not None and child.poll() is not None:
+                raise LinkError(f"The server ended while starting (exit code {child.returncode}); see {folder / 'server.log'}")
+            time.sleep(0.05)
+        raise LinkError("The server did not start in time")
+    except OSError as exc:
+        raise LinkError(f"The server could not be started: {exc}") from exc
+    finally:
+        if mine:
+            lock.unlink(missing_ok=True)
+
+
+def connect(args: Any, *, start: bool = True) -> Link:
+    """A running server with this code, starting one if needed. Raises LinkError."""
+    from core.agent_server import fingerprint, update_starting
+    folder = folder_of(args)
+    if update_starting(ROOT):
+        raise LinkError("NAIA is being updated")
+    link = Link.read(folder)
+    health = link.health() if link else None
+    if link and health:
+        if health["fingerprint"] == fingerprint(ROOT):
+            return link
+        if health["busy"]:
+            raise LinkError("A server with older code is still working")
+        try:
+            link.ask("POST", "stop", {})
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        for _ in range(100):
+            if not link.health():
+                break
+            time.sleep(0.05)
+        try:   # its record would be found again before the new one is written
+            if (Link.read(folder) or link).state["key"] == link.state["key"]:
+                (folder / "server.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+    if not start:
+        raise LinkError("No server is running")
+    return _start(folder, args)
+
+
+def _request(args: Any, argv: list[str], stdin: str | None) -> dict[str, Any]:
+    from core.agent_session import name_of
+    return {"id": uuid.uuid4().hex[:16], "argv": argv, "cwd": os.getcwd(), "stdin": stdin, "command": args.command,
+            "session": name_of(args),
+            "env": {key: value for key, value in os.environ.items() if key.startswith("NAIA_") or key in _ENV}}
+
+
+def _lost(job: str, why: str) -> tuple[dict[str, Any], int]:
+    return {"ok": False, "schema_version": 1, "error": {
+        "code": "server_lost", "message": f"The connection to the CLI server was lost ({why}). The command may have finished; do not repeat it.",
+        "details": {"job": job, "next": [["jobs", job], ["session"]]}}}, 1
+
+
+def run(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any], int]:
+    """Hand the command over and wait. LinkError only when it certainly did not reach the server."""
+    link = connect(args)
+    request = _request(args, argv, stdin)
+    try:
+        status, body = link.ask("POST", "run", request, timeout=15)
+    except ConnectionRefusedError as exc:
+        raise LinkError("The server had just ended") from exc
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        return _lost(request["id"], type(exc).__name__)
+    if status != 202:
+        raise LinkError(f"The server refused the command ({body.get('error')})")
+    if args.no_wait:
+        return {"ok": True, "schema_version": 1, "result": {"job": request["id"], "state": body["state"],
+                "next": f"jobs {request['id']}"}}, 0
+    failures = 0
+    while True:
+        try:
+            status, body = link.ask("GET", f"jobs/{request['id']}/wait", timeout=40)
+            failures = 0
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            failures += 1
+            if failures > 3:
+                return _lost(request["id"], type(exc).__name__)
+            time.sleep(0.3)
+            continue
+        if status != 200:
+            return _lost(request["id"], "unknown job")
+        if body["state"] == "done":
+            return body["payload"], body["code"]
+
+
+def local(args: Any) -> tuple[dict[str, Any], int]:
+    """jobs, server and page: questions about the server itself."""
+    from core.agent_session import name_of
+
+    def answer(result: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        return {"ok": True, "schema_version": 1, "result": result}, 0
+
+    def problem(code: str, message: str) -> tuple[dict[str, Any], int]:
+        return {"ok": False, "schema_version": 1, "error": {"code": code, "message": message}}, 2
+    try:
+        if args.command == "page":
+            url = connect(args).ask("POST", "page", {"session": name_of(args)})[1]["page"]
+            if args.open:
+                import webbrowser
+                webbrowser.open(url)
+            return answer({"page": url, "session": name_of(args),
+                           "note": "Give this address to the user. It opens only on this PC and only while the server runs."})
+        link = Link.read(folder_of(args))
+        health = link.health() if link else None
+        if args.command == "server":
+            if health is None:
+                return answer({"running": False, "note": "Starts by itself with the next command that uses it."})
+            if args.action == "stop":
+                return answer(link.ask("POST", "stop", {})[1])
+            return answer({"running": True, "pid": health["pid"], "busy": health["busy"], "idle_seconds": health["idle_seconds"],
+                           "ends": "after 30 idle minutes"})
+        if health is None:
+            return problem("server_not_running", "No CLI server is running, so there are no jobs. Images already made are listed by `session`")
+        if not args.job:
+            return answer(link.ask("GET", "jobs")[1])
+        status, body = link.ask(*(("POST", f"jobs/{args.job}/cancel", {}) if args.cancel else ("GET", f"jobs/{args.job}")))
+        return answer(body) if status == 200 else problem("job_not_found", "The server does not know this job; `session` lists the images made")
+    except LinkError as exc:
+        return problem("server_unavailable", exc.reason)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        return problem("server_unavailable", type(exc).__name__)
+
+
+def release_files(args: Any) -> tuple[dict[str, Any], int] | None:
+    link = Link.read(folder_of(args))
+    try:
+        if link is None or link.health() is None or not link.ask("POST", "stop", {})[1]["busy"]:
+            for _ in range(100):
+                if link is None or link.health() is None:
+                    break
+                time.sleep(0.05)
+            return None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    return {"ok": False, "schema_version": 1, "error": {
+        "code": "server_busy", "message": "A command is still running; install the data after it ends (see `jobs`)"}}, 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    from core import agent_cli
+    argv = [str(item) for item in (sys.argv[1:] if argv is None else argv)]
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    stdin = None
+    try:
+        args = agent_cli.parser().parse_args(argv)
+        if args.command == "run" and args.request == "-":
+            stdin = sys.stdin.read()
+            sys.stdin = io.StringIO(stdin)
+        args = agent_cli.parse_args(argv)
+        agent_cli.validate(args)
+    except SystemExit:
+        raise   # --help
+    except Exception:
+        args = None   # respond() turns the same mistake into the usual JSON error
+    if stdin is not None:
+        sys.stdin = io.StringIO(stdin)   # read again if the command runs here
+    if args is not None and args.command == "serve":
+        from core.agent_server import serve
+        return serve(args)
+    outcome = why = None
+    if args is not None and args.command in LOCAL:
+        outcome = local(args)
+    elif args is not None and args.command in SERVED:
+        if args.no_server or os.environ.get("NAIA_CLI_NO_SERVER") == "1":
+            why = "turned off for this call"
+        elif args.credential_env or args.credentials_file:
+            why = "a credential given on the command line stays in this process"
+        else:
+            try:
+                outcome = run(args, argv, stdin)
+            except LinkError as exc:
+                why = exc.reason
+            except KeyboardInterrupt:
+                outcome = _lost("", "interrupted")
+    if args is not None and args.command == "assets" and args.action == "install":
+        outcome = release_files(args)   # the server may hold the file that is about to be replaced
+    if outcome is None:
+        payload, code = agent_cli.respond(argv)
+        if why:
+            payload["server"] = {"used": False, "reason": why}
+    else:
+        payload, code = outcome
+    print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
+    return code

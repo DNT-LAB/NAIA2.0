@@ -181,9 +181,10 @@ class AgentCliContract(unittest.TestCase):
 
     def test_missing_credentials_block_provider(self):
         with patch("core.api_service.APIService.call_generation_api") as provider:
-            code, body = self.call("generate", "--model", "NAID4.5F", "--prompt", "robot", "--output", str(self.root / "missing.png"), credential=False)
+            code, body = self.call("--mode", "NAI", "generate", "--model", "NAID4.5F", "--prompt", "robot", "--output", str(self.root / "missing.png"), credential=False)
         self.assertEqual(code, 2)
         self.assertEqual(body["error"]["code"], "generation_blocked")
+        self.assertEqual(body["error"]["details"]["needs"][0]["id"], "nai_token")
         provider.assert_not_called()
 
     def test_json_stdin_preserves_option_like_prompt(self):

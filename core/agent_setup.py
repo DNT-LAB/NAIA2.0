@@ -15,6 +15,104 @@ class SetupRequired(ValueError):
         self.code, self.details = code, details
 
 
+# -- what is missing, in one form ---------------------------------------------
+# Every setup error carries `needs`: one entry per missing thing, with the question for the user (Korean, ready to ask)
+# and `then`, the command for each answer. `resume` (added by agent_cli) is the stopped command, unchanged.
+
+SIZES_MB = {"tag_archive": 1211, "tag_archive_increment": 275}   # download sizes, measured 2026-12-22
+
+
+def engine_needed(evidence):
+    """No engine was named and the profile does not settle it."""
+    return SetupRequired("engine_choice_required", "Several image engines are possible; ask the user which one to use.",
+                         {"requires_user_input": True, "needs": [engine_need(evidence)], "evidence": evidence})
+
+
+def engine_need(evidence):
+    ready = [row for row in evidence["engines"] if row["configured"]]
+    order = sorted(ready or evidence["engines"], key=lambda row: row["mode"] != evidence["suggested"])
+    return {"id": "engine", "kind": "choice", "ask": evidence["question"],
+            "options": [{"value": row["mode"], "label": row["label"], "answers_now": row.get("answers_now"),
+                         "then": ["connections", "use", row["mode"]]} for row in order]}
+
+
+def credential_need(mode):
+    if mode == "NAI":
+        return {"id": "nai_token", "kind": "secret",
+                "ask": "NovelAI 토큰이 없습니다. NAIA 앱의 설정에서 NovelAI 토큰을 입력해 주시겠습니까? 토큰은 이 대화에 적지 마세요.",
+                "alternative": "Or the user sets an environment variable themselves and you pass its name with --credential-env NAME.",
+                "then": ["connections", "--check"]}
+    label = {"WEBUI": "Stable Diffusion WebUI", "COMFYUI": "ComfyUI"}[mode]
+    return {"id": mode.lower() + "_url", "kind": "server",
+            "ask": f"{label} 주소가 저장되어 있지 않습니다. {label}를 켠 뒤 NAIA 앱의 설정에서 주소를 입력해 주시겠습니까?",
+            "alternative": "Or the user sets an environment variable with the address and you pass its name with --credential-env NAME.",
+            "then": ["connections"]}
+
+
+def server_need(mode):
+    label = {"NAI": "NovelAI", "WEBUI": "Stable Diffusion WebUI", "COMFYUI": "ComfyUI"}[mode]
+    ask = ("저장된 토큰으로 NovelAI에 연결되지 않습니다. 인터넷 연결과 앱의 토큰을 확인해 주시겠습니까?" if mode == "NAI" else
+           f"저장된 {label} 주소가 응답하지 않습니다. {label}가 켜져 있는지 확인해 주시겠습니까?")
+    return {"id": mode.lower() + "_server", "kind": "server", "ask": ask, "then": ["connections", "--check"]}
+
+
+def nai_model_need(paths):
+    rows = model_catalog(paths)["items"]
+    return {"id": "nai_model", "kind": "choice", "ask": "NovelAI 모델을 골라 주세요: " + ", ".join(row["label"] for row in rows),
+            "options": [{"value": row["id"], "label": row["label"],
+                         "uses": "Opus usage limit" if row["usage"] == "opus_usage_limit" else "Anlas (free size rules apply)",
+                         "then": ["connections", "use", "NAI", "--model", row["id"]]} for row in rows],
+            "more": "`models` lists what each one supports"}
+
+
+def comfy_model_need(names):
+    return {"id": "comfyui_model", "kind": "choice", "ask": "ComfyUI에서 쓸 모델 파일을 골라 주세요.",
+            "options": [{"value": name, "label": name, "then": ["connections", "use", "COMFYUI", "--model", name]}
+                        for name in names[:40]],
+            "total": len(names), "more": "`--mode COMFYUI workflow models <word>` searches the whole list"}
+
+
+def _size(row):
+    megabytes = row.get("approx_mb") or SIZES_MB.get(row["id"]) or (round(row["size_bytes"] / 1048576) if row.get("size_bytes") else None)
+    if not megabytes:
+        return None, "크기 미확인"
+    return megabytes, f"약 {megabytes / 1024:.1f}GB" if megabytes >= 1024 else f"약 {megabytes}MB"
+
+
+def download_need(row):
+    label, (megabytes, size) = row.get("label") or row["id"], _size(row)
+    if not row.get("downloadable"):
+        return {"id": row["id"], "kind": "file", "ask": f"{label} 파일이 없습니다. 같은 버전의 NAIA 배포본에서 복원해 주시겠습니까?",
+                "target": row.get("target"), "then": ["assets"]}
+    return {"id": row["id"], "kind": "download", "ask": f"{label} ({size}): 내려받아 설치할까요?", "approx_mb": megabytes,
+            "from": row.get("url") or row.get("urls"), "to": row.get("target"),
+            "then": ["assets", "install", row["id"], "--approve-download", row["id"]]}
+
+
+def overview(paths, mode, evidence, *, session_model=None, workflow=None):
+    """Everything one engine still needs, at once. Reads only; `needs` block generation, `optional` only their feature."""
+    row = next(item for item in evidence["engines"] if item["mode"] == mode)
+    needs = []
+    if not row["configured"]:
+        needs.append(credential_need(mode))
+    elif row["answers_now"] is False:
+        needs.append(server_need(mode))
+    if mode == "NAI":
+        from core.agent_profile import app_settings
+        if not (session_model or app_settings(paths, "NAI")["parameters"].get("model")):
+            needs.append(nai_model_need(paths))
+    elif mode == "COMFYUI" and row["configured"] and row["answers_now"] and not (session_model or (workflow or {}).get("model")):
+        from core.agent_connections import credentials
+        from core.agent_workflow import server_models
+        needs.append(comfy_model_need(server_models(credentials(paths)["COMFYUI"]) or []))
+    assets = {item["id"]: item for item in asset_catalog(paths, archives_only=True)["items"]}
+    optional = [{**download_need(assets[key]), "for": use} for key, use in
+                (("tag_archive", "search, random, generate --random --query"),
+                 ("event_map", "event-map, random/generate --include or --pins")) if not assets[key]["ready"]]
+    return {"engine": mode, "ready": not needs, "needs": needs, "optional": optional,
+            "rule": "Ask the user every question in `needs` at once, then run `then` for each answer. Never take a token in chat."}
+
+
 def source_paths(args):
     from core.agent_profile import resolve
     return resolve(args)[0]
@@ -115,7 +213,8 @@ def _artist_rows(paths):
                "purpose": "Optional artist preview images; not required to type an artist tag."}
 
 
-def asset_catalog(paths):
+def asset_catalog(paths, *, archives_only=False):
+    """archives_only: the tag, event map and similar archives, without opening every other pack (seconds)."""
     from core.runtime_install_manager import RuntimeInstallManager, EVENT_MAP_INDEX_APPROX_MB, STYLE_VARIANTS_APPROX_MB
     manager = RuntimeInstallManager(paths)
     from core.runtime_paths import RuntimePaths
@@ -135,6 +234,8 @@ def asset_catalog(paths):
         if key in {"event_map", "style_variants"}:
             row["approx_mb"] = EVENT_MAP_INDEX_APPROX_MB if key == "event_map" else STYLE_VARIANTS_APPROX_MB
         rows.append(row)
+    if archives_only:
+        return {"items": rows, "user_data": str(paths.user_root)}
     rows.extend(_artist_rows(paths))
     from core.artist_thumbnail_service import ArtistThumbnailService
     physical = {row["id"]: row for row in rows}
@@ -185,7 +286,7 @@ def request_assets(catalog, ids, *, reason="missing_assets", request=None):
     items = [by_id[key] for key in dict.fromkeys(ids) if key in by_id]
     items = [by_id[row["install_candidates"][0]] if row.get("virtual") and row.get("install_candidates") else row for row in items]
     raise SetupRequired("asset_setup_required", "User approval is required before downloading the requested assets.", {
-        "reason": reason, "requires_user_input": True, "items": items,
+        "reason": reason, "requires_user_input": True, "needs": [download_need(row) for row in items], "items": items,
         "question": ("필요한 자산을 표시된 출처에서 다운로드하여 설치할까요?" if any(row.get("downloadable") for row in items)
                      else "필수 번들 파일이 없습니다. 같은 버전의 NAIA 배포본에서 복원할까요?"),
         "request": request, "resume": "After installation succeeds, retry the suspended request; do not replay completed batch mutations.",

@@ -1023,7 +1023,8 @@ class ComfyUIWorkflowManager:
             return value.strip() != ""
         return False
 
-    def _randomize_free_seed_inputs(self, workflow: Dict[str, Any]) -> int:
+    def _randomize_free_seed_inputs(self, workflow: Dict[str, Any], base_seed: Optional[int] = None) -> int:
+        """seed 입력을 모두 새 값으로. `base_seed` 를 주면(Agent CLI) 같은 값에서 같은 그림이 나오게 차례로 1씩 더해 쓴다."""
         randomized = 0
         for node in workflow.values():
             if not isinstance(node, dict):
@@ -1033,7 +1034,7 @@ class ComfyUIWorkflowManager:
                 continue
             for key, value in list(inputs.items()):
                 if self._is_seed_input_name(key) and self._is_scalar_seed_value(value):
-                    inputs[key] = self._generate_random_seed()
+                    inputs[key] = self._generate_random_seed() if base_seed is None else base_seed + randomized
                     randomized += 1
         return randomized
 
@@ -1055,7 +1056,8 @@ class ComfyUIWorkflowManager:
             save_inputs = workflow[str(save_node_id)].setdefault("inputs", {})
             save_inputs["filename_prefix"] = params.get("filename_prefix") or save_inputs.get("filename_prefix") or "NAIA_ComfyUI"
 
-        randomized_seed_count = self._randomize_free_seed_inputs(workflow)
+        # 웹 요청은 이 키를 싣지 않는다 - 화면의 Seed 는 예전처럼 Bypass 에 쓰이지 않는다.
+        randomized_seed_count = self._randomize_free_seed_inputs(workflow, params.get("_comfyui_bypass_seed"))
         if randomized_seed_count:
             print(f"BYPASS 워크플로우: seed 입력 {randomized_seed_count}개를 랜덤 시드로 치환")
 

@@ -61,7 +61,7 @@ def local_agent_client(args, root, secrets):
                                      details={"failure_types": failures})
             yield client, {
                 "mode": "standalone_cli", "user_data": str(source.user_root),
-                "settings": "Private CLI workspace seeded with existing presets; not the in-memory web session",
+                "settings": "Private CLI workspace seeded with existing presets and the settings the app last saved; not the in-memory web session",
                 "shared_data": ["data", "wildcards", "cache", "ui_assets"],
                 "lifecycle": "Command-scoped; use batch for dependent calls. No GUI startup jobs or user extension autoload.",
                 "completion": "Background operations must finish within the command session; dispatch acknowledgment alone is not completion",

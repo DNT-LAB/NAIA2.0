@@ -16,19 +16,16 @@ class SetupRequired(ValueError):
 
 
 def source_paths(args):
-    from core.runtime_paths import RuntimePaths, resolve_runtime_paths
-    paths = resolve_runtime_paths()
-    if getattr(args, "user_data", None):
-        paths = RuntimePaths(paths.project_root, paths.resource_root,
-                             Path(args.user_data).expanduser().resolve(), paths.portable)
-    return paths
+    from core.agent_profile import resolve
+    return resolve(args)[0]
 
 
 def model_catalog(paths, mode="NAI"):
     if mode != "NAI":
         return {"provider": mode, "items": [], "requires_connection": True,
                 "message": "Installed models belong to the configured provider server; no universal local model list.",
-                "next_step": "Search connected capabilities for model/options; the provider's installed model list must be queried on that server.",
+                "next_step": ("Run `--mode COMFYUI workflow models` for the model files on the ComfyUI server." if mode == "COMFYUI" else
+                              "Search connected capabilities for model/options; the provider's installed model list must be queried on that server."),
                 "account_access_verified": False}
     from core.nai_model_registry import NaiModelRegistry
     registry = NaiModelRegistry(SimpleNamespace(runtime_paths=paths))

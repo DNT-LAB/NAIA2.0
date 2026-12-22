@@ -110,6 +110,7 @@
       "source_files": [
         "NAIA_cli.py", "core/agent_cli.py", "core/agent_catalog.py", "core/agent_client.py",
         "core/agent_protocol.py", "core/agent_local_session.py", "core/agent_setup.py", "app/backend/server/agent_discovery_routes.py",
+        "core/agent_profile.py", "core/agent_workflow.py", "core/agent_explore.py", "core/agent_pool.py", "core/agent_tags.py", "core/agent_image.py",
         "app/backend/server/websocket_session.py"
       ],
       "routes": [

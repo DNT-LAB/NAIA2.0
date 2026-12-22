@@ -3,4 +3,7 @@ from core.agent_cli import main
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    code = main()
+    from core.agent_tags import exit_after
+    exit_after(code)
+    raise SystemExit(code)

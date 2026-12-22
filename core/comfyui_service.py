@@ -115,6 +115,22 @@ class ComfyUIService:
             print(f"❌ ComfyUI 서버 연결 실패: {e}")
             return False
     
+    def _note_queue_error(self, response) -> None:
+        """서버가 워크플로를 거절한 까닭(노드 · 입력 · 이유)을 남긴다 - 오류 문구만으로는 원인을 알 수 없다(Agent CLI 가 읽는다)."""
+        try:
+            body = response.json()
+            error = body.get("error") if isinstance(body.get("error"), dict) else {}
+            nodes = [{"node": str(node_id), "class": row.get("class_type"),
+                      "reasons": [f"{item.get('message')}: {item.get('details')}"[:400] for item in row.get("errors") or []]}
+                     for node_id, row in (body.get("node_errors") or {}).items()]
+            record = {"status": response.status_code, "message": error.get("message"), "nodes": nodes}
+        except Exception:  # noqa: BLE001 - 진단을 못 읽어도 실패 처리는 그대로여야 한다
+            record = {"status": response.status_code, "message": str(getattr(response, "text", ""))[:400], "nodes": []}
+        errors = self.__dict__.setdefault("queue_errors", [])
+        if record not in errors:
+            errors.append(record)
+            del errors[:-5]
+
     def queue_workflow(self, workflow: Dict[str, Any], extra_pnginfo: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """워크플로우를 실행 큐에 추가"""
         try:
@@ -145,6 +161,7 @@ class ComfyUIService:
                     return None
             else:
                 print(f"❌ 워크플로우 큐 등록 실패: {response.status_code} - {response.text}")
+                self._note_queue_error(response)
                 self._last_ok_at = None   # 다음 시도는 연결 검사부터(예전과 같은 '연결할 수 없습니다' 안내)
                 return None
                 

@@ -6,6 +6,8 @@ import weakref
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 
+from core.comfyui_return_format import apply_to_basic_workflow
+
 class ComfyUIWorkflowManager:
     """ComfyUI 워크플로우를 관리하고 파라미터를 치환하는 클래스"""
 
@@ -1322,6 +1324,7 @@ class ComfyUIWorkflowManager:
                     return None
                 workflow = copy.deepcopy(self.base_workflow)
 
+            apply_to_basic_workflow(workflow, node_map.get("save_image"), params)    # 반환 형식 PNG | WEBP
             workflow_ui = None  # 기본 워크플로우는 UI 형식이 없음
 
         try:

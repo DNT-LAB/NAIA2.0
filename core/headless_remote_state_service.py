@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from core import comfyui_return_format
 from core import local_generation_timeout
 from core import nai_inpaint_request_options
 from core.nai_model_contract import resolve_nai_model_for_context
@@ -235,6 +236,12 @@ class HeadlessRemoteStateService:
             self.context.save_remote_ui_state()
             self.context.publish("remote_options_changed", self.get_options())
             return
+        if key == comfyui_return_format.OPTION_KEY:
+            # 고르는 값(png | webp) - 시간 제한과 같은 통로. remote_options · 프리셋에 넣지 않는다.
+            setattr(self.context, key, comfyui_return_format.normalize(value))
+            self.context.save_remote_ui_state()
+            self.context.publish("remote_options_changed", self.get_options())
+            return
         if key in nai_inpaint_request_options.OPTION_KEYS:
             # Inpaint 창의 요청 옵션(고르는 값 둘 + 불린 하나) - 시간 제한과 같은 이유로 remote_options 에 넣지
             # 않는다(매 요청의 파라미터로 실리면 안 된다 - Inpaint 창의 생성만 읽는다).
@@ -269,6 +276,7 @@ class HeadlessRemoteStateService:
         options.update({key: bool(session.get(key, default)) for key, default in SESSION_OPTION_DEFAULTS.items()})
         # 숫자 설정 하나(초 · 0 = Off)도 같은 options 메시지로 화면에 간다 - 화면은 불린만 스위치에 붙인다.
         options[local_generation_timeout.OPTION_KEY] = local_generation_timeout.configured_seconds(self.context)
+        options[comfyui_return_format.OPTION_KEY] = comfyui_return_format.configured(self.context)
         # Inpaint 창의 요청 옵션 셋(core/nai_inpaint_request_options.py) - ⚙ 팝업이 이 값으로 그린다.
         options.update(nai_inpaint_request_options.configured(self.context))
         return options

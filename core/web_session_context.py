@@ -60,6 +60,8 @@ class WebSessionContext:
     remote_options: dict[str, bool] = field(default_factory=lambda: dict(REMOTE_OPTION_DEFAULTS))
     # 로컬 생성(ComfyUI · WEBUI) 한 장을 기다리는 한도(초 · 0 = Off). Settings > 생성 · core/local_generation_timeout.py
     local_generation_timeout_seconds: int = LOCAL_GENERATION_TIMEOUT_DEFAULT
+    # 외부 ComfyUI 기본 워크플로가 돌려주는 형식(png | webp) · core/comfyui_return_format.py
+    comfyui_return_format: str = "png"
     # Inpaint 창의 NAI 요청 옵션(⚙ - 원본 덮기 · 강도 100% 의 img2img · color_correct). 빈 dict = 전부 기본값 ·
     # core/nai_inpaint_request_options.py
     inpaint_request_options: dict[str, Any] = field(default_factory=dict)

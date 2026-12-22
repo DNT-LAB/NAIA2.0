@@ -8298,6 +8298,14 @@ async function selectComfyUiWorkflowMode(kind) {
   }
 }
 
+// 기본 워크플로가 그림을 돌려주는 형식(png | webp). 서버가 `options` 로 되돌려 준 값만 그린다 - 저장되지 않은 값을 켜 보이지 않는다.
+var comfyUiReturnFormat = '';
+function setComfyUiReturnFormat(format) {
+  if (format === comfyUiReturnFormat) return;
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'set_option', key: 'comfyui_return_format', value: format}));
+  else showToast('서버와 연결되지 않아 저장하지 못했습니다', 'error');
+}
+
 async function switchComfyUiWorkflowDefault() {
   if ((currentMode || modeSelect.value) !== 'COMFYUI') {
     showToast('ComfyUI mode is required', 'error');
@@ -11643,6 +11651,11 @@ function syncOptions(m) {
     lastLocalTimeoutSeconds = m.local_generation_timeout_seconds;
     localTimeoutSetting?.sync(lastLocalTimeoutSeconds);
   }
+  // 외부 ComfyUI 기본 워크플로의 반환 형식(png | webp) - COMFYUI 전용 도구의 스위치가 그린다.
+  if ('comfyui_return_format' in m) {
+    comfyUiReturnFormat = m.comfyui_return_format;
+    moduleLauncherControl?.updateState();
+  }
   // Inpaint 의 NAI 요청 옵션(⚙ 팝업) - 고르는 값이라 스위치 통로가 아니라 그 팝업이 그린다.
   syncInpaintRequestOptions(m);
 }
@@ -13624,7 +13637,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261216-testing')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261222-retfmt')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,
@@ -13650,6 +13663,8 @@ const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261216-
       uploadComfyUiFreeWorkflow,
       selectComfyUiWorkflowMode,
       refreshComfyUiWorkflowSlots,
+      getComfyUiReturnFormat: () => comfyUiReturnFormat,
+      setComfyUiReturnFormat,
       openComfyUiWeb,
       setModuleParam,
       naiReferenceBlocked: () => naiModelBlocksReference(),

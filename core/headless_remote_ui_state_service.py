@@ -14,6 +14,7 @@ from core.headless_remote_state_service import (
     enforce_extension_option_rules,
     SUPPORTED_API_MODES,
 )
+from core import comfyui_return_format
 from core import local_generation_timeout
 from core import nai_inpaint_request_options
 from core.safe_json_file import read_json_safely, write_json_safely
@@ -189,6 +190,7 @@ def _normalize_state(raw: Any) -> dict[str, Any]:
         # 로컬 생성 한도(초 · 0 = Off). 옛 파일에 없으면 기본 180(core/local_generation_timeout.py).
         local_generation_timeout.OPTION_KEY: local_generation_timeout.normalize_seconds(
             state.get(local_generation_timeout.OPTION_KEY)),
+        comfyui_return_format.OPTION_KEY: comfyui_return_format.normalize(state.get(comfyui_return_format.OPTION_KEY)),
         # Inpaint 창의 요청 옵션. 옛 파일에 없으면 기본값 = 예전 동작(core/nai_inpaint_request_options.py).
         nai_inpaint_request_options.STATE_KEY: nai_inpaint_request_options.normalize(
             state.get(nai_inpaint_request_options.STATE_KEY)),
@@ -229,6 +231,7 @@ def apply_remote_ui_state(context: Any) -> dict[str, Any]:
         context.session_options = session_options
     session_options.update(state[EXTENSION_OPTIONS_STATE_KEY])
     setattr(context, local_generation_timeout.OPTION_KEY, state[local_generation_timeout.OPTION_KEY])
+    setattr(context, comfyui_return_format.OPTION_KEY, state[comfyui_return_format.OPTION_KEY])
     setattr(context, nai_inpaint_request_options.STATE_KEY,
             dict(state[nai_inpaint_request_options.STATE_KEY]))
     # Restore per-mode parameter planes and activate the saved mode's plane.
@@ -368,6 +371,7 @@ def save_remote_ui_state(context: Any) -> dict[str, Any]:
         "auto_save_state": _json_safe(dict(context.auto_save_state or {})),
         "save_directory_state": _json_safe(dict(context.save_directory_state or {})),
         local_generation_timeout.OPTION_KEY: local_generation_timeout.configured_seconds(context),
+        comfyui_return_format.OPTION_KEY: comfyui_return_format.configured(context),
         nai_inpaint_request_options.STATE_KEY: nai_inpaint_request_options.configured(context),
     }
     # A reference-only NAI visit must not replace the user's last connected mode.

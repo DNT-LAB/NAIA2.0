@@ -14,7 +14,9 @@ from pathlib import Path
 import shutil
 from typing import Any
 
+from core import comfyui_return_format
 from core import comfyui_workflow_slots as slots
+from core.anima_engine.integration import managed_selected
 from core.safe_json_file import write_json_safely
 
 CHOICES = ("current", "custom", "bypass", "default")
@@ -85,15 +87,17 @@ def _kind(params: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]]:
     return ("bypass" if kinds & {"bypass", "free"} else "custom"), graph, node_map
 
 
-def pipeline(params: dict[str, Any]) -> dict[str, Any]:
+def pipeline(params: dict[str, Any], context: Any = None) -> dict[str, Any]:
     """What a request with these parameters will really use."""
     kind, graph, node_map = _kind(params)
     if kind == "default":
         family = str(params.get("workflow_type") or "").lower()
         mode = str(params.get("comfyui_sampling_mode") or params.get("sampling_mode") or "anima").lower()
         unet = family == "unet" or (family not in {"checkpoint"} and mode == "anima")
+        webp = comfyui_return_format.configured(context) == comfyui_return_format.WEBP and not managed_selected(context)
         return {"workflow": "default", "graph": "built-in " + ("ANIMA (UNET)" if unet else "checkpoint"),
-                "model": params.get("model"), "model_from": "parameters", "save_node": "SaveImage", "saves_as": "png"}
+                "model": params.get("model"), "model_from": "parameters",
+                "save_node": "SaveAnimatedWEBP" if webp else "SaveImage", "saves_as": "webp" if webp else "png"}
     fixed = kind == "bypass" or node_map.get("model_compat") == "locked_unknown"
     loaders = model_loaders(graph)
     save = str(node_map.get("save_image") or "")
@@ -276,7 +280,7 @@ def _preset_row(preset: tuple[str, dict[str, Any]] | None) -> dict[str, Any] | N
 
 def status(context: Any, preset: tuple[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     params = context.remote_params
-    active = pipeline(params)
+    active = pipeline(params, context)
     remembered = {}
     for kind in slots.SLOT_KINDS:
         entry = slots.load_slots(context).get(kind)

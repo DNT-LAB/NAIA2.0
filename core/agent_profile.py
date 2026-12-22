@@ -254,7 +254,7 @@ def mirror_settings(source: RuntimePaths, private: RuntimePaths, mode: str) -> N
         "prompt_planes": {name: {"prompt": "", "negative_prompt": value["negative_prompt"]}
                           for name, value in settings.items() if value["negative_prompt"] is not None},
     }
-    for key in ("local_generation_timeout_seconds", "inpaint_request_options"):
+    for key in ("local_generation_timeout_seconds", "comfyui_return_format", "inpaint_request_options"):
         if key in state:
             mirrored[key] = state[key]
     private.save_dir.mkdir(parents=True, exist_ok=True)

@@ -19,6 +19,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from typing import Dict, Any, List, Optional
 from core.comfyui_service import ComfyUIService
+from core import comfyui_return_format
 from core import local_generation_timeout
 from core import nai_inpaint_request_options
 from core.wildcard_processor import request_character_overrides
@@ -2956,6 +2957,7 @@ class APIService:
                 else:
                     workflow_manager.clear_user_workflow()
                     params["_comfyui_workflow_mode"] = "basic"
+                    comfyui_return_format.stamp_request(params, self.app_context)
                 workflow = workflow_manager.apply_params_to_workflow(params)
                 if not isinstance(workflow, dict):
                     raise ValueError("ComfyUI workflow could not be built from current parameters.")

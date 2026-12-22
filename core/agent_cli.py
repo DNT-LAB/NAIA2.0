@@ -845,7 +845,7 @@ def workflow_command(context, source, args, store):
         return workflow.status(context, preset)
     if not args.target:
         raise CliError("invalid_arguments", f"workflow {args.action} needs a value")
-    before = workflow.pipeline(context.remote_params)
+    before = workflow.pipeline(context.remote_params, context)
     model, new_preset, extra = None, None, {}
     if args.action == "set-model":
         model = args.target
@@ -864,7 +864,7 @@ def workflow_command(context, source, args, store):
         if args.action == "use" and args.target not in ("custom", "bypass", "default"):
             raise CliError("invalid_arguments", "workflow use takes custom, bypass or default; use `workflow load <file>` for a file")
         workflow.select(context, args.target if args.action == "use" else str(Path(args.target).expanduser().resolve()))
-    result = {"before": before, "after": workflow.pipeline(context.remote_params), **extra, "applied": bool(args.apply)}
+    result = {"before": before, "after": workflow.pipeline(context.remote_params, context), **extra, "applied": bool(args.apply)}
     if args.apply:
         result.update(workflow.commit(context, source, model=model, preset=new_preset))
     else:
@@ -1068,7 +1068,7 @@ def execute(context, source, args, secrets=(), session=None):
         agent_workflow.select(context, args.workflow if args.workflow in agent_workflow.CHOICES
                               else str(Path(args.workflow).expanduser().resolve()))
         patched = agent_workflow.patch_request(context.remote_params, params)
-        pipeline = agent_workflow.pipeline({**context.remote_params, **params, **patched})
+        pipeline = agent_workflow.pipeline({**context.remote_params, **params, **patched}, context)
         if pipeline["model_from"] == "parameters" and (not pipeline["model"] or is_nai_model(context, pipeline["model"])):
             message = ((f"{pipeline['model']} is a NovelAI model, not a ComfyUI model file. " if pipeline["model"] else "")
                        + "No ComfyUI model is set in this profile; pass --model <file> (list: workflow models)")
@@ -1347,7 +1347,7 @@ def request_settings(args, chosen, model):
         if args.mode == "COMFYUI":
             agent_workflow.select(context, "current")
             params.update(agent_workflow.patch_request(context.remote_params, params))
-            pipeline = agent_workflow.pipeline({**context.remote_params, **params})
+            pipeline = agent_workflow.pipeline({**context.remote_params, **params}, context)
         # The app's own request builder fills in what was never saved, as for a real generation; nothing is queued.
         from core.headless_generation_service import HeadlessGenerationService
         params = HeadlessGenerationService(context)._normalized_params({"prompt": "", "overrides": params}, args.mode, "")

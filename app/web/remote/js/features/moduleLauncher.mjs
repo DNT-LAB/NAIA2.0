@@ -309,6 +309,8 @@ export function createModuleLauncher({
   openPresetBench = null,
   isPresetBenchOpen = () => false,
   getComfyUiWorkflowState,
+  getComfyUiReturnFormat = null,
+  setComfyUiReturnFormat = null,
   switchComfyUiWorkflowDefault,
   uploadComfyUiWorkflow,
   uploadComfyUiFreeWorkflow,
@@ -491,6 +493,16 @@ export function createModuleLauncher({
 
   const WORKFLOW_SLOT_KIND = {comfyui_workflow_upload: 'custom', comfyui_workflow_free_upload: 'bypass'};
 
+  // 기본 워크플로가 그림을 돌려주는 형식(12-22) - 값은 서버가 쥔다(core/comfyui_return_format.py). 아직 모르면 아무 칸도 안 켠다.
+  function updateReturnFormat() {
+    const format = getComfyUiReturnFormat?.() || '';
+    root.querySelectorAll('[data-comfyui-return-format]').forEach(button => {
+      const on = button.dataset.comfyuiReturnFormat === format;
+      button.classList.toggle('is-on', on);
+      button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
   // 모드 단추 아래 "마지막: 파일이름" · 옆 [새 파일]. 기억이 없으면 둘 다 숨긴다(단추가 곧 업로드).
   function updateWorkflowSlotRows() {
     const state = typeof getComfyUiWorkflowState === 'function' ? getComfyUiWorkflowState() : null;
@@ -570,6 +582,20 @@ export function createModuleLauncher({
           <div class="module-hiresfix-assist-targets" role="group" aria-label="Hiresfix Assist base resolution">
             <button type="button" class="module-hiresfix-assist-target" data-webui-hiresfix-assist-target="512" aria-pressed="false" onclick="setWebUiHiresfixAssistTarget(512)">512^2</button>
             <button type="button" class="module-hiresfix-assist-target" data-webui-hiresfix-assist-target="768" aria-pressed="false" onclick="setWebUiHiresfixAssistTarget(768)">768^2</button>
+          </div>
+        </div>
+      `;
+    }
+    if (moduleId === 'comfyui_workflow_default') {
+      const tooltip = tooltipAttr(config.title);
+      return `
+        <div class="module-workflow-slot-row has-slot">
+          <button type="button" class="module-btn module-menu-item" data-module="${moduleId}" aria-label="${tooltip}" data-module-tooltip="${tooltip}" data-module-static-disabled="0">
+            <span>${config.label}</span>
+          </button>
+          <div class="module-return-format" role="group" aria-label="기본 워크플로우가 그림을 받는 형식">
+            <button type="button" data-comfyui-return-format="png" aria-pressed="false" data-module-tooltip="PNG로 받습니다. 화질 손실이 없습니다. 원격 서버에서는 받는 시간이 더 걸립니다.">PNG</button>
+            <button type="button" data-comfyui-return-format="webp" aria-pressed="false" data-module-tooltip="WEBP로 받습니다. 용량이 PNG의 약 1/6이라 원격 서버에서 빨리 도착합니다. 화질이 아주 조금 줄어듭니다.">WEBP</button>
           </div>
         </div>
       `;
@@ -836,6 +862,7 @@ export function createModuleLauncher({
       button.classList.toggle('active', visible && moduleIsActive(moduleId));
     });
     updateWorkflowSlotRows();
+    updateReturnFormat();
     root.querySelectorAll('[data-module-event-stream]').forEach(row => {
       row.classList.toggle('active', Boolean(eventStreamState.active));
       const checkbox = row.querySelector('[data-event-stream-toggle]');
@@ -918,6 +945,12 @@ export function createModuleLauncher({
         const anchorRect = extItem.getBoundingClientRect();
         closeMenus();
         onExtensionItemClick?.(extItem.dataset.extItem, anchorRect);
+        return;
+      }
+      const returnFormat = event.target.closest('[data-comfyui-return-format]');
+      if (returnFormat && root.contains(returnFormat)) {
+        event.preventDefault();
+        setComfyUiReturnFormat?.(returnFormat.dataset.comfyuiReturnFormat);   // 메뉴는 열어 둔다 - 바뀐 칸이 보이게
         return;
       }
       const newFile = event.target.closest('[data-workflow-new-file]');

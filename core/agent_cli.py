@@ -9,7 +9,9 @@ Start a task with `setup`: it says which image engine (NovelAI, WebUI, ComfyUI) 
 missing, each with a question for the user (`ask`) and the command to run on their answer (`then`). When several engines
 are set up and the user did not name one, ask them; `connections use <engine> [--preset NAME]` remembers the answer. Any setup error has
 the same `needs` list and `resume`, the stopped command. While something is undecided `setup` also opens a page in the user's
-browser where they can choose by clicking; `setup --wait` returns as soon as they did.
+browser where they can choose by clicking; `setup --wait` returns as soon as they did. `setup --page` opens it at any time:
+run it when the user asks to open "the web" or "the page". Start NAIA itself only if they explicitly ask for the NAIA program or
+the NAIA web app.
 
 Every result names the NAIA folder it used (`profile`). See `profile` and `workflow status`
 first when a model, preset or workflow is not the expected one. Typical flow:
@@ -115,7 +117,7 @@ def parser() -> argparse.ArgumentParser:
     setup = commands.add_parser("setup", help="Everything the engine still needs, in one answer, with the questions for the user, and a "
                                               "page where they can answer by clicking (it opens by itself while something is undecided). Installs nothing")
     setup.add_argument("--wait", action="store_true", help="Wait up to 90 seconds until the user answered on the page or in the app")
-    setup.add_argument("--page", action="store_true", help="Open the page even if nothing is undecided, to change the choice")
+    setup.add_argument("--page", action="store_true", help="Open the page now, also if nothing is undecided or it is open already")
     setup.add_argument("--no-open", action="store_true", help="Only return the page's address, do not open the browser")
     for option, kind in (("--every-model", {"action": "store_true"}), ("--app-preset", {"action": "store_true"}), ("--preset", {})):
         setup.add_argument(option, help=argparse.SUPPRESS, **kind)   # the setup page's previews
@@ -1175,7 +1177,7 @@ def session_command(session, args):
 
 def setup_command(source, args, session):
     from core import agent_connections, agent_profile, agent_setup
-    evidence = agent_connections.evidence(source, check=args.check)
+    evidence = agent_connections.evidence(source, check=args.check, server=args.mode)   # "ready" has to be true
     needs = []
     if agent_profile.describe(args).get("other_profiles"):
         needs.append(agent_setup.profile_need(agent_profile.folders(args)))

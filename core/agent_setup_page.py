@@ -494,11 +494,11 @@ def control(owner: Any, what: tuple[str, ...], body: dict[str, Any]) -> tuple[in
         if old is not None:
             setup.seen, setup.cards = old.seen, old.cards if old.env == setup.env else {}
         owner.setups[session] = setup
-        return 200, {"page": owner.setup_url(session), "open_now": time.monotonic() - setup.seen < SEEN}
+        return 200, {"page": owner.setup_url(session), "open_now": time.monotonic() - setup.seen < SEEN, "first": old is None}
     setup = owner.setups.get(session)
     if setup is None:
         return 404, {"error": "setup"}
     with setup.waiter():
         answered = setup.answered.wait(min(20.0, max(0.0, float(body.get("seconds") or 0))))
     owner.used = time.monotonic()
-    return 200, {"answered": answered, "page": owner.setup_url(session)}
+    return 200, {"answered": answered, "page": owner.setup_url(session), "open_now": time.monotonic() - setup.seen < SEEN}

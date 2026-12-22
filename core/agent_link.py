@@ -214,7 +214,13 @@ def setup(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any]
     def still_open() -> list[str]:
         source, _ = agent_profile.resolve(args)
         return agent_connections.undecided(args, source, Session(source, name_of(args)))
-    session, undecided = name_of(args), still_open()
+
+    def choice() -> list[Any]:
+        source, _ = agent_profile.resolve(args)
+        data = Session(source, name_of(args)).data
+        return [str(source.user_root), *(data.get(key) for key in ("engine", "presets", "models"))]
+    session, undecided, before = name_of(args), still_open(), choice()
+    lately = agent_connections.answered_lately(Session(agent_profile.resolve(args)[0], session))
     link = connect(args)
     # Only a folder the caller named is final; otherwise the page offers the others too.
     request = {"session": session, "user_data": str(agent_profile.resolve(args)[0].user_root) if args.user_data else None,
@@ -230,16 +236,23 @@ def setup(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any]
             if status != 200:
                 raise LinkError(f"The server refused the setup page ({body.get('error')})")
         opened = False
-        if not asked and not args.no_open and not body["open_now"] and (undecided or args.page):
+        # A choice from an earlier conversation counts, but the user gets to see it once.
+        wanted = undecided or (body.get("first") and not lately and not args.wait)
+        if not asked and not args.no_open and (args.page or (wanted and not body["open_now"])):
             opened = open_browser(body["page"])
-        if args.wait and (undecided or args.page):
+        # Chosen but not usable (a server that is off): the user may be picking something else on the open page.
+        changing = not undecided and (args.page or body["open_now"])
+
+        def pending() -> bool:
+            return choice() == before if changing else bool(still_open())
+        if args.wait and (undecided or changing):
             end = time.monotonic() + 90
-            while time.monotonic() < end and (args.page or still_open()):
+            while time.monotonic() < end and pending():
                 status, reply = link.ask("POST", "setup/wait", {"session": session, "seconds": min(3, end - time.monotonic())}, timeout=30)
                 if status != 200 or reply["answered"]:
                     break
             else:
-                if args.page or still_open():
+                if pending():
                     return {"ok": True, "schema_version": 1, "result": {
                         "waiting": True, "undecided": undecided, "page": body["page"], "next": ["setup", "--wait"],
                         "note": "The user has not answered yet. Run `next` again, or ask in chat and run `then` for the answer."}}, 0
@@ -247,11 +260,16 @@ def setup(args: Any, argv: list[str], stdin: str | None) -> tuple[dict[str, Any]
         raise LinkError(type(exc).__name__) from exc
     payload, code = run(args, argv, stdin)   # after a choice this may be the server of another NAIA folder
     if not args.wait and isinstance(payload.get("result") or payload.get("error"), dict):
-        pending = not payload["ok"] or bool(payload["result"].get("needs"))
-        page = {"address": body["page"], "opened": opened or body["open_now"]}
-        if pending:
-            page.update(next=["setup", "--wait"], note="The user can answer on this page or in chat. Tell them the page is there, ask the "
-                        "questions, and run `next`: it returns as soon as they press the button.")
+        page = {"address": body["page"], "opened": opened or body["open_now"], "show": ["setup", "--page"]}
+        if payload["ok"] and not payload["result"].get("needs"):
+            note = ("Settled by an earlier choice (`engine_from`, `presets`). Tell the user what will be used and that they can change it "
+                    "on this page.")
+        else:
+            page["next"] = ["setup", "--wait"]
+            note = ("The user can answer on this page or in chat. Tell them the page is there, ask the questions, and run `next`: it "
+                    "returns as soon as they press the button.")
+        page["note"] = note + (" `show` opens it in their browser. If they ask to open \"the web\" or \"the page\", run `show`. Start NAIA "
+                               "itself only if they explicitly ask for the NAIA program or the NAIA web app.")
         (payload["result"] if payload["ok"] else payload["error"].setdefault("details", {}))["page"] = page
     return payload, code
 

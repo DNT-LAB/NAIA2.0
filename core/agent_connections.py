@@ -11,6 +11,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import socket
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -77,8 +78,11 @@ def _last_mode(source: Any) -> str | None:
     return mode if mode in ENGINES else None
 
 
-def evidence(source: Any, *, check: bool = False, probe: bool = True) -> dict[str, Any]:
-    """What is known about each engine. Contacts addresses on this PC; other hosts and NovelAI only with `check`."""
+def evidence(source: Any, *, check: bool = False, probe: bool = True, server: str | None = None) -> dict[str, Any]:
+    """What is known about each engine. Contacts addresses on this PC, and other hosts and NovelAI only with `check`.
+
+    `server`: WEBUI or COMFYUI, contacted wherever it is, because it is about to be used.
+    """
     stored, verified, last = credentials(source), _verified(source), _last_mode(source)
     rows: list[dict[str, Any]] = []
     for mode, label in ENGINES.items():
@@ -89,7 +93,8 @@ def evidence(source: Any, *, check: bool = False, probe: bool = True) -> dict[st
             row["last_verified"] = verified.get(mode) or None
             row["answers_now"] = None
         rows.append(row)
-    ask = [row for row in rows if row["configured"] and probe and (check or row.get("on_this_pc"))]
+    ask = [row for row in rows if row["configured"] and probe and (
+        check or row.get("on_this_pc") or (row["mode"] == server and server != "NAI"))]
     if ask:
         with ThreadPoolExecutor(len(ask)) as pool:
             for row, found in zip(ask, pool.map(lambda item: _answers(item["mode"], stored[item["mode"]]), ask)):
@@ -166,6 +171,14 @@ def choose(args: Any, source: Any, session: Any) -> dict[str, Any]:
     chosen = session.choose(engine=args.engine, models=models, presets=presets)
     return {"session": session.name, **chosen,
             "note": "Used by later commands of this session that do not pass --mode, --preset or --model. The app's settings are unchanged."}
+
+
+def answered_lately(session: Any) -> bool:
+    """The session was used within ten minutes: showing the setup page again would only be in the way."""
+    try:
+        return time.time() - time.mktime(time.strptime(session.data["saved"], "%Y-%m-%d %H:%M:%S")) < 600
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
 
 
 def undecided(args: Any, source: Any, session: Any) -> list[str]:

@@ -309,6 +309,67 @@ class SetupPage(_Workspace):
                 agent_workflow.patch_request({**params, "comfyui_workflow": graph}, {option: value})
         self.assertEqual(agent_workflow.guide(agent_workflow.pipeline({"model": "a"})), [])
 
+    def test_an_earlier_choice_is_shown_once_and_the_page_opens_on_request(self):
+        self.cli("profile", "use", self.data)
+        self.cli("connections", "use", "COMFYUI")
+        page = self.cli("setup")[1]["result"]["page"]
+        self.assertEqual((page["opened"], self.browser.call_count), (False, 0), "answered in chat a moment ago")
+        self.assertEqual(page["show"], ["setup", "--page"])
+        self.assertIn("only if they explicitly ask for the NAIA program or the NAIA web app", page["note"])
+        self.assertTrue(self.cli("setup", "--page")[1]["result"]["page"]["opened"])
+        self.ask("/setup-page/state")   # the page is open now
+        self.cli("setup", "--page")
+        self.assertEqual(self.browser.call_count, 2, "asked for it: the first one may be behind other windows")
+        self.cli("setup")
+        self.assertEqual(self.browser.call_count, 2)
+        # Another conversation, later, with a new server.
+        for server, thread in self.servers:
+            server.stop()
+            thread.join(20)
+        file = self.data / "cache/agent_session/default.json"
+        saved = json.loads(file.read_text(encoding="utf-8"))
+        file.write_text(json.dumps({**saved, "saved": "2026-01-01 10:00:00"}), encoding="utf-8")
+        body = self.cli("setup")[1]
+        self.assertEqual((body["result"]["ready"], body["result"]["page"]["opened"], self.browser.call_count), (True, True, 3))
+        self.cli("setup")
+        self.assertEqual(self.browser.call_count, 3, "once")
+
+    def test_a_chosen_server_that_does_not_answer_is_not_ready(self):
+        from core import agent_connections
+        SecureTokenManager(self.data / "config" / "secure_tokens.json").save_token("webui_url", "http://192.0.2.7:7860")
+        asked = []
+
+        def answers(mode, value):
+            asked.append(mode)
+            return mode == "COMFYUI"
+        with patch.object(agent_connections, "_answers", answers):
+            result = self.cli("--user-data", self.data, "--mode", "WEBUI", "setup")[1]["result"]
+            self.assertEqual((result["ready"], [need["id"] for need in result["needs"]]), (False, ["webui_server"]))
+            self.assertIn("WEBUI", asked)
+            self.assertIn("run `show`. Start NAIA itself only if they explicitly ask", result["page"]["note"])
+            # Nobody looks at the page: nothing to wait for. With the page open, the user is choosing something else.
+            self.assertFalse(self.cli("--user-data", self.data, "--mode", "WEBUI", "setup", "--wait")[1]["result"]["ready"])
+            folder = self.ask("/setup-page/state")[1]["folders"][0]["id"]
+            self.assertTrue(self.card(folder, "COMFYUI")["ok"])
+            began, found = time.monotonic(), []
+            waiting = threading.Thread(target=lambda: found.append(agent_link.setup(
+                agent_cli.parse_args(["--user-data", str(self.data), "setup", "--wait"]),
+                ["--user-data", str(self.data), "setup", "--wait"], None)[0]))
+            self.cli("--user-data", self.data, "connections", "use", "WEBUI")
+            waiting.start()
+            time.sleep(1)
+            self.assertTrue(waiting.is_alive())
+            self.assertEqual(self.ask("/setup-page/choose", {"folder": folder, "engine": "COMFYUI", "preset": "app", "model": ""})[0], 200)
+            waiting.join(15)
+            self.assertLess(time.monotonic() - began, 20)
+            self.assertEqual((found[0]["result"]["engine"], found[0]["result"]["ready"]), ("COMFYUI", True))
+            asked.clear()
+            self.assertTrue(self.cli("--user-data", self.data, "--mode", "COMFYUI", "setup")[1]["result"]["ready"])
+            self.assertEqual(set(asked), {"COMFYUI"}, "other computers are left alone unless they are used")
+            asked.clear()
+            self.cli("--user-data", self.data, "--mode", "NAI", "setup")
+            self.assertNotIn("NAI", asked, "NovelAI only with --check")
+
     def test_an_answer_in_chat_counts_as_well_and_a_named_folder_is_the_only_one(self):
         details = self.open("--no-open")
         self.browser.assert_not_called()

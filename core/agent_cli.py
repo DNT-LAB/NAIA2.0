@@ -29,6 +29,11 @@ preset-sets is the read-only browser for the web UI's /의상 · /자세 · /표
   (or: search <tag or Korean name>, text --id <set id>, random --kind K [--seed S]).
 It never generates, spends Anlas or writes user data. `presets` is a different thing:
 saved generation settings.
+
+Helper tools, all read-only: e621 (what an e621 tag means and a test prompt), viewpoint (camera and gaze as prompt tags),
+combos (tags that go with yours), artists (who draws these tags), thumbs (the app's sample pictures of style tags, artists,
+characters and presets; save writes them as files so that you can look at them), library (what the user saved in Assets:
+characters, scenes, looks, reference pictures). `assets` is only about downloads.
 """
 from __future__ import annotations
 
@@ -200,6 +205,9 @@ def parser() -> argparse.ArgumentParser:
     tags = commands.add_parser("tags", help="Search the existing English/Korean tag index")
     tags.add_argument("query")
     tags.add_argument("--limit", type=int, default=20)
+    from core import agent_extras, agent_pictures
+    agent_extras.add_commands(commands)
+    agent_pictures.add_commands(commands)
     composing = []
     for name in ("random", "generate"):
         sub = commands.add_parser(name, help="Compose a parquet prompt" if name == "random" else "Generate and save one image")
@@ -220,6 +228,9 @@ def parser() -> argparse.ArgumentParser:
             sub.add_argument("--output", required=True, help="New PNG path; existing files are never overwritten")
             sub.add_argument("--workflow", default="current",
                              help="ComfyUI: current, custom, bypass, default, or a workflow file; for this call only")
+            sub.add_argument("--character", action="append", default=[], help="NAI: a character prompt of its own, or asset:ID[:VARIATION] "
+                             "for a character saved in Assets (see library); repeatable, one per character")
+            sub.add_argument("--character-negative", action="append", default=[], help="NAI: negative prompt of the character in the same place")
             sub.add_argument("--dry-run", action="store_true", help="Normalize request without calling the provider")
         composing.append(sub)
     search.add_argument("query", nargs="?", default="", help="Existing search syntax: comma AND, {a|b} OR, *exact; not ratings")
@@ -247,8 +258,13 @@ def parser() -> argparse.ArgumentParser:
 # Commands whose positional words come after the options in a JSON request.
 _POSITIONALS = {"tags": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
                 "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "jobs": ("job",),
-                "server": ("action",), "page": (), "inspect": ("image",), "wildcards": ("name",)}
-_DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "server": "status"}
+                "server": ("action",), "page": (), "inspect": ("image",), "wildcards": ("name",),
+                "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",),
+                "thumbs": ("action", "query"), "library": ("action", "item")}
+# Options that may be given several times; a JSON request writes them as a list.
+_REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative"}
+_DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "server": "status",
+                    "e621": "categories", "thumbs": "kinds", "library": "kinds"}
 _FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset"}
 
 
@@ -304,7 +320,7 @@ def _parse(argv):
             continue
         if isinstance(value, list) and key in {"include", "pins", "persons", "exclude"} and all(isinstance(item, str) for item in value):
             value = ", ".join(value)
-        values = value if isinstance(value, list) and key == "parquet" else [value]
+        values = value if isinstance(value, list) and key in _REPEATED else [value]
         for item in values:
             if isinstance(item, (dict, list, bool)) or item is None:
                 raise CliError("invalid_request", f"Invalid value for {key}")
@@ -505,6 +521,8 @@ def overrides(args):
         values["cfg_scale"] = args.cfg
     if args.negative is not None:
         values["negative_prompt"] = args.negative
+    if rows := getattr(args, "characters", None):
+        values.update(characters=[row["prompt"] for row in rows], uc=[row["negative"] for row in rows])
     return values
 
 
@@ -1088,6 +1106,9 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
     if not dispatch.ok:
         raise CliError("generation_blocked", dispatch.blocked_reason, missing_credential(context, args.mode))
 
+    if getattr(args, "characters", None) and dispatch.request.params.get("model") == "NAID3":
+        raise CliError("invalid_arguments", "NAID3 has no separate character prompts; put the character's tags into the prompt")
+
     def effective(values):
         # A Bypass or locked graph fixes these itself; report what is really used.
         if pipeline:
@@ -1097,6 +1118,8 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
     request = dispatch.request
     out = {"request_id": dispatch.request_id, "parameters": effective(dispatch.websocket_payload()["params"]),
            "negative_prompt": request.params.get("negative_prompt", "")}
+    if rows := getattr(args, "characters", None):
+        out["characters"] = rows
     if args.dry_run:
         return {**out, "cost": generation_cost(context, request.params, args.mode)}
     target = output_paths(args)[index]
@@ -1105,6 +1128,8 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
               **{key: out["parameters"].get(key) for key in ("model", "seed", "width", "height", "steps", "cfg_scale", "sampler", "scheduler")}}
     if pipeline:
         record["workflow"] = pipeline["workflow"]
+    if rows := getattr(args, "characters", None):
+        record["characters"] = rows
     for key, value in (("source_id", result.get("source_id")), ("event_map_pins", (info.get("dataset") or {}).get("pins")),
                        ("event_map_include", (info.get("dataset") or {}).get("include")),
                        ("event_map_exclude", (info.get("dataset") or {}).get("exclude")),
@@ -1276,6 +1301,12 @@ def dispatch(args, secrets, record):
         return asset_catalog(source) if args.action == "list" else install_asset(source, args.item, args.approve_download)
     if args.command == "setup":
         return setup_command(source, args, session)
+    from core import agent_extras, agent_pictures
+    for helpers in (agent_extras, agent_pictures):
+        if args.command in helpers.COMMANDS:
+            return helpers.run(args, source)
+    if getattr(args, "character", None) or getattr(args, "character_negative", None):
+        args.characters = agent_pictures.prompt_characters(args, source)
     if getattr(args, "from_result", ""):
         apply_result(session, args)
     with isolated_session(args, secrets) as (context, source):

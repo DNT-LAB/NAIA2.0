@@ -26,7 +26,8 @@
 
 // 다른 창과 같은 URL(?v=)로 불러온다(다르면 창끼리 겹침 순서가 깨진다).
 import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
-import {LIBRARY_STYLE, createLoraLibrary} from './loraLibraryGrid.mjs?v=20261223-grid3';
+import {LIBRARY_STYLE, createLoraLibrary} from './loraLibraryGrid.mjs?v=20261223-grid4';
+import {CARD_MENU_STYLE} from './loraCardMenu.mjs?v=20261223-menu1';
 import {AUTO_THUMB_STYLE, createAutoThumbs} from './loraAutoThumbs.mjs?v=20261223-auto3';
 
 // 이 창은 두 곳이 같이 쓴다 - 관리형 ANIMA 엔진(기본)과 외부 ComfyUI(comfyuiLoraSource). 다른 것은 묻는 주소 · 자리(id) ·
@@ -349,6 +350,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     fail(text) { error = text; paintFoot(chain); },
     repaint: () => render(), paintCats: force => paintCats(force), reload: () => load(),
     onSelect: () => autoThumbs.paint(), toggleInChain, makeThumb: item => autoThumbs.one(item),
+    copy: copyWord, openPicker, pickPng, deleteThumb,
   });
   // 외부의 '썸네일 만들기' 칸 - 서버의 작업 하나를 시작 · 중지하고 진행을 그린다
   const autoThumbs = !library ? null : createAutoThumbs({
@@ -465,7 +467,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement('style');
     style.id = STYLE_ID;
-    style.textContent = STYLE + LIBRARY_STYLE + AUTO_THUMB_STYLE;
+    style.textContent = STYLE + LIBRARY_STYLE + CARD_MENU_STYLE + AUTO_THUMB_STYLE;
     document.head.appendChild(style);
   }
 
@@ -1154,7 +1156,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
 
   // PNG 칸 · 후보 칸에 올리면 창 옆에 크게(리모컨 확대 보기 그대로). 손가락은 hover 가 없다 - 누를 칸을 가린다.
   function onZoomOver(event) {
-    if (event.pointerType === 'touch' || broker?.isDragging?.()) return;
+    if (event.pointerType === 'touch' || broker?.isDragging?.() || library?.menuOpen()) return;
     const target = event.target?.closest?.('[data-lora-zoom]') || null;
     if (target === zoomTarget) return;
     hideZoom();
@@ -1222,6 +1224,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     // 머리줄 단추도 같은 조작이라 창 전체를 듣는다(본문만 들으면 폴더 열기 · ↻ 가 죽는다)
     listen(shell.el);
     popup.addEventListener('pointerdown', onArm);
+    if (library) popup.addEventListener('contextmenu', library.onContextMenu);
     popup.addEventListener('dragover', onDragOver);
     popup.addEventListener('dragleave', onDragLeave);
     popup.addEventListener('drop', onDrop);
@@ -1305,6 +1308,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   function closed() {
     closePicker();
     hideZoom();
+    library?.closeMenu();
     onStateChange();
   }
 
@@ -1324,6 +1328,18 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     return next;
   }
 
+  function copyWord(word) {
+    Promise.resolve(win.navigator?.clipboard?.writeText(word))
+      .then(() => flash(`복사했습니다: ${word}`))
+      .catch(() => { error = '복사하지 못했습니다'; render(); });
+  }
+
+  function pickPng(name) {
+    pngTarget = name;
+    const input = pick('[data-lora-file]');
+    if (input) { input.value = ''; input.click(); }
+  }
+
   function onClick(event) {
     if (library && (library.onClick(event) || autoThumbs.onClick(event))) return;
     const act = event.target.closest('[data-lora-act]');
@@ -1339,10 +1355,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     }
     const copy = event.target.closest('[data-lora-copy]');
     if (copy) {
-      const word = copy.getAttribute('data-lora-copy');
-      Promise.resolve(win.navigator?.clipboard?.writeText(word))
-        .then(() => flash(`복사했습니다: ${word}`))
-        .catch(() => { error = '복사하지 못했습니다'; render(); });
+      copyWord(copy.getAttribute('data-lora-copy'));
       return;
     }
     const reveal = event.target.closest('[data-lora-reveal]');
@@ -1375,12 +1388,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     const picked = event.target.closest('[data-lora-pickhist]');
     if (picked) { pickFromHistory(picked.getAttribute('data-lora-pickhist')); return; }
     const png = event.target.closest('[data-lora-png]');
-    if (png) {
-      pngTarget = png.getAttribute('data-lora-png');
-      const input = pick('[data-lora-file]');
-      if (input) { input.value = ''; input.click(); }
-      return;
-    }
+    if (png) { pickPng(png.getAttribute('data-lora-png')); return; }
     const thumbDel = event.target.closest('[data-lora-thumbdel]');
     if (thumbDel) { deleteThumb(thumbDel.getAttribute('data-lora-thumbdel')); return; }
     const addName = event.target.closest('[data-lora-addname]');
@@ -1641,7 +1649,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     broker.arm(event, {
       kind: source.kind, name, label: library ? chainName({ name }) : baseName(name), ...(library ? { card: Boolean(card) } : {}),
       image: thumb ? thumbUrl(thumb) : '',
-    }, { onStart: () => hideZoom() });
+    }, { onStart: () => { hideZoom(); library?.closeMenu(); } });
   }
 
   function init() {

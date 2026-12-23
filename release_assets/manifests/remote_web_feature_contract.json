@@ -131,7 +131,7 @@
         "core/comfyui_loras.py", "core/comfyui_lora_catalog.py", "app/backend/server/comfyui_lora_routes.py",
         "core/comfyui_lora_library.py", "core/comfyui_lora_auto_thumbs.py",
         "app/web/remote/js/features/animaLoraPanel.mjs", "app/web/remote/js/features/loraLibraryGrid.mjs",
-        "app/web/remote/js/features/loraAutoThumbs.mjs"
+        "app/web/remote/js/features/loraAutoThumbs.mjs", "app/web/remote/js/features/loraCardMenu.mjs"
       ],
       "routes": [
         {"method": "GET", "path": "/api/comfyui-lora/status", "smoke": "non_destructive"},

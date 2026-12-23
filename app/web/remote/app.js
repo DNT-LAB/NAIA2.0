@@ -3154,7 +3154,7 @@ import('./js/features/webuiLoraPanel.mjs?v=20261121-review')
 let animaLoraPanel = null;
 let comfyuiLoraPanel = null;   // 외부 ComfyUI 의 LoRA(12-22) - 같은 창, 다른 목록
 // 카드 -> 적용 순서 끌어다 놓기(09-30)는 리모컨 · 그룹 창과 **같은** 끌기 중개자다 - 주소(쿼리까지)가 같아야 한 인스턴스다.
-Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261223-library6'),
+Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261223-library7'),
   import('./js/features/dragBroker.mjs?v=20260919-strip')])
   .then(([{createAnimaLoraPanel, comfyuiLoraSource}, {dragBrokerFor}]) => {
     animaLoraPanel = createAnimaLoraPanel({

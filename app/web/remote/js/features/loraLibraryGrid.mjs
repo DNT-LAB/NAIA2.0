@@ -3,8 +3,12 @@
 // 관리형 ANIMA 엔진의 LoRA 창은 이 파일을 쓰지 않는다.
 //   PUT /library/item {name, title?, folder?, favorite?, hidden?, trigger?} · POST /library/folder {op, id?, name?} · POST /library/relink {from, to}
 // 누르기 = 고르기 · 두 번 누르기 = 넣기/빼기 · 적용 순서로 끌기 = 넣기 · 왼쪽 분류로 끌기 = 옮기기.
+// 우클릭 · [⋯] = 카드 메뉴(loraCardMenu.mjs). 아래 '고른 카드 줄' 은 한 줄로 접혀 있고 [펼치기] 로 고치는 칸을 연다(기억한다).
 // 고르기만 해서는 격자를 다시 그리지 않는다 - 카드가 새로 만들어지면 두 번째 누름이 다른 요소에 떨어진다.
 
+import {createCardMenu} from './loraCardMenu.mjs?v=20261223-menu1';
+
+const WIDE_KEY = 'naia.comfyuiLora.pickWide';
 const SORT_KEY = 'naia.comfyuiLora.sort';
 
 export const LIBRARY_STYLE = `
@@ -13,7 +17,12 @@ export const LIBRARY_STYLE = `
 .anima-lora-popup.is-library .alr-lib > .alr-empty, .anima-lora-popup .alg-note { grid-column: 1 / -1; }
 .anima-lora-popup .alg-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; font-size: 10.5px;
   color: #f5df8b; border: 1px solid rgba(245,223,139,0.3); border-radius: 6px; }
-.anima-lora-popup .alg-card { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: hidden;
+.anima-lora-popup .alg-cell { position: relative; display: flex; min-width: 0; }
+.anima-lora-popup .alg-more { position: absolute; right: 3px; bottom: 23px; height: 18px; padding: 0 6px; border: 1px solid var(--border-dim); border-radius: 4px;
+  background: rgba(10,10,15,.78); color: var(--text-muted); font-size: 11px; line-height: 14px; cursor: pointer; }
+.anima-lora-popup .alg-more:hover, .anima-lora-popup .alg-more:focus-visible { border-color: var(--accent); color: #fff; outline: none; }
+@media (pointer: coarse) { .anima-lora-popup .alg-more { height: 26px; padding: 0 10px; } }
+.anima-lora-popup .alg-card { position: relative; display: flex; flex-direction: column; width: 100%; min-width: 0; padding: 0; overflow: hidden;
   text-align: left; font: inherit; color: inherit; background: var(--bg-card); border: 1px solid var(--border-dim); border-radius: 6px;
   cursor: grab; touch-action: pan-y; }
 .anima-lora-popup .alg-card:hover, .anima-lora-popup .alg-card:focus-visible { border-color: rgba(124,106,239,.6); outline: none; }
@@ -43,6 +52,12 @@ export const LIBRARY_STYLE = `
   background: rgba(0,0,0,0.28); border: 1px solid var(--border-dim); border-radius: 5px; outline: none; }
 .anima-lora-popup .alg-in:focus { border-color: var(--accent); }
 .anima-lora-popup .alg-title { flex: 1 1 130px; }
+.anima-lora-popup .alg-line.is-one { flex-wrap: nowrap; }
+.anima-lora-popup .is-one > b { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px;
+  font-weight: 600; color: var(--text-primary); }
+.anima-lora-popup .is-one > .alr-chip { flex: 0 1 auto; min-width: 30px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anima-lora-popup .is-one > span { flex: none; }
+.anima-lora-popup .is-one > .alg-gap { flex: 1 1 0; }
 .anima-lora-popup .alg-line .tagsearch-act { height: 24px; padding: 0 9px; font-size: 10.5px; flex: none; }
 .anima-lora-popup .alg-line .tagsearch-act.is-on { color: #f5c542; border-color: rgba(245,197,66,.5); }
 .anima-lora-popup .alg-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 10px; }
@@ -59,12 +74,16 @@ export function createLoraLibrary(host) {
   let editing = '';          // 고른 카드 줄에서 고치는 칸: '' · trigger · keyword
   let folderEdit = null;     // 왼쪽에서 고치는 분류: {op: add | rename | delete, id}
   let thumbTools = false;
+  let wide = false;          // 고른 카드 줄을 펼쳤는가
+  let menuSub = '';          // 카드 메뉴에서 펼친 줄: '' · folder · thumb
   let dirsOpen = false;
   let sort = 'name';
   let filter = '';
   let painted = '';          // 격자에 그려 둔 글 - 같으면 건드리지 않는다(썸네일이 깜빡이고 두 번 누르기가 끊긴다)
   let wrapped = null;
   const dismissed = new Set();
+  const menu = createCardMenu({ document: host.document, win, esc });
+  try { wide = win.localStorage?.getItem(WIDE_KEY) === '1'; } catch (_) { /* 이번 화면에서만 */ }
   try { sort = win.localStorage?.getItem(SORT_KEY) === 'new' ? 'new' : 'name'; } catch (_) { /* 이번 화면에서만 */ }
 
   const cards = () => host.available().filter(item => !item.group || host.membersOf(item)[0] === item);
@@ -148,11 +167,12 @@ export function createLoraLibrary(host) {
     const thumb = thumbRow(item);
     const url = thumb ? esc(host.thumbUrl(thumb)) : '';
     const title = titleOf(item);
-    return `<button type="button" class="alg-card${at >= 0 ? ' in-chain' : ''}" data-lora-pickcard="${esc(item.card)}" data-lora-card="${esc(item.name)}"
+    return `<div class="alg-cell"><button type="button" class="alg-card${at >= 0 ? ' in-chain' : ''}" data-lora-pickcard="${esc(item.card)}" data-lora-card="${esc(item.name)}"
         data-lora-pngdrop="${esc(item.name)}"${thumb ? ` data-lora-zoom="${url}" data-lora-zoom-title="${esc(title)}"` : ` title="${esc(item.name)}"`}>${
       thumb ? `<img class="alg-im" src="${url}" alt="" loading="lazy" draggable="false">` : '<span class="alg-im is-empty">썸네일 없음</span>'}${
       at >= 0 ? `<span class="alg-at${host.chain()[at].enabled === false ? ' off' : ''}">${at + 1}</span>` : ''}${
-      item.favorite ? '<span class="alg-star">★</span>' : ''}<span class="alg-lb">${esc(title)}</span></button>`;
+      item.favorite ? '<span class="alg-star">★</span>' : ''}<span class="alg-lb">${esc(title)}</span></button><button type="button" class="alg-more" data-lora-more="${esc(item.card)}"
+        aria-label="${esc(title)} 더보기" aria-haspopup="menu" title="더보기 (카드 우클릭)">⋯</button></div>`;
   }
 
   function gridHtml() {
@@ -191,8 +211,22 @@ export function createLoraLibrary(host) {
 
   // ---- 고른 카드 줄 ----
 
+  // 접힌 줄 - 이름 · 트리거 하나 · 분류 · 넣기/빼기만. 격자에 자리를 내준다
+  function lineHtml(item) {
+    const words = wordsOf(item);
+    const folder = folders.find(f => f.id === item.folder);
+    return `<div class="alg-line is-one"><b title="${esc(item.name)}">${esc(titleOf(item))}</b>${
+      words.length ? `<button type="button" class="alr-chip" data-lora-copy="${esc(words[0])}" title="누르면 트리거를 복사합니다: ${esc(words[0])}">${esc(words[0])}</button>` : ''}
+        <span>${esc(folder ? folder.name : '미분류')}</span>${
+      item.meta?.kind === 'other' ? `<span class="alr-kindnote" title="${esc(item.meta.base)}">ANIMA 용이 아닐 수 있습니다</span>` : ''}<span class="alg-gap"></span>
+        <button type="button" class="tagsearch-act" data-lora-lact="toggle"${host.busy() ? ' disabled' : ''}>${host.chainIndexOf(item) >= 0 ? '빼기' : '+ 넣기'}</button>
+        <button type="button" class="tagsearch-act" data-lora-lact="wide" aria-expanded="false" title="이름 · 분류 · 트리거 · 예약어를 고칩니다">펼치기 ▴</button></div>
+      <div class="alg-err" role="status"></div>`;
+  }
+
   function pickHtml(item) {
-    if (!item) return '<div class="alg-line">카드를 누르면 여기서 이름 · 분류 · 트리거를 고칩니다. 두 번 누르면 바로 넣습니다.</div>';
+    if (!item) return '<div class="alg-line">두 번 누르면 넣습니다. 우클릭하거나 ⋯ 를 누르면 메뉴가 열립니다.</div>';
+    if (!wide) return lineHtml(item);
     const off = host.busy() ? ' disabled' : '';
     const inChain = host.chainIndexOf(item) >= 0;
     const keyword = host.keywordOf(item);
@@ -219,7 +253,8 @@ export function createLoraLibrary(host) {
           f.id === item.folder ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select>
         <button type="button" class="tagsearch-act${item.favorite ? ' is-on' : ''}" data-lora-lact="favorite" aria-pressed="${item.favorite === true}" title="즐겨찾기">★</button>
         <button type="button" class="tagsearch-act" data-lora-lact="thumbs" aria-expanded="${thumbTools}">썸네일 ${thumbTools ? '▴' : '▾'}</button>
-        <button type="button" class="tagsearch-act" data-lora-lact="hide" title="전체 목록에서 뺍니다. 숨김 분류에서 다시 볼 수 있습니다">${item.hidden ? '숨김 풀기' : '숨기기'}</button></div>
+        <button type="button" class="tagsearch-act" data-lora-lact="hide" title="전체 목록에서 뺍니다. 숨김 분류에서 다시 볼 수 있습니다">${item.hidden ? '숨김 풀기' : '숨기기'}</button>
+        <button type="button" class="tagsearch-act" data-lora-lact="wide" aria-expanded="true" title="한 줄로 접습니다">접기 ▾</button></div>
       ${thumbTools ? `<div class="alg-line">
         <button type="button" class="tagsearch-act" data-lora-lact="thumb-auto"${off}>${thumbRow(item) ? '다시 만들기' : '만들기'}</button>
         <button type="button" class="tagsearch-act" data-lora-history="${esc(item.name)}"${off}>히스토리에서</button>
@@ -233,6 +268,7 @@ export function createLoraLibrary(host) {
 
   // 글을 치는 중이면 그 줄을 다시 그리지 않는다 - 목록을 다시 읽거나 메타가 늦게 와도 치던 글 · 캐럿이 그대로다
   function paintPick(force = false) {
+    menu.refresh();                               // 열어 둔 메뉴도 같은 카드를 보고 있다
     const el = host.pick('.alr-pickbar');
     if (!el) return;
     const active = host.document.activeElement;
@@ -259,6 +295,79 @@ export function createLoraLibrary(host) {
     host.onSelect();
     const item = current();
     if (item && !item.meta) host.readMeta([item.name]);
+  }
+
+  function setWide(next) {
+    wide = next;
+    if (!next) { editing = ''; thumbTools = false; }
+    paintPick(true);
+  }
+
+  // 고치는 칸은 펼친 줄에 있다 - 메뉴에서 부르면 펼치고 그 칸으로 간다
+  function editField(which) {
+    editing = which === 'title' ? '' : which;
+    setWide(true);
+    focusEdit(which);
+  }
+
+  // ---- 카드 메뉴 ----
+
+  function menuRows(item) {
+    const off = host.busy();
+    const words = wordsOf(item);
+    const keyword = host.keywordOf(item);
+    const inChain = host.chainIndexOf(item) >= 0;
+    const more = key => (menuSub === key ? 'open' : 'shut');
+    return [
+      { act: 'toggle', label: inChain ? '빼기' : '넣기', mark: inChain ? '−' : '+', hint: '두 번 누르기', off },
+      { act: 'favorite', label: item.favorite ? '즐겨찾기 풀기' : '즐겨찾기', mark: '★' }, '-',
+      { act: 'copy-trigger', label: words.length ? '트리거 복사' : item.trigger == null && !item.meta ? '트리거 읽는 중' : '트리거 없음', off: !words.length },
+      keyword ? { act: 'copy-keyword', label: '예약어 복사', hint: `lora:${keyword.length > 9 ? `${keyword.slice(0, 8)}…` : keyword}` }
+        : { act: 'edit-keyword', label: '예약어 정하기' }, '-',
+      { act: 'edit-title', label: '이름 · 트리거 고치기', mark: '✎' },
+      { act: 'sub-folder', label: '분류 옮기기', more: more('folder') },
+      ...(menuSub === 'folder' ? [...folders, { id: '', name: '미분류' }].map(f => ({ act: `folder:${f.id}`, label: f.name, sub: true,
+        on: f.id === item.folder || (!f.id && !folders.some(other => other.id === item.folder)) })) : []),
+      { act: 'sub-thumb', label: '썸네일', more: more('thumb') },
+      ...(menuSub === 'thumb' ? [{ act: 'thumb-auto', label: thumbRow(item) ? '다시 만들기' : '자동으로 만들기', sub: true, off },
+        { act: 'thumb-history', label: '히스토리에서', sub: true, off }, { act: 'thumb-png', label: 'PNG 파일에서', sub: true, off },
+        ...(thumbRow(item) ? [{ act: 'thumb-del', label: '지우기', sub: true, off, danger: true }] : [])] : []), '-',
+      { act: 'hide', label: item.hidden ? '숨김 풀기' : '숨기기' },
+    ];
+  }
+
+  function onMenu(card, act) {
+    const item = itemOf(card);                    // 여는 사이 목록을 다시 받았을 수 있다
+    if (!item) return;
+    const idle = !host.busy();
+    if (act === 'toggle') host.toggleInChain(item);
+    else if (act === 'favorite') change(item, { favorite: !item.favorite });
+    else if (act === 'hide') change(item, { hidden: !item.hidden });
+    else if (act === 'copy-trigger') host.copy(wordsOf(item).join(', '));
+    else if (act === 'copy-keyword') host.copy(`lora:${host.keywordOf(item)}:1.0`);
+    else if (act.startsWith('edit-')) editField(act.slice(5));
+    else if (act.startsWith('sub-')) menuSub = menuSub === act.slice(4) ? '' : act.slice(4);
+    else if (act.startsWith('folder:')) change(item, { folder: act.slice(7) });
+    else if (act === 'thumb-auto' && idle) host.makeThumb(item);
+    else if (act === 'thumb-history' && idle) host.openPicker(item.name);
+    else if (act === 'thumb-png' && idle) host.pickPng(item.name);
+    else if (act === 'thumb-del' && idle && thumbRow(item)) host.deleteThumb(thumbRow(item).name);
+  }
+
+  function openMenu(card, point) {
+    if (!itemOf(card)) return;
+    host.hideZoom();
+    select(card);
+    menuSub = '';
+    menu.open(point, () => { const item = itemOf(card); return item && menuRows(item); }, act => onMenu(card, act));
+  }
+
+  function onContextMenu(event) {
+    const card = event.target.closest?.('.alg-cell')?.querySelector('[data-lora-pickcard]')?.getAttribute('data-lora-pickcard');
+    if (card == null) return;
+    event.preventDefault();
+    event.stopPropagation?.();
+    openMenu(card, { x: event.clientX, y: event.clientY });
   }
 
   // ---- 고치기 ----
@@ -342,6 +451,12 @@ export function createLoraLibrary(host) {
 
   function onClick(event) {
     const at = attr => event.target.closest?.(`[${attr}]`)?.getAttribute(attr);
+    const more = at('data-lora-more');
+    if (more != null) {
+      const box = event.target.closest('[data-lora-more]').getBoundingClientRect();
+      openMenu(more, { x: box.left, y: box.bottom + 2 });
+      return true;
+    }
     const card = at('data-lora-pickcard');
     if (card != null) {
       select(card);
@@ -372,6 +487,10 @@ export function createLoraLibrary(host) {
     else if (act === 'folder-cancel') editFolder(null);
     else if (act === 'folder-save') saveFolder();
     else if (!item) return true;
+    else if (act === 'wide') {
+      setWide(!wide);
+      try { win.localStorage?.setItem(WIDE_KEY, wide ? '1' : '0'); } catch (_) { /* 이번 화면에서만 */ }
+    }
     else if (act === 'toggle') host.toggleInChain(item);
     else if (act === 'favorite') change(item, { favorite: !item.favorite });
     else if (act === 'hide') change(item, { hidden: !item.hidden });
@@ -456,7 +575,8 @@ export function createLoraLibrary(host) {
   }
 
   return {
-    setData, catsHtml, paintGrid, paintPick, titleOf, wordsOf, thumbRow, shownCards, current, onClick, onChange, onKeydown, markDrop, dropOnCats,
+    setData, catsHtml, paintGrid, paintPick, titleOf, wordsOf, thumbRow, shownCards, current, onClick, onChange, onKeydown, onContextMenu, markDrop, dropOnCats,
+    closeMenu: menu.close, menuOpen: menu.isOpen,
     setFilter(text) { filter = text; },
     sortHtml: () => `<select class="rvw-sel alg-sort" data-lora-sort aria-label="정렬"><option value="name"${sort === 'name' ? ' selected' : ''}>이름순</option><option
       value="new"${sort === 'new' ? ' selected' : ''}>새 파일순</option></select>`,

@@ -12,6 +12,7 @@ offer to do the next step yourself ("Shall I draw the second scene?").
 Which command for which question:
   what does this character look like, who has blonde hair, girls of Blue Archive   characters "maiden (nikke)" | "blonde hair, small breasts"
                                                                                    (show its `picture` file in the chat)
+  any, random ones of them (again = others)                                        characters "small breasts" --random --limit 8
   let me look through all of them and choose                                       characters "..." --page
   which characters did I choose there                                              characters --picked
   how do I put this scene, pose or composition into a prompt; what goes with it    explore "비, 우산, 까치발로 서기" (the user's own words)
@@ -53,7 +54,7 @@ preset-sets is the read-only browser for the web UI's /의상 · /자세 · /표
 (outfit, pose, two-person, expression, background). Typical flow:
   preset-sets kinds -> categories --kind K -> seeds --kind K --category C
   -> sets --kind K --seed S -> use a set's "text" in a prompt
-  (or: search <tag or Korean name>, text --id <set id>, random --kind K [--seed S]).
+  (or: search <tag or Korean name>, text --id <set id>, random --kind K [word] [--seed S] [--count N]).
 It never generates, spends Anlas or writes user data. `presets` is a different thing:
 saved generation settings.
 
@@ -233,7 +234,7 @@ def parser() -> argparse.ArgumentParser:
         "preset-sets", help="Browse ready-made tag sets (outfit/pose/two-person/expression/background) and get "
                             "prompt text for one; read-only. Not the generation settings of `presets`")
     preset_sets.add_argument("action", choices=PRESET_SET_ACTIONS, nargs="?", default="kinds")
-    preset_sets.add_argument("query", nargs="?", default="", help="search: English tag or Korean name")
+    preset_sets.add_argument("query", nargs="?", default="", help="search, random: English tag or Korean name")
     preset_sets.add_argument("--kind", choices=list(PRESET_SET_KINDS), help="Required except for kinds/search/text")
     preset_sets.add_argument("--category", default="", help="Category name exactly as returned by categories")
     preset_sets.add_argument("--subcategory", default="", help="Subcategory name exactly as returned by categories")
@@ -243,6 +244,7 @@ def parser() -> argparse.ArgumentParser:
     preset_sets.add_argument("--include-separate", action="store_true",
                              help="search/seeds/random: also use the separately listed pools (rows whose pool is not empty)")
     preset_sets.add_argument("--random-seed", type=int, help="random: make the pick repeatable")
+    preset_sets.add_argument("--count", type=int, default=1, help="random: that many different sets")
     preset_sets.add_argument("--limit", type=int, default=50)
     preset_sets.add_argument("--offset", type=int, default=0)
     tags = commands.add_parser("tags", help="Search the existing English/Korean tag index")
@@ -402,6 +404,8 @@ def validate(args):
                            + ", ".join("a query" if name == "query" else "--" + name for name in missing))
         if not 1 <= args.limit <= 500 or args.offset < 0:
             raise CliError("invalid_arguments", "--limit must be between 1 and 500 and --offset must not be negative")
+        if not 1 <= args.count <= 20 or args.query.strip() and args.action == "random" and args.seed:
+            raise CliError("invalid_arguments", "random takes --count between 1 and 20, and a word or --seed, not both")
     if args.command == "jobs" and args.cancel and not args.job:
         raise CliError("invalid_arguments", "jobs --cancel needs a job id")
     if args.command == "connections" and (args.action == "use") != bool(args.engine):
@@ -660,6 +664,7 @@ def set_prompt_text(row):
 
 def preset_sets(context, args):
     """Read-only view of the preset bench catalog (same data as GET /api/presets/catalog|sets|search)."""
+    from core.agent_characters import by_chance
     from core.preset_bench_service import APART_GROUPS, SEARCH_LIMIT, PresetBenchService, apart_pool
 
     separate = {pool for pool, _ in APART_GROUPS}
@@ -682,6 +687,10 @@ def preset_sets(context, args):
         return {"id": row["id"], "kind": row["kind"], "seed": row["seed"], "pool": row["pool"],
                 "separate_pool": apart_pool(row), "adult": bool(row["adult"]),
                 "tags": list(row["tags"]), "add": list(row["add"]), "text": set_prompt_text(row)}
+
+    def drawn(rows, candidates):
+        found = [summary(row) for row in rows]
+        return {**(found[0] if args.count == 1 else {"sets": found}), "candidates": candidates}
 
     def total(seeds):
         return sum(seed["sets"] for seed in seeds)
@@ -776,6 +785,12 @@ def preset_sets(context, args):
             return summary(service.set_info(args.id))
         # random: every candidate set has the same chance.
         picker = random.Random(args.random_seed)
+        if word := by_chance(args.query)[0].strip():   # among the sets that search finds, without the pools it leaves out
+            ids = list(dict.fromkeys(hit["set_id"] for hit in service.search(word, args.kind, names())
+                                     if hit["pool"] == args.pool or not args.pool and (hit["pool"] not in separate or args.include_separate)))
+            if not ids:
+                raise CliError("preset_set_not_found", f"No sets for \"{word}\"; try another word, or random without one")
+            return drawn([service.set_info(name) for name in picker.sample(ids, min(args.count, len(ids)))], len(ids))
         if args.seed:
             rows = service.sets(args.kind, args.pool, args.seed)["sets"]
             if not rows:
@@ -786,9 +801,11 @@ def preset_sets(context, args):
             count = sum(seed["sets"] for _, _, seed in candidates)
             if not count:
                 raise CliError("preset_seed_not_found", "No sets to choose from")
-            group, _, seed = picker.choices(candidates, weights=[seed["sets"] for _, _, seed in candidates])[0]
-            rows = service.sets(args.kind, group.get("pool") or args.pool, seed["seed"])["sets"]
-        return {**summary(picker.choice(rows)), "candidates": count}
+            rows = []
+            for group, _, seed in picker.choices(candidates, weights=[seed["sets"] for _, _, seed in candidates], k=args.count):
+                rows.append(picker.choice(service.sets(args.kind, group.get("pool") or args.pool, seed["seed"])["sets"]))
+            return drawn(list({row["id"]: row for row in rows}.values()), count)
+        return drawn(picker.sample(rows, min(args.count, len(rows))), count)
     except CliError:
         raise
     except KeyError as exc:
@@ -991,7 +1008,7 @@ def execute(context, source, args, secrets=(), session=None):
     from core.prompt_engineering_settings import get_prompt_engineering_store
     if args.command == "characters":
         from core import agent_characters
-        result = agent_characters.find(context, source, args)
+        result = agent_characters.find(context, source, args, session)
         if session is not None:   # so that "number 3" means something to the next command
             rows = [{key: row[key] for key in ("number", "name", "work")} for row in result["characters"]]
             session.update(lambda data: data.__setitem__("listed", rows if not args.offset else [

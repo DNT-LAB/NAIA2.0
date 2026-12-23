@@ -23,7 +23,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
 from PIL import Image  # noqa: E402
 
-from core import agent_character_page, agent_link, agent_mcp, agent_sheet  # noqa: E402
+from core import agent_character_page, agent_characters, agent_link, agent_mcp, agent_sheet  # noqa: E402
 import test_agent_server as base  # noqa: E402
 
 QUERY = "blonde hair, small breasts, touhou"
@@ -321,6 +321,62 @@ class Tools(_Server):
             code, body = self.cli("characters", "blonde hair")
         self.assertEqual((code, "picture" in body["result"], len(body["result"]["characters"])), (0, False, 20), "the answer does not need it")
         self.assertNotIn("picture", self.cli("characters", "rumia, blue archive")[1]["result"])
+
+    def test_random_means_a_real_draw_and_others_next_time(self):
+        def drawn(**given):
+            answer = self.tool("character", **given)
+            return answer, [row["name"] for row in answer["characters"]]
+        best, first = drawn(query="small breasts")
+        self.assertIn("random: true", best["order"])
+        answer, one = drawn(query="small breasts", random=True, offset=1848)   # a small model "draws" with offset
+        self.assertEqual((answer["total"], answer["next_offset"], [row["number"] for row in answer["characters"]]), (best["total"], None, list(range(1, 9))))
+        self.assertIn("random draw", answer["order"])
+        if any(row["has_picture"] for row in answer["characters"]):   # the bundled data has pictures of a part only
+            self.assertIn("characters 1-8", answer["picture"]["markdown"])
+        posts = [row["posts"] for row in answer["characters"]]
+        self.assertNotEqual(posts, sorted(posts, reverse=True), "not a stretch of the list")
+        two = drawn(query="랜덤 small breasts")[1]   # said in the words, option forgotten: the same question
+        self.assertEqual((len(set(one + two)), set(one + two) & set(first)), (16, set()))
+        self.assertEqual(self.server.session("default").data["listed"][0]["name"], two[0], "number 1 is the one the user sees")
+        self.assertGreater(drawn(random=True)[0]["total"], 10_000)
+        self.assertEqual(drawn(query="무작위 캐릭터")[0]["total"], drawn(query="아무나")[0]["total"])
+        few, names = drawn(query="alic", random=True)   # part of a name: without random this is a question
+        self.assertNotIn("which", few, "nothing to ask: any of them")
+        self.assertNotIn("about", few)
+        alone, only = drawn(random=True, limit=1)
+        self.assertEqual(alone["about"]["name"], only[0])
+        self.assertTrue(all("alic" in name for name in names), names)
+
+    def test_a_draw_reaches_everybody_before_it_repeats(self):
+        everybody = [{"group": "w", "character": str(number)} for number in range(10)]
+        service = SimpleNamespace(GROUP_ALL="", build_list=lambda *_, offset, limit, **__: {"total": 10, "items": everybody[offset:offset + limit]})
+        session = SimpleNamespace(data={}, update=lambda change: change(session.data))
+        plan = {"query": "", "names": [], "include": [], "exclude": [], "genders": None}
+
+        def draw(question=plan):
+            wanted = {**question, "random": agent_characters._draw(service, question, session, 4)}
+            shown = [row["character"] for row in agent_characters.listed(service, wanted, 0, 4)["items"]]
+            self.assertEqual(shown + [row["character"] for row in agent_characters.listed(service, wanted, 4, 6)["items"]],
+                             [row["character"] for row in agent_characters.listed(service, wanted, 0, 10)["items"]], "the page shows the same order")
+            return shown
+        three = [draw(), draw(), draw()]
+        self.assertEqual(len(set(sum(three, []))), 10)
+        self.assertEqual(len(set(three[2] + draw())), 8, "then anew, but not the same ones at once")
+        self.assertEqual(agent_characters._draw(service, {**plan, "include": ["x"]}, session, 4)["seen"], [], "another question starts anew")
+        self.assertGreater(len({tuple(agent_characters._order({"seed": seed, "seen": []}, 10)) for seed in range(20)}), 15)
+
+    def test_random_tag_sets(self):
+        one = self.tool("tag_sets", kind="outfit")
+        self.assertEqual((len(one["sets"]), len({row["id"] for row in one["sets"]})), (6, 6))
+        self.assertGreater(one["candidates"], 100)
+        self.assertNotEqual(one["sets"], self.tool("tag_sets", kind="outfit", random=True)["sets"])
+        found = {name for row in self.tool("tag_sets", kind="outfit", word="교복")["seeds"] for name in row["set_ids"]}
+        uniforms = self.tool("tag_sets", kind="outfit", word="랜덤 교복")
+        self.assertTrue(found and uniforms["sets"])
+        self.assertLess(uniforms["candidates"], one["candidates"])
+        self.assertTrue(all(row["kind"] == "outfit" for row in uniforms["sets"]))
+        self.assertIn("tags", self.tool("tag_sets", kind="outfit", word=uniforms["sets"][0]["id"]))
+        self.assertFalse(self.tool("tag_sets", kind="outfit", word="zzqqx", random=True)["ok"])
 
     def test_what_the_tools_may_run(self):
         for words in (["generate", "--prompt", "x", "--output", "x.png"], ["thumbs", "save", "--kind", "style", "--item", "x", "--output", "x"],

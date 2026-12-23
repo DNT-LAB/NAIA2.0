@@ -52,7 +52,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
         {"query": _described(_TEXT, "Comma list, all must hold: looks, a work, or one name. As the user wrote it: a Korean name stays Korean (\"로시\")"),
          "exclude": _described(_TEXT, "Comma list of looks or works to leave out"),
          "gender": _described(_TEXT, "Only these", enum=["girl", "boy", "other"]),
-         "limit": _described(_NUMBER, "Characters to return (default 8, up to 50)"), "offset": _NUMBER,
+         "random": _described(_YES, "ALWAYS true when the user wants random or any characters (무작위, 랜덤, 아무나): a real draw from all that fit; "
+                                    "the same call again gives others. Otherwise the best-known come first. No query needed"),
+         "limit": _described(_NUMBER, "Characters to return (default 8, up to 50)"),
+         "offset": _described(_NUMBER, "Next page of the same list; not a way to draw at random"),
          "show_page": _described(_YES, "Also open all of them in the user's browser, where they can choose. Only when they want to look through many"),
          "picked": _described(_YES, "Return the characters the user chose on the page (no query needed)")}, [], True),
     "explore": (
@@ -68,7 +71,8 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
     "tag_sets": ("Ready-made tag sets: outfits, poses, two-person scenes, expressions, backgrounds. Mostly for outfits; an id from the answer as `word` "
                  "shows that set's tags.",
                  {"kind": _described(_TEXT, "What to look for", enum=["outfit", "event", "link", "expression", "scene"]),
-                  "word": _described(_TEXT, "Tag or Korean name: \"교복\"")}, ["kind", "word"], True),
+                  "word": _described(_TEXT, "Tag or Korean name: \"교복\". Omit it for random ones"),
+                  "random": _described(_YES, "Random sets: the user wants any or a surprise (무작위, 랜덤)")}, ["kind"], True),
     "random_prompt": ("Write prompts from real posts that have these tags. No image is made.",
                       {**_FILTER, "from": _described(_TEXT, "Continue a result such as r1 instead of query"),
                        "count": _described(_NUMBER, "Different prompts (default 1, up to 10)")}, [], True),
@@ -167,7 +171,8 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
             return ["characters", "--picked"]
         # One name needs one row; `about` has the details.
         return ["characters", *_options(given, "exclude", "gender"), f"--limit={max(1, _whole(given, 'limit', 8, 50))}",
-                f"--offset={_whole(given, 'offset', 0, 10**6)}", *(["--page"] if given.get("show_page") else []), "--", _query(given)]
+                f"--offset={_whole(given, 'offset', 0, 10**6)}", *(["--random"] if given.get("random") else []),
+                *(["--page"] if given.get("show_page") else []), "--", _query(given)]
     if tool == "tags":
         return ["tags", f"--limit={max(1, _whole(given, 'limit', 5, 20))}", "--", _query(given, "words")]
     if tool == "explore":
@@ -177,6 +182,10 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
     if tool == "tag_sets" and re.fullmatch(r"[a-z]+-.+-\d+", _query(given, "word")):
         return ["preset-sets", "text", "--id=" + _query(given, "word")]
     if tool == "tag_sets":
+        from core.agent_characters import by_chance
+        word = _query(given, "word").strip()
+        if given.get("random") or not word or by_chance(word)[1]:
+            return ["preset-sets", *_options(given, "kind"), "--count=6", "--", "random", word]
         return ["preset-sets", *_options(given, "kind"), "--limit=12", "--", "search", _query(given, "word")]
     if tool == "random_prompt":
         return ["random", *_options(given, "query", "exclude", "ratings", "from"), f"--count={max(1, _whole(given, 'count', 1, 10))}"]
@@ -233,7 +242,8 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
         if result.get("needs"):
             result["next"] = "Ask the user each `ask`, then pass that answer's `then` to setup as run"
     if tool == "character":
-        result.pop("order", None)
+        if "order" in result:
+            result["order"] = result["order"].replace("--random draws", "random: true draws").replace("same command", "same call")
         if result.get("waiting"):
             result.update(next="character with picked: true", note="The user has not handed over a choice yet. Ask them to choose on the page and press its blue button.")
         page = result.get("page")

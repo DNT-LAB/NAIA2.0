@@ -6,6 +6,8 @@ list of characters with counts, not whoever happens to be on a few sample posts.
 from __future__ import annotations
 
 import difflib
+import hashlib
+import random
 import re
 from typing import Any
 
@@ -30,8 +32,22 @@ def add_command(commands: Any) -> None:
                                                          "they want to look through many. A few are in the answer's `picture` for the chat")
     sub.add_argument("--picked", action="store_true", help="What the user chose on that page (waits up to 90 seconds for it)")
     sub.add_argument("--no-open", action="store_true", help="--page: only give the address, open no browser")
+    sub.add_argument("--random", action="store_true", help="A random draw of --limit characters from all that fit, instead of the best-known first; "
+                                                           "again = others. Without a query: from all characters")
     sub.add_argument("--limit", type=int, default=20)
     sub.add_argument("--offset", type=int, default=0)
+
+
+# "랜덤으로 가슴이 작은 캐릭터": small models leave the wish in the words and forget the option.
+_CHANCE = re.compile(r"(?i)\brandom(ly)?\b|(무작위|랜덤)(으로|로|의|한)?|아무나")
+
+
+def by_chance(text: str) -> tuple[str, bool]:
+    """The words without "random", and whether it was there."""
+    terms = [" ".join(_CHANCE.sub(" ", term).split()) for term in text.split(",")]
+    if not _CHANCE.search(text):
+        return text, False
+    return ", ".join(term for term in terms if term and not re.fullmatch(r"(?i)characters?|캐릭터?들?", term)), True
 
 
 # People write "분홍머리", the dictionary has "분홍 머리".
@@ -152,19 +168,23 @@ class _Words:
                              {"word": text, "similar": near, "note": "Try the English tag. Tell the user when a wish cannot be searched; do not guess names."})
 
 
-def find(context: Any, source: Any, args: Any) -> dict[str, Any]:
+def find(context: Any, source: Any, args: Any, session: Any = None) -> dict[str, Any]:
     if not 1 <= args.limit <= 200 or args.offset < 0:
         raise CharacterError("invalid_arguments", "--limit must be between 1 and 200 and --offset must not be negative")
     from core import agent_cli
     if args.page and agent_cli.JOB is None:
         raise CharacterError("server_unavailable", "The page needs the CLI server; run the command without --page to get the list only")
-    asked, left_out = ([word.strip() for word in text.split(",") if word.strip()] for text in (name_and_work(args.query), args.exclude))
+    query, said = by_chance(args.query)
+    chance = said or bool(getattr(args, "random", False))
+    if chance:
+        args.offset = 0   # every call is a new draw
+    asked, left_out = ([word.strip() for word in text.split(",") if word.strip()] for text in (name_and_work(query), args.exclude))
     from core.agent_compose import _HEADS
     heads = [word for word in asked if word.lower() in _HEADS or word.lower() == "solo"]   # "1girl" is a gender here, not a look
     asked = [word for word in asked if word not in heads]
     args.gender = args.gender or next((_HEADS[word.lower()] for word in heads if word.lower() in _HEADS), None)
-    if not asked and not left_out and not args.gender:
-        raise CharacterError("invalid_arguments", "characters needs looks, a work or a name")
+    if not asked and not left_out and not args.gender and not chance:
+        raise CharacterError("invalid_arguments", "characters needs looks, a work or a name; or --random for any")
     store = CharacterThumbs(source, args.mode)
     service = store.service
     words = _Words(context, source, service)
@@ -184,18 +204,21 @@ def find(context: Any, source: Any, args: Any) -> dict[str, Any]:
             names.append({"ask": [*([text] if within else []), *[name for name in who if text not in name][:agent_sheet.MOST]], "who": who})
             sure = sure and known
     plan = {"query": "", "names": names, "include": terms(read), "exclude": terms(without), "genders": [args.gender] if args.gender else None}
+    if chance:
+        plan["random"] = _draw(service, plan, session, args.limit)
     found = listed(service, plan, args.offset, args.limit)
     end = args.offset + args.limit
     people = [{"number": number, **row_of(store, row)} for number, row in enumerate(found["items"], args.offset + 1)]
-    clear = sure and all(ranked(rows)[1] for rows in found.get("ranked", ()))
+    clear = chance or sure and all(ranked(rows)[1] for rows in found.get("ranked", ()))
     out = {**picture_of(source, store, people), **({"which": {"ask": ASK, "note": "Several characters fit this name. If the user means one of them, do not "
                                                               "choose yourself: show the picture in the chat and ask for the number"}}
                                                    if names and people and not clear else {}), "query": args.query, "read_as": [{"word": word, kind: tag, **({"or": others} if others else {})} for word, (kind, tag, others) in zip(asked, read)],
            **({"exclude": [tag for _, tag, _ in without]} if without else {}),
-           "total": found["total"], "offset": args.offset, "next_offset": end if end < found["total"] else None,
-           **({"about": about(store, (found["items"][0]["group"], found["items"][0]["character"]))} if len(names) == 1 and clear and people and not args.offset else {}),
+           "total": found["total"], "offset": args.offset, "next_offset": end if end < found["total"] and not chance else None,
+           **({"about": about(store, (found["items"][0]["group"], found["items"][0]["character"]))} if people and (len(people) == 1 if chance else len(names) == 1 and clear and not args.offset) else {}),
            "characters": people,
-           "order": "whole names first, then most posts" if names else "most posts first",
+           "order": "a random draw from all of them; the same command again draws others" if chance else
+                    "whole names first, then most posts" if names else "most posts first; --random draws any of them",
            "note": "This is the full answer; no search of posts is needed. The user picks by `number` (it is on the picture too): keep these numbers "
                    "in your answer, also when you leave some out. Check read_as: if a word was taken for something else, ask again "
                    "with one of its \"or\" tags. A look counts when it is usual for the character (the most common breast size, tags on a "
@@ -210,7 +233,33 @@ def find(context: Any, source: Any, args: Any) -> dict[str, Any]:
     return out
 
 
+def _draw(service: Any, plan: dict[str, Any], session: Any, limit: int) -> dict[str, Any]:
+    """A new order for this question. Whom the last draws of this session showed comes at its end, until everybody was there."""
+    question = hashlib.sha256(repr(plan).encode("utf-8")).hexdigest()[:16]
+    last = (session.data.get("drawn") if session is not None else None) or {}
+    order = {"seed": random.SystemRandom().getrandbits(32), "seen": last["seen"] if last.get("question") == question else []}
+    if session is not None:
+        total = listed(service, plan, 0, 1)["total"]
+        now = _order(order, total)[:limit]
+        seen = [*order["seen"], *now]
+        kept = {"question": question, "seen": seen if len(set(seen)) < total else now}
+        session.update(lambda data: data.__setitem__("drawn", kept))
+    return order
+
+
+def _order(drawn: dict[str, Any], total: int) -> list[int]:
+    seen = set(drawn["seen"])
+    return sorted(random.Random(drawn["seed"]).sample(range(total), total), key=seen.__contains__)
+
+
 def listed(service: Any, plan: dict[str, Any], offset: int, limit: int) -> dict[str, Any]:
+    if drawn := plan.get("random"):
+        plan = {**plan, "random": None}
+        if plan.get("names"):
+            everybody = listed(service, plan, 0, 1000)["items"]
+            return {"total": len(everybody), "items": [everybody[place] for place in _order(drawn, len(everybody))[offset:offset + limit]]}
+        total = listed(service, plan, 0, 1)["total"]
+        return {"total": total, "items": [row for place in _order(drawn, total)[offset:offset + limit] for row in listed(service, plan, place, 1)["items"]]}
     if plan.get("names"):
         rows, groups = {}, []
         for name in plan["names"]:

@@ -26,9 +26,9 @@
 
 // 다른 창과 같은 URL(?v=)로 불러온다(다르면 창끼리 겹침 순서가 깨진다).
 import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
-import {LIBRARY_STYLE, createLoraLibrary} from './loraLibraryGrid.mjs?v=20261223-grid4';
+import {LIBRARY_STYLE, createLoraLibrary} from './loraLibraryGrid.mjs?v=20261223-grid5';
 import {CARD_MENU_STYLE} from './loraCardMenu.mjs?v=20261223-menu1';
-import {AUTO_THUMB_STYLE, createAutoThumbs} from './loraAutoThumbs.mjs?v=20261223-auto3';
+import {AUTO_THUMB_STYLE, createAutoThumbs} from './loraAutoThumbs.mjs?v=20261223-auto4';
 
 // 이 창은 두 곳이 같이 쓴다 - 관리형 ANIMA 엔진(기본)과 외부 ComfyUI(comfyuiLoraSource). 다른 것은 묻는 주소 · 자리(id) ·
 // 문구와, 외부에만 있는 셋(서버/모델 줄 · 에폭 묶기 · 종류를 나눠 읽기)이다. 외부 전용 갈래는 전부 `source.external` 뒤에 있다.
@@ -304,6 +304,9 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   let windowRelease = false;   // 창(window)의 pointerup 도 듣는가 - 줄 · LoRA 창 밖에서 놓아도 끌기는 끝났다
   // 휠로 바꾸고 아직 저장하지 않은 강도 - LoRA 이름별. 행 번호로 쥐면 그사이 순서를 바꾸거나 뺀 뒤 다른 LoRA 에 들어갔다.
   const wheelEdits = new Map();
+  let saving = false;
+  const waiting = [];         // 외부: 저장 중에 누른 카드 - 저장이 끝나면 차례로 넣고 뺀다
+  const putBack = new Map();  // 외부: 뺀 카드가 쓰던 {name, strength} - 다시 누르면 그대로 돌아온다
   let picker = null;         // [히스토리] 판 - {name, rows: null(불러오는 중) | [...], error}
   let pickerSeq = 0;         // 다시 열면 앞서 연 판의 늦은 목록을 버린다(닫았으면 picker 가 없다)
   let zoomTarget = null;     // 크게 보려고 올린 칸
@@ -422,17 +425,25 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     return `<span class="alr-kindnote">${text}</span>${count}`;
   }
 
-  // 외부: 두 번 누르기 · [넣기/빼기]
+  // 외부: 카드 누르기 · [넣기/빼기]
   function toggleInChain(item) {
-    if (busy || !isManaged()) return;
+    if (!isManaged()) return;
+    if (saving) { waiting.push(item.name); return; }
+    if (busy) return;
     const at = chainIndexOf(item);
-    if (at >= 0) { save(chain.filter((_, i) => i !== at)); return; }
+    if (at >= 0) {
+      const { name, strength } = chain[at];
+      putBack.set(item.card, { name, strength: wheelEdits.get(name) ?? strength });
+      save(chain.filter((_, i) => i !== at));
+      return;
+    }
     if (chain.length >= MAX_CHAIN) {
       error = `LoRA 는 ${MAX_CHAIN}개까지 걸 수 있습니다.`;
       paintFoot(chain);
       return;
     }
-    save([...chain, { name: item.name, strength: 1, enabled: true }]);
+    const was = putBack.get(item.card);
+    save([...chain, { name: item.name, strength: 1, ...(was && metaOf(was.name) ? was : {}), enabled: true }]);
   }
 
   // 지금 걸리는 자리인가 - 외부는 기본 워크플로 + ANIMA 일 때만(Custom · Bypass · EPS 에서는 목록을 두고 걸지 않는다)
@@ -451,6 +462,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     if (!source.external) return;
     if (Array.isArray(next) && busy) missedSync = next;
     else if (Array.isArray(next) && !dragging && !sameChain(next, chain)) {
+      putBack.clear();
       wheelEdits.clear();          // 앞 목록을 보고 돌린 강도다 - 새 목록(바꾼 프리셋)에 싣지 않는다
       chain = next;
       chainRev += 1;
@@ -577,7 +589,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
       next = next.map(item => (wheelEdits.has(item.name) ? { ...item, strength: wheelEdits.get(item.name) } : item));
       wheelEdits.clear();
     }
-    busy = true;
+    busy = saving = true;
     error = '';
     chainRev += 1;
     missedSync = null;
@@ -588,11 +600,16 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
         chain: next.map(item => ({ name: item.name, strength: Number(item.strength), enabled: item.enabled !== false })),
       });
       chain = Array.isArray(data.chain) ? data.chain : next;
-      busy = false;
+      busy = saving = false;
       render();
-      if (missedSync && !sameChain(missedSync, chain)) load();
+      if (missedSync && !sameChain(missedSync, chain)) await load();
+      while (waiting.length && !saving) {
+        const item = metaOf(waiting.shift());
+        if (item) toggleInChain(item);
+      }
     } catch (err) {
-      busy = false;
+      busy = saving = false;
+      waiting.length = 0;          // 목록이 달라졌다 - 옛 목록을 보고 누른 것은 이어 하지 않는다
       error = err.message;
       await load();                // 거절됐다 — 서버가 들고 있는 체인으로 되돌린다
     }
@@ -768,7 +785,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   function chainHtml(view) {
     const names = new Map(available.map(item => [item.name, item]));
     if (!view.length && source.external) {
-      return '<div class="alr-empty">적용 중인 LoRA 가 없습니다. 카드를 두 번 누르거나 여기로 끌어 놓으면 들어갑니다.</div>';
+      return '<div class="alr-empty">적용 중인 LoRA 가 없습니다. 카드를 누르거나 여기로 끌어 놓으면 들어갑니다.</div>';
     }
     if (!view.length) {
       return `<div class="alr-empty">체인이 비어 있습니다 — ${broker ? '아래 카드를 여기로 끌어다 놓거나 ' : '아래 목록에서 '}[+ 체인] 으로 넣으세요.</div>`;
@@ -1024,10 +1041,15 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     paintCats();
     const chainEl = pick('.alr-chain');
     const libEl = pick('.alr-lib');
+    const libTop = () => (library && libEl?.getBoundingClientRect ? libEl.getBoundingClientRect().top : 0);
+    const wasTop = libTop();
     if (chainEl) {
       const focused = focusKey(chainEl);
       if (!dragging) chainEl.innerHTML = isManaged() ? chainHtml(view) : '';
       restoreFocus(chainEl, focused);
+      // 적용 줄이 늘거나 줄면 격자가 그만큼 밀린다 - 굴려서 보던 카드를 손 밑에 둔다
+      const moved = libTop() - wasTop;
+      if (moved) libEl.scrollTop += moved;
     }
     if (libEl && (library || isManaged())) paintLib();
     else if (libEl) {
@@ -1154,7 +1176,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     }
   }
 
-  // PNG 칸 · 후보 칸에 올리면 창 옆에 크게(리모컨 확대 보기 그대로). 손가락은 hover 가 없다 - 누를 칸을 가린다.
+  // PNG 칸 · 후보 칸에 올리면 크게(리모컨 확대 보기 그대로) - 관리형은 창 옆, 외부는 올린 칸 바로 옆(사용자 지시 2026-12-23). 손가락은 hover 가 없다 - 누를 칸을 가린다.
   function onZoomOver(event) {
     if (event.pointerType === 'touch' || broker?.isDragging?.() || library?.menuOpen()) return;
     const target = event.target?.closest?.('[data-lora-zoom]') || null;
@@ -1167,7 +1189,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
       zoomShown = true;
       // 그림을 받은 뒤에 그리는 것은 확대 보기(리모컨 showZoom)가 한다 - 걷으면(zoom.hide) 받는 중인 것도 버린다
       zoom.show?.(target, { src: target.getAttribute('data-lora-zoom'), title: target.getAttribute('data-lora-zoom-title') || '',
-        note: target.getAttribute('data-lora-zoom-note') || '' }, (shell?.el || popup).getBoundingClientRect());
+        note: target.getAttribute('data-lora-zoom-note') || '' }, (library ? target : shell?.el || popup).getBoundingClientRect());
     }, ZOOM_DELAY_MS);
   }
 

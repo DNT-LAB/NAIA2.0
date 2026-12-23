@@ -15,6 +15,8 @@ export const AUTO_THUMB_STYLE = `
 .anima-lora-popup .alr-auto input[type=checkbox] { margin: 0; accent-color: var(--accent); }
 .anima-lora-popup .ala-prompt { flex: 1; min-width: 160px; }
 .anima-lora-popup .ala-num { width: 74px; }
+.anima-lora-popup .ala-acts > .alg-gap { flex: 1 1 0; }
+.anima-lora-popup .ala-note { flex-basis: 100%; }
 .anima-lora-popup .ala-status { line-height: 1.5; }
 .anima-lora-popup .ala-status:empty { display: none; }
 `;
@@ -57,13 +59,15 @@ export function createAutoThumbs(host) {
   }
 
   function actionsHtml() {
-    if (running()) return '<button type="button" class="tagsearch-act" data-lora-auto="stop">중지</button>';
+    // 여는 단추는 창 맨 위에 있다 - 접는 단추는 이 칸 안에도 둔다(사용자 지시 2026-12-23)
+    const fold = '<span class="alg-gap"></span><button type="button" class="tagsearch-act" data-lora-auto="fold" title="이 칸을 접습니다. 만드는 중이면 이어서 그립니다">접기 ▾</button>';
+    if (running()) return `<button type="button" class="tagsearch-act" data-lora-auto="stop">중지</button>${fold}`;
     const list = host.targets();
     const missing = missingOf(list).length;
     const others = list.filter(row => row.other && !row.hasThumb).length;
     return `<button type="button" class="tagsearch-act" data-lora-auto="missing"${missing && !starting ? '' : ' disabled'}>썸네일 없는 것 ${missing}개</button>
-      <button type="button" class="tagsearch-act" data-lora-auto="all"${list.length && !starting ? '' : ' disabled'}>지금 보이는 것 ${list.length}개 모두</button>${
-        others ? `<span>다른 모델용으로 보이는 ${others}개는 '없는 것' 에서 뺍니다.</span>` : ''}`;
+      <button type="button" class="tagsearch-act" data-lora-auto="all"${list.length && !starting ? '' : ' disabled'}>지금 보이는 것 ${list.length}개 모두</button>${fold}${
+        others ? `<span class="ala-note">다른 모델용으로 보이는 ${others}개는 '없는 것' 에서 뺍니다.</span>` : ''}`;
   }
 
   function sentHtml() {
@@ -153,7 +157,7 @@ export function createAutoThumbs(host) {
 
   async function act(which) {
     const list = host.targets();
-    if (which === 'pane') toggle();
+    if (which === 'pane' || which === 'fold') toggle();
     else if (which === 'missing') start(missingOf(list).map(row => row.name), false, true);
     else if (which === 'all') {
       const have = list.filter(row => row.hasThumb).length;

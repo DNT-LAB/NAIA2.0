@@ -2,7 +2,7 @@
 // 레퍼런스 보관함(refVibeWindow)처럼 고르고 정리한다. 창 · 적용 순서 · 저장은 animaLoraPanel.mjs 의 것이고 여기로 `host` 를 넘긴다.
 // 관리형 ANIMA 엔진의 LoRA 창은 이 파일을 쓰지 않는다.
 //   PUT /library/item {name, title?, folder?, favorite?, hidden?, trigger?} · POST /library/folder {op, id?, name?} · POST /library/relink {from, to}
-// 누르기 = 고르기 · 두 번 누르기 = 넣기/빼기 · 적용 순서로 끌기 = 넣기 · 왼쪽 분류로 끌기 = 옮기기.
+// 누르기 = 고르고 넣기/빼기(사용자 지시 2026-12-23) · 적용 순서로 끌기 = 넣기 · 왼쪽 분류로 끌기 = 옮기기.
 // 우클릭 · [⋯] = 카드 메뉴(loraCardMenu.mjs). 아래 '고른 카드 줄' 은 한 줄로 접혀 있고 [펼치기] 로 고치는 칸을 연다(기억한다).
 // 고르기만 해서는 격자를 다시 그리지 않는다 - 카드가 새로 만들어지면 두 번째 누름이 다른 요소에 떨어진다.
 
@@ -79,7 +79,7 @@ export function createLoraLibrary(host) {
   let dirsOpen = false;
   let sort = 'name';
   let filter = '';
-  let painted = '';          // 격자에 그려 둔 글 - 같으면 건드리지 않는다(썸네일이 깜빡이고 두 번 누르기가 끊긴다)
+  let painted = '';          // 격자에 그려 둔 글 - 같으면 건드리지 않는다(썸네일이 깜빡이고 크게 보던 그림이 걷힌다)
   let wrapped = null;
   const dismissed = new Set();
   const menu = createCardMenu({ document: host.document, win, esc });
@@ -162,15 +162,14 @@ export function createLoraLibrary(host) {
       .sort((a, b) => (sort === 'new' ? newest(b) - newest(a) : 0) || byName(a, b));
   }
 
+  // 걸린 자리 · 고른 표시는 여기 적지 않는다 - 누를 때마다 바뀌므로 그려 둔 카드에 얹는다(markCards)
   function cardHtml(item) {
-    const at = host.chainIndexOf(item);
     const thumb = thumbRow(item);
     const url = thumb ? esc(host.thumbUrl(thumb)) : '';
     const title = titleOf(item);
-    return `<div class="alg-cell"><button type="button" class="alg-card${at >= 0 ? ' in-chain' : ''}" data-lora-pickcard="${esc(item.card)}" data-lora-card="${esc(item.name)}"
+    return `<div class="alg-cell"><button type="button" class="alg-card" data-lora-pickcard="${esc(item.card)}" data-lora-card="${esc(item.name)}"
         data-lora-pngdrop="${esc(item.name)}"${thumb ? ` data-lora-zoom="${url}" data-lora-zoom-title="${esc(title)}"` : ` title="${esc(item.name)}"`}>${
-      thumb ? `<img class="alg-im" src="${url}" alt="" loading="lazy" draggable="false">` : '<span class="alg-im is-empty">썸네일 없음</span>'}${
-      at >= 0 ? `<span class="alg-at${host.chain()[at].enabled === false ? ' off' : ''}">${at + 1}</span>` : ''}${
+      thumb ? `<img class="alg-im" src="${url}" alt="" loading="lazy" draggable="false">` : '<span class="alg-im is-empty">썸네일 없음</span>'}<span class="alg-at" hidden></span>${
       item.favorite ? '<span class="alg-star">★</span>' : ''}<span class="alg-lb">${esc(title)}</span></button><button type="button" class="alg-more" data-lora-more="${esc(item.card)}"
         aria-label="${esc(title)} 더보기" aria-haspopup="menu" title="더보기 (카드 우클릭)">⋯</button></div>`;
   }
@@ -198,14 +197,21 @@ export function createLoraLibrary(host) {
       wrapped = el;
       painted = html;
     }
-    markSelected();
+    markCards();
   }
 
-  function markSelected() {
+  function markCards() {
+    const byCard = new Map(cards().map(item => [item.card, item]));
     for (const el of host.pick('.alr-lib')?.querySelectorAll?.('[data-lora-pickcard]') || []) {
-      const on = el.getAttribute('data-lora-pickcard') === selected;
-      el.classList.toggle('is-sel', on);
-      el.setAttribute('aria-pressed', String(on));
+      const card = el.getAttribute('data-lora-pickcard');
+      const at = byCard.has(card) ? host.chainIndexOf(byCard.get(card)) : -1;
+      const badge = el.querySelector('.alg-at');
+      el.classList.toggle('is-sel', card === selected);
+      el.classList.toggle('in-chain', at >= 0);
+      el.setAttribute('aria-pressed', String(at >= 0));
+      badge.hidden = at < 0;
+      badge.textContent = at < 0 ? '' : String(at + 1);
+      badge.classList.toggle('off', at >= 0 && host.chain()[at].enabled === false);
     }
   }
 
@@ -225,7 +231,7 @@ export function createLoraLibrary(host) {
   }
 
   function pickHtml(item) {
-    if (!item) return '<div class="alg-line">두 번 누르면 넣습니다. 우클릭하거나 ⋯ 를 누르면 메뉴가 열립니다.</div>';
+    if (!item) return '<div class="alg-line">카드를 누르면 넣고, 다시 누르면 뺍니다. 우클릭하거나 ⋯ 를 누르면 메뉴가 열립니다.</div>';
     if (!wide) return lineHtml(item);
     const off = host.busy() ? ' disabled' : '';
     const inChain = host.chainIndexOf(item) >= 0;
@@ -290,7 +296,7 @@ export function createLoraLibrary(host) {
 
   function select(card) {
     if (selected !== card) { selected = card; editing = ''; }
-    markSelected();
+    markCards();
     paintPick(true);
     host.onSelect();
     const item = current();
@@ -319,7 +325,7 @@ export function createLoraLibrary(host) {
     const inChain = host.chainIndexOf(item) >= 0;
     const more = key => (menuSub === key ? 'open' : 'shut');
     return [
-      { act: 'toggle', label: inChain ? '빼기' : '넣기', mark: inChain ? '−' : '+', hint: '두 번 누르기', off },
+      { act: 'toggle', label: inChain ? '빼기' : '넣기', mark: inChain ? '−' : '+', hint: '카드 누르기', off },
       { act: 'favorite', label: item.favorite ? '즐겨찾기 풀기' : '즐겨찾기', mark: '★' }, '-',
       { act: 'copy-trigger', label: words.length ? '트리거 복사' : item.trigger == null && !item.meta ? '트리거 읽는 중' : '트리거 없음', off: !words.length },
       keyword ? { act: 'copy-keyword', label: '예약어 복사', hint: `lora:${keyword.length > 9 ? `${keyword.slice(0, 8)}…` : keyword}` }
@@ -459,8 +465,9 @@ export function createLoraLibrary(host) {
     }
     const card = at('data-lora-pickcard');
     if (card != null) {
-      select(card);
-      if (event.detail === 2 && current()) host.toggleInChain(current());
+      // 같은 자리를 잇달아 눌렀으면 같은 카드다 - 적용 줄이 늘며 격자가 밀려 다른 카드가 손 밑에 와도 그것을 넣지 않는다
+      select(event.detail > 1 && current() ? selected : card);
+      if (current()) host.toggleInChain(current());
       return true;
     }
     const key = at('data-lora-lcat');

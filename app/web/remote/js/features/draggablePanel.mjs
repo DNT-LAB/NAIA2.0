@@ -789,7 +789,8 @@ export function createDraggablePanel({
   head.addEventListener('pointerdown', onHeadPointerDown);
   head.addEventListener('keydown', onHeadKeyDown);
   head.addEventListener('dblclick', event => {
-    if (event.target.closest('[data-nodrag]')) return;
+    // 머리줄에 올린 단추를 빠르게 두 번 누른 것은 창을 접으라는 뜻이 아니다(사용자 제보 2026-12-23) - 끌기와 같은 빗장을 쓴다.
+    if (event.target.closest(NO_DRAG)) return;
     setCollapsed(!collapsed);
   });
   if (grip) grip.addEventListener('pointerdown', onGripPointerDown);

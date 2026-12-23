@@ -210,7 +210,10 @@ def open_browser(url: str) -> bool:
 
 
 def setup(args: Any, argv: list[str], stdin: str | None, patience: float = 90) -> tuple[dict[str, Any], int]:
-    """`setup` plus its page. The page opens before the answer is worked out, so the user can look at it at once."""
+    """`setup` plus its page. It opens before the answer is worked out, so the user can look at it at once.
+
+    A session that worked within a day goes on without it, unless its settings cannot be used now (a server that is off).
+    """
     from core import agent_connections, agent_profile
     from core.agent_session import Session, name_of
 
@@ -222,8 +225,10 @@ def setup(args: Any, argv: list[str], stdin: str | None, patience: float = 90) -
         source, _ = agent_profile.resolve(args)
         data = Session(source, name_of(args)).data
         return [str(source.user_root), *(data.get(key) for key in ("engine", "presets", "models"))]
-    session, undecided, before = name_of(args), still_open(), choice()
-    lately = agent_connections.answered_lately(Session(agent_profile.resolve(args)[0], session))
+    session, source = name_of(args), agent_profile.resolve(args)[0]
+    taken = agent_connections.take_over(args, source, Session(source, session))
+    undecided, before = still_open(), choice()
+    lately = agent_connections.used_lately(Session(source, session))
     link = connect(args)
     # Only a folder the caller named is final; otherwise the page offers the others too.
     request = {"session": session, "user_data": str(agent_profile.resolve(args)[0].user_root) if args.user_data else None,
@@ -262,9 +267,17 @@ def setup(args: Any, argv: list[str], stdin: str | None, patience: float = 90) -
     except (OSError, ValueError, http.client.HTTPException) as exc:
         raise LinkError(type(exc).__name__) from exc
     payload, code = run(args, argv, stdin)   # after a choice this may be the server of another NAIA folder
+    fine = payload["ok"] and not payload["result"].get("needs")
+    if not fine and not args.wait and not args.no_open and not opened and not body["open_now"]:
+        opened = open_browser(body["page"])
+    if taken and fine and "resumed" in payload["result"]:
+        payload["result"]["resumed"] = taken
     if not args.wait and isinstance(payload.get("result") or payload.get("error"), dict):
         page = {"address": body["page"], "opened": opened or body["open_now"], "show": ["setup", "--page"]}
-        if payload["ok"] and not payload["result"].get("needs"):
+        if fine and lately and not page["opened"]:
+            note = ("Not opened, on purpose: the settings of the last use go on. Tell the user `summary` in one short line and go on with what they "
+                    "asked. Only if they want to see or change the settings:")
+        elif fine:
             note = ("Settled by an earlier choice (`engine_from`, `presets`). Tell the user what will be used and that they can change it "
                     "on this page.")
         else:
@@ -326,7 +339,11 @@ def local(args: Any) -> tuple[dict[str, Any], int]:
             if health is None:
                 return answer({"running": False, "note": "Starts by itself with the next command that uses it."})
             if args.action == "stop":
-                return answer(link.ask("POST", "stop", {})[1])
+                body = link.ask("POST", "stop", {})[1]
+                return answer({**body, "note": "Not stopped: it is working, an image may be in the making. Tell the user, and stop it when that has ended "
+                                               "(see jobs). Never end its process by force." if body["busy"] else
+                               "Stopped. Tell the user that it starts again by itself the next time you use NAIA. The NAIA app is something else and "
+                               "was not touched."})
             return answer({"running": True, "pid": health["pid"], "busy": health["busy"], "idle_seconds": health["idle_seconds"],
                            "ends": "after 30 idle minutes"})
         if health is None:

@@ -99,10 +99,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
     "setup": (
         "Engine and settings that would be used, and everything still missing with a question for the user (`ask`). Run it before the first "
         "generate and when a tool answers with `needs`. After the user's answer, pass that answer's `then` list as run. Also shows and changes "
-        "how `generate` works in this session (`options`).",
+        "how `generate` works in this session (`options`), and stops the CLI server. With `resumed` tell the user only `summary`, in one line.",
         {"run": {"type": "array", "items": _TEXT, "description": "A `then` list from `needs`, unchanged; or [\"options\"], [\"options\", \"set\", "
-                 "NAME, VALUE] when the user wants generate to work differently"},
-         "show_page": _described(_YES, "Open the setup page in the user's browser"),
+                 "NAME, VALUE] when the user wants generate to work differently; or [\"server\", \"stop\"]"},
+         "show_page": _described(_YES, "Only when the user asks for the settings page; it opens by itself when something is missing"),
          "wait": _described(_YES, "Wait for the user's answer on that page")}, [], False),
     "more": (
         "Other read-only commands of NAIA, as a list of words. [\"search\", \"tag, tag\"] posts of the whole archive; [\"artists\", \"tag\"] who draws it; "
@@ -117,7 +117,7 @@ READS: dict[str, tuple[str, ...] | None] = {
     "library": None, "inspect": None, "wildcards": None, "tags": None, "search": None, "thumbs": ("kinds", "categories", "search"),
     "workflow": ("status", "models"), "profile": ("status",), "assets": ("list",), "connections": ("status",), "session": ("show",)}
 ANSWERS = {"connections": ("status", "use"), "profile": ("use", "share"), "assets": ("install", "list"), "setup": None, "workflow": ("status", "models"),
-           "options": ("show", "set", "reset")}
+           "options": ("show", "set", "reset"), "server": ("status", "stop")}
 
 
 class Refused(ValueError):
@@ -225,6 +225,11 @@ def _allowed(args: Any, allowed: dict[str, tuple[str, ...] | None]) -> None:
 
 def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
     """The answer in the words of these tools, without what an agent does not need at every call."""
+    if tool == "setup":
+        at = payload.get("result") if payload.get("ok") else (payload.get("error") or {}).get("details")
+        page = at.get("page") if isinstance(at, dict) else None
+        if isinstance(page, dict):
+            page.update({"show": "setup with show_page: true"}, **({"next": "setup with wait: true"} if "next" in page else {}))
     profile = payload.get("profile") or {}
     warning = {key: profile[key] for key in ("warning", "mode_note") if profile.get(key)}
     if not payload.get("ok"):
@@ -237,8 +242,13 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(result, dict):
         return {"result": result}
     result = {**warning, **result}
-    if tool == "setup":
+    if tool == "setup" and "engine" in result:
         result["naia_folder"] = profile.get("user_data")
+        if result.get("resumed"):   # nothing to choose: a long answer would be read out to the user
+            for key in ("data", "rule", "presets", "needs", *(key for key in ("optional", "workflow") if not result.get(key))):
+                result.pop(key, None)
+            result = {"summary": result.pop("summary"), "to_user": "Say `summary` in one line with all three: folder, engine and preset. No list, "
+                      "no address. Then go on with what they asked", **result}
         if result.get("needs"):
             result["next"] = "Ask the user each `ask`, then pass that answer's `then` to setup as run"
     if tool == "character":

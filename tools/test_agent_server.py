@@ -251,7 +251,9 @@ class Resident(Profile):
             key = self.server.page_url("default").split("#")[1]
             state = json.loads(self.ask("/page/state", headers={"X-NAIA-Page": key})[1])
             self.assertEqual((state["jobs"][0]["state"], state["jobs"][0]["progress"]), ("running", {"done": 0, "of": 3}))
-            self.assertEqual(self.cli("server", "stop")[1]["result"], {"stopping": False, "busy": True})
+            refused = self.cli("server", "stop")[1]["result"]
+            self.assertEqual((refused["stopping"], refused["busy"]), (False, True))
+            self.assertIn("Never end its process by force", refused["note"])
             self.assertTrue(self.cli("jobs", job, "--cancel")[1]["result"]["cancel_requested"])
             release.set()
             self.server.jobs[job].done.wait(20)

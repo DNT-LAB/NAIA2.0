@@ -1375,7 +1375,10 @@ def session_command(session, args):
 
 def setup_command(source, args, session):
     from core import agent_connections, agent_profile, agent_setup
-    evidence = agent_connections.evidence(source, check=args.check, server=args.mode)   # "ready" has to be true
+    lately = agent_connections.used_lately(session)
+    # "ready" has to be true. NovelAI is asked only when nobody will look at the settings: they go on from the last use.
+    contact = args.mode if args.mode != "NAI" or lately and args.engine_from != "argument" else None
+    evidence = agent_connections.evidence(source, check=args.check, server=contact)
     needs = []
     if agent_profile.describe(args).get("other_profiles"):
         needs.append(agent_setup.profile_need(agent_profile.folders(args)))
@@ -1390,8 +1393,12 @@ def setup_command(source, args, session):
     settings, pipeline, saved_model = request_settings(args, chosen, model)
     rules = guide(pipeline) if pipeline else []
     from core.agent_compose import options
-    return {**agent_setup.overview(source, args.mode, evidence, workflow=pipeline, session_model=model or saved_model,
-                                   most_models=100000 if args.every_model else 40),
+    found = agent_setup.overview(source, args.mode, evidence, workflow=pipeline, session_model=model or saved_model,
+                                 most_models=100000 if args.every_model else 40)
+    using = " · ".join([f"폴더 {agent_profile.label_of(source.user_root, source.project_root, os.environ)}",
+                        f"엔진 {agent_connections.ENGINES[args.mode]}", f"프리셋 {settings.get('preset') or '없음'}"])
+    resumed = lately and found["ready"]
+    return {"summary": ("이전 설정을 이어서 사용합니다: " if resumed else "") + using, **({"resumed": session.data["saved"]} if resumed else {}), **found,
             "engine_from": args.engine_from, "settings": settings, "workflow": pipeline, "options": options(session),
             "to_generate": "generate --scene \"what the user wants to see\" --character \"name\"; do not write a prompt from memory",
             **({"workflow_guide": rules} if rules else {}), "presets": agent_setup.recent_presets(source, args.mode, chosen)}

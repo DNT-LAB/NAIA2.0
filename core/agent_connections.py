@@ -81,7 +81,7 @@ def _last_mode(source: Any) -> str | None:
 def evidence(source: Any, *, check: bool = False, probe: bool = True, server: str | None = None) -> dict[str, Any]:
     """What is known about each engine. Contacts addresses on this PC, and other hosts and NovelAI only with `check`.
 
-    `server`: WEBUI or COMFYUI, contacted wherever it is, because it is about to be used.
+    `server`: contacted wherever it is, because it is about to be used.
     """
     stored, verified, last = credentials(source), _verified(source), _last_mode(source)
     rows: list[dict[str, Any]] = []
@@ -94,7 +94,7 @@ def evidence(source: Any, *, check: bool = False, probe: bool = True, server: st
             row["answers_now"] = None
         rows.append(row)
     ask = [row for row in rows if row["configured"] and probe and (
-        check or row.get("on_this_pc") or (row["mode"] == server and server != "NAI"))]
+        check or row.get("on_this_pc") or row["mode"] == server)]
     if ask:
         with ThreadPoolExecutor(len(ask)) as pool:
             for row, found in zip(ask, pool.map(lambda item: _answers(item["mode"], stored[item["mode"]]), ask)):
@@ -173,12 +173,33 @@ def choose(args: Any, source: Any, session: Any) -> dict[str, Any]:
             "note": "Used by later commands of this session that do not pass --mode, --preset or --model. The app's settings are unchanged."}
 
 
-def answered_lately(session: Any) -> bool:
-    """The session was used within ten minutes: showing the setup page again would only be in the way."""
+LATELY = 24 * 60 * 60   # seconds a session's settings are taken up again without asking
+
+
+def _age(data: Any) -> float:
     try:
-        return time.time() - time.mktime(time.strptime(session.data["saved"], "%Y-%m-%d %H:%M:%S")) < 600
+        return time.time() - time.mktime(time.strptime(data["saved"], "%Y-%m-%d %H:%M:%S"))
     except (KeyError, TypeError, ValueError, OverflowError):
-        return False
+        return float("inf")
+
+
+def used_lately(session: Any) -> bool:
+    """The session worked within a day: its settings go on, and the setup page would only be in the way."""
+    return _age(session.data) < LATELY
+
+
+def take_over(args: Any, source: Any, session: Any) -> str | None:
+    """A session without an engine of its own starts with what the last one of this folder used; when that was, or None."""
+    if args.mode or session.data.get("engine") in ENGINES:
+        return None
+    from core.agent_session import Session
+    others = [Session(source, file.stem) for file in session.file.parent.glob("*.json") if file != session.file]
+    others = [row for row in others if row.data.get("engine") in ENGINES and used_lately(row)]
+    if not others:
+        return None
+    last = min(others, key=lambda row: _age(row.data)).data
+    session.choose(**{key: last.get(key) for key in ("engine", "models", "presets", "options")})
+    return last["saved"]
 
 
 def undecided(args: Any, source: Any, session: Any) -> list[str]:

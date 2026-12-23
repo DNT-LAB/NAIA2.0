@@ -60,7 +60,7 @@ def credential_need(mode):
 
 def server_need(mode):
     label = {"NAI": "NovelAI", "WEBUI": "Stable Diffusion WebUI", "COMFYUI": "ComfyUI"}[mode]
-    ask = ("저장된 토큰으로 NovelAI에 연결되지 않습니다. 인터넷 연결과 앱의 토큰을 확인해 주시겠습니까?" if mode == "NAI" else
+    ask = ("저장된 토큰으로 NovelAI를 쓸 수 없습니다. 인터넷 연결, 앱의 토큰, 남은 Anlas를 확인해 주시겠습니까?" if mode == "NAI" else
            f"저장된 {label} 주소가 응답하지 않습니다. {label}가 켜져 있는지 확인해 주시겠습니까?")
     return {"id": mode.lower() + "_server", "kind": "server", "ask": ask, "then": ["connections", "--check"]}
 

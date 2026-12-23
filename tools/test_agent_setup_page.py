@@ -16,7 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
-from core import agent_cli, agent_link, agent_profile, agent_server  # noqa: E402
+from core import agent_cli, agent_connections, agent_link, agent_profile, agent_server  # noqa: E402
 from core.runtime_paths import RuntimePaths  # noqa: E402
 from core.secure_token_manager import SecureTokenManager  # noqa: E402
 from test_agent_workspace import Workspace as _Workspace, bypass_graph  # noqa: E402
@@ -42,6 +42,11 @@ class SetupPage(_Workspace):
         self.browser = browser.start()
         self.addCleanup(browser.stop)
         os.environ.pop("NAIA_CLI_NO_BROWSER", None)
+        answers = agent_connections._answers
+        self.nai = [True]   # what NovelAI says to the token; it is never really asked here
+        contact = patch.object(agent_connections, "_answers", lambda mode, value: self.nai[-1] if mode == "NAI" else answers(mode, value))
+        contact.start()
+        self.addCleanup(contact.stop)
         self.servers = []
         spawn = patch.object(agent_link, "_spawn", self.spawn)
         spawn.start()
@@ -362,8 +367,67 @@ class SetupPage(_Workspace):
         self.cli("setup")
         self.assertEqual(self.browser.call_count, 3, "once")
 
+    def session_file(self, name="default", **change):
+        file = self.data / f"cache/agent_session/{name}.json"
+        data = {**json.loads(file.read_text(encoding="utf-8")), **change} if file.is_file() else change
+        file.write_text(json.dumps({key: value for key, value in data.items() if value is not None}), encoding="utf-8")
+
+    def ago(self, hours):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - hours * 3600))
+
+    def test_the_settings_of_the_last_day_go_on_without_the_page(self):
+        self.cli("profile", "use", self.data)
+        self.preset("other")
+        self.cli("connections", "use", "COMFYUI", "--preset", "other")
+        when = self.ago(23)
+        self.session_file(saved=when)
+        result = self.cli("setup")[1]["result"]
+        self.assertEqual((result["ready"], result["resumed"], result["page"]["opened"], self.browser.call_count), (True, when, False, 0))
+        self.assertEqual(next(iter(result)), "summary")
+        self.assertRegex(result["summary"], "^이전 설정을 이어서 사용합니다: 폴더 .+ · 엔진 ComfyUI · 프리셋 other$")
+        self.assertIn("Not opened, on purpose", result["page"]["note"])
+        self.session_file(saved=self.ago(25))
+        result = self.cli("setup", "--no-open")[1]["result"]
+        self.assertNotIn("resumed", result)
+        self.assertTrue(result["summary"].startswith("폴더 "))
+
+    def test_the_page_opens_when_the_last_settings_cannot_be_used(self):
+        self.cli("profile", "use", self.data)
+        self.cli("connections", "use", "COMFYUI")
+        with patch.object(agent_connections, "_answers", return_value=False):   # ComfyUI was closed
+            result = self.cli("setup")[1]["result"]
+        self.assertEqual(([need["id"] for need in result["needs"]], result["page"]["opened"], self.browser.call_count), (["comfyui_server"], True, 1))
+        self.assertNotIn("resumed", result)
+        self.assertIn("next", result["page"])
+        self.session_file(presets={"COMFYUI": "deleted"})
+        body = self.cli("setup")[1]
+        self.assertEqual((body["error"]["code"], body["error"]["details"]["page"]["opened"], self.browser.call_count), ("preset_not_found", True, 2))
+        self.cli("connections", "use", "NAI")
+        self.nai.append(False)
+        self.assertEqual([need["id"] for need in self.cli("setup", "--no-open")[1]["result"]["needs"]], ["nai_server"])
+        self.assertEqual(self.browser.call_count, 2)
+        self.nai.append(True)
+        self.assertIn("resumed", self.cli("setup")[1]["result"])
+        self.assertEqual(self.browser.call_count, 2)
+
+    def test_a_new_session_starts_with_what_the_last_one_used(self):
+        self.cli("profile", "use", self.data)
+        self.cli("connections", "use", "NAI")
+        self.preset("other")
+        self.cli("--session", "older", "connections", "use", "COMFYUI", "--preset", "other")
+        self.session_file("default", saved=self.ago(5))
+        when = self.ago(2)
+        self.session_file("older", saved=when)
+        self.session_file("no-engine", saved=self.ago(1))
+        result = self.cli("--session", "fresh", "setup")[1]["result"]
+        self.assertEqual((result["engine"], result["settings"]["preset"], result["resumed"], self.browser.call_count), ("COMFYUI", "other", when, 0))
+        self.assertEqual(self.cli("setup")[1]["result"]["engine"], "NAI", "a session keeps its own choice")
+        for name in ("default", "older", "fresh"):
+            self.session_file(name, saved=self.ago(30))
+        code, body = self.cli("--session", "late", "setup")
+        self.assertEqual((code, body["error"]["code"], self.browser.call_count), (2, "engine_choice_required", 1), body)
+
     def test_a_chosen_server_that_does_not_answer_is_not_ready(self):
-        from core import agent_connections
         SecureTokenManager(self.data / "config" / "secure_tokens.json").save_token("webui_url", "http://192.0.2.7:7860")
         asked = []
 

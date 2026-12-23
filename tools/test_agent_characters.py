@@ -388,6 +388,24 @@ class Tools(_Server):
         for words in (["generate", "--prompt", "x", "--output", "x.png"], ["workflow", "use", "default", "--apply"], ["session", "clear"]):
             self.assertEqual(self.tool("setup", run=words)["error"]["code"], "invalid_arguments", words)
 
+    def test_settings_that_go_on_are_one_line(self):
+        said = agent_mcp.tidy("setup", {"ok": True, "result": {"summary": "s", "resumed": "t", "engine": "NAI", "needs": [], "optional": [{"id": "x"}], "workflow": None,
+                                                               "data": [], "page": {"address": "a", "show": ["setup", "--page"]}}})
+        self.assertEqual(list(said)[:2], ["summary", "to_user"])
+        self.assertEqual((said["optional"], said["page"]["show"], {"data", "needs", "workflow"} & set(said)), ([{"id": "x"}], "setup with show_page: true", set()))
+
+    def test_the_server_can_be_stopped_and_comes_back(self):
+        stopped = self.tool("setup", run=["server", "stop"])
+        self.assertTrue(stopped["stopping"])
+        self.assertIn("starts again by itself", stopped["note"])
+        self.assertNotIn("naia_folder", stopped)
+        for _ in range(100):
+            if self.tool("setup", run=["server", "status"])["running"] is False:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("still running")
+
     def test_generation(self):
         answer = self.tool("generate", exact_prompt="robot", count="2")
         self.assertEqual([Path(item["output"]).parent for item in answer["items"]], [self.data / "cli_images"] * 2, answer)

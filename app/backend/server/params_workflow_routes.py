@@ -16,6 +16,7 @@ from app.backend.server.search_runtime import (
     pool_provenance,
 )
 from core import comfyui_workflow_slots
+from core.comfyui_loras import custom_target
 from core.custom_parquet_library import merge_recipe
 from core.web_session_context import WebSessionContext
 
@@ -155,6 +156,7 @@ def _comfyui_workflow_state_payload(context: WebSessionContext) -> dict[str, Any
         # 모드(Custom · Bypass)마다 마지막으로 쓴 워크플로 - 화면이 [되살리기] 를 그린다(core/comfyui_workflow_slots.py).
         "workflow_mode": "bypass" if (has_custom and is_bypass) else ("custom" if has_custom else "basic"),
         "slots": comfyui_workflow_slots.slots_summary(context),
+        "comfyui_lora_target": custom_target(context.remote_params),
     }
 
 

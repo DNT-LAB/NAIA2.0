@@ -1007,6 +1007,11 @@ class HeadlessPromptEngineeringService:
             if key.startswith("_") or key in RUNTIME_REMOTE_PARAM_KEYS:
                 continue
             captured[key] = value
+        if self._preset_mode() == "COMFYUI":
+            # 비어 있어도 담는다 - 안 담으면 LoRA 없는 프리셋으로 바꿔도 앞 프리셋의 LoRA 가 남는다.
+            captured.setdefault("comfyui_loras", [])
+        else:
+            captured.pop("comfyui_loras", None)      # 관리형 ANIMA 의 프리셋 - 외부 ComfyUI 의 목록은 남의 것이다
         return captured
 
     def sync_param_into_current_preset(self, key: str) -> str:
@@ -1309,7 +1314,7 @@ class HeadlessPromptEngineeringService:
                  # 해상도 프리셋의 **이름**. 켜짐 여부(`nai_resolution_preset_enabled`)만 선언돼 있어, 한 번도 고른 적
                  # 없는 세션에서는 '모르는 파라미터' 로 건너뛰고 오류를 띄웠다(실측 2026-10-05 - 빈 사용자 폴더에서
                  # 기본 스냅샷을 불러오면 매번 "되돌리지 못한 항목 1개"). 담을 때는 늘 함께 담긴다.
-                 | {"nai_resolution_preset"})
+                 | {"nai_resolution_preset", "comfyui_loras"})
         from core.event_map.draft import active
         draft_saved = None
         skipped = []
@@ -1358,6 +1363,8 @@ class HeadlessPromptEngineeringService:
             # Strip per-preset runtime-state keys (random_resolution/auto_fit_resolution)
             # so preset application never clobbers those session flags (future01 parity).
             for key, value in normalize_preset_main_settings(dict(main_settings or {})).items():
+                if key == "comfyui_loras" and self._preset_mode() != "COMFYUI":
+                    continue
                 if key == "prompt":
                     from core.event_map.draft import active
                     if active(context):

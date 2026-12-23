@@ -24,6 +24,7 @@ from core import local_generation_timeout
 from core import nai_inpaint_request_options
 from core.wildcard_processor import request_character_overrides
 from core.anima_engine.prompt_loras import split_lora_lines
+from core import comfyui_loras
 from core.ref_prompt_resolver import RefPromptError
 from core.comfyui_workflow_manager import ComfyUIWorkflowManager
 from core.resolution_utils import (
@@ -984,6 +985,8 @@ class APIService:
             and not parameters.get("comfyui_workflow_has_custom")
             and not parameters.get("artist_thumb_request")
             and not isinstance(parameters.get("workflow"), dict)
+            # LoRA 를 건 요청은 바꾸지 않는다 - 체크포인트 그래프에는 LoRA 가 안 걸려, 빠진 그림이 말없이 나온다.
+            and not comfyui_loras.in_use(parameters)
             and str(
                 parameters.get("sampling_mode") or parameters.get("comfyui_sampling_mode") or ""
             ).strip().lower() in {"eps", "anima"}
@@ -2933,6 +2936,7 @@ class APIService:
 
             # 4. 워크플로우 생성
             workflow = params.get('workflow')
+            sent_workflow_ui = None
             if not isinstance(workflow, dict):
                 workflow_manager = self.workflow_manager
                 has_custom_workflow = bool(params.get("comfyui_workflow_has_custom"))
@@ -2958,12 +2962,22 @@ class APIService:
                     workflow_manager.clear_user_workflow()
                     params["_comfyui_workflow_mode"] = "basic"
                     comfyui_return_format.stamp_request(params, self.app_context)
-                workflow = workflow_manager.apply_params_to_workflow(params)
+                lora = comfyui_loras.prepare_request(params, comfyui_url)
+                if lora is None:
+                    workflow = workflow_manager.apply_params_to_workflow(params)
+                else:
+                    # 원문(input)은 그대로 둔다 - 기록 · 재시도가 같은 lora: 표기를 다시 읽는다.
+                    built = {**params, "input": lora["input"], "_comfyui_lora_nodes": lora["loras"]}
+                    workflow = workflow_manager.apply_params_to_workflow(built)
+                    params["_comfyui_output_node_id"] = built.get("_comfyui_output_node_id")
                 if not isinstance(workflow, dict):
                     raise ValueError("ComfyUI workflow could not be built from current parameters.")
                 workflow_ui = workflow_manager.get_last_applied_workflow_ui()
-                if workflow_ui:
+                sent_workflow_ui = workflow_ui
+                # LoRA 를 끼운 커스텀은 원본을 남긴다 - 재시도 · [그대로 다시] 가 이것에 다시 끼운다(두 번 들어간다)
+                if workflow_ui and not (lora is not None and has_custom_workflow):
                     params["_comfyui_workflow_ui"] = workflow_ui
+            sent_workflow_ui = sent_workflow_ui or params.get('_comfyui_workflow_ui')
 
             # 6. 진행률 콜백 설정
             # 🔧 FIX: QTimer.singleShot 및 app_context.publish를 워커 스레드에서 직접 호출하지 않음
@@ -2988,7 +3002,7 @@ class APIService:
             # 7. 이미지 생성 실행
             extra_pnginfo = build_comfyui_extra_pnginfo(
                 workflow,
-                params.get('_comfyui_workflow_ui'),
+                sent_workflow_ui,
             )
             if params.get("_anima_meta"):
                 extra_pnginfo["naia_profile"] = params["_anima_meta"]
@@ -3013,19 +3027,26 @@ class APIService:
 
             if result and result['status'] == 'success':
                 print(f"✅ ComfyUI 이미지 생성 완료: {result['filename']}")
+                # 예약어 표 전체는 보낼 때만 쓴다 - 이 그림의 기록에는 쓴 예약어만 남긴다
+                comfyui_loras.keep_used_keywords(params)
                 # 빌드한 API 워크플로우를 결과에 노출한다 — 저장 단계(add_api_result)의
                 # PNG 메타데이터 보강이 SaveImage가 없는(PreviewImage/커스텀) 워크플로우
                 # 에서도 naia 워크플로우 청크를 임베드할 수 있게 한다. SaveImage 경로는
                 # ComfyUI 서버가 extra_pnginfo로 이미 임베드하므로 보강 시 보존된다.
                 if isinstance(workflow, dict):
                     result.setdefault('workflow_api', workflow)
-                if params.get('_comfyui_workflow_ui'):
-                    result.setdefault('workflow_ui', params.get('_comfyui_workflow_ui'))
+                if sent_workflow_ui:
+                    result.setdefault('workflow_ui', sent_workflow_ui)
                 return result
             else:
                 error_msg = result.get('message', '알 수 없는 오류') if result else 'API 호출 실패'
+                if lora is not None:
+                    comfyui_loras.on_send_failed(comfyui_url)
                 raise Exception(error_msg)
 
+        except comfyui_loras.ComfyLoraError as e:
+            # 요청이 잘못됐다(서버에 없는 LoRA · 읽지 못한 표기) - 다시 보내도 같다.
+            return {'status': 'error', 'message': e.message, 'no_retry': True}
         except Exception as e:
             print(f"❌ ComfyUI API 호출 중 예외 발생: {e}")
             return {'status': 'error', 'message': str(e)}

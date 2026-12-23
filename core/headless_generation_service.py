@@ -1033,6 +1033,13 @@ class HeadlessGenerationService:
         # 요청 사본에만 쓴다(`remote_params` 는 그대로) - 다른 모델로 돌아가면 사용자 값이 되살아난다.
         if api_mode == "NAI":
             apply_nai_fixed_params(self.context, params)
+        if api_mode == "COMFYUI" and "workflow_type" not in overrides:
+            # 프리셋이 남긴 workflow_type 은 화면에서 ANIMA <-> EPS 를 바꿔도 그대로다(화면은 sampling_mode 만 저장한다).
+            # 화면을 거치지 않는 요청(Auto Gen · Automation)이 앞 모드의 그래프로 나갔다 - 지금 모드로 다시 정한다.
+            sampling = str(params.get("sampling_mode") or "").strip().lower()
+            if (sampling in {"anima", "eps", "v_prediction"}
+                    and str(params.get("workflow_type") or "").strip().lower() in {"unet", "checkpoint"}):
+                params["workflow_type"] = "unet" if sampling == "anima" else "checkpoint"
         self._normalize_comfyui_workflow_type(params, api_mode)
         apply_image_modules = getattr(self.context, "apply_headless_image_module_params", None)
         if callable(apply_image_modules):
@@ -1043,6 +1050,9 @@ class HeadlessGenerationService:
             # euler_spd 는 관리형 ANIMA 만의 이름(Euler + SPD · 2026-11-06). 같은 COMFYUI 세션 값을 쓰는 외부 ComfyUI 는
             # 이 이름을 모른다 - Euler 로 보낸다.
             params["sampler"] = "euler"
+        # 외부 ComfyUI 의 LoRA(Basic · ANIMA) - 큐에 넣는 순간의 목록. 거는 자리가 아니면 키를 걷는다.
+        from core.comfyui_loras import snapshot_request
+        snapshot_request(self.context, params, managed=managed)
         return params
 
     @staticmethod

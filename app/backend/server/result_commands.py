@@ -14,6 +14,7 @@ from app.backend.server.result_display_routes import (
     resolve_result_image_action_source,
 )
 from app.backend.server.websocket_broadcast import broadcast_image, broadcast_json
+from core.comfyui_loras import REQUEST_KEYS as COMFYUI_LORA_REQUEST_KEYS
 from core.generation_request import GenerationRequest, restore_executed_character_params
 from core.ref_prompt_resolver import pin_ref_picks
 from core.web_session_context import WebSessionContext
@@ -433,6 +434,8 @@ def perform_nai_result_upscale(context: WebSessionContext, payload: dict[str, An
     _prompt_from_result_context(context, params, prompt_context)
     for key in ("credential", "schema_only", "options_model", "options_sampler", "options_scheduler", "options_resolution"):
         params.pop(key, None)
+    for key in COMFYUI_LORA_REQUEST_KEYS:      # NAI 로 만드는 그림이다 - 외부 ComfyUI 의 LoRA 기록을 물려받지 않는다
+        params.pop(key, None)
     params.update({
         "api_mode": "NAI",
         "result_upscale_request": True,
@@ -481,6 +484,8 @@ def perform_nai_result_outpaint(context: WebSessionContext, payload: dict[str, A
         k for k, v in list(params.items())
         if isinstance(v, (bytes, bytearray)) or k in ("full_mask_pil", "type", "cropped_image_request")
     ]:
+        params.pop(key, None)
+    for key in COMFYUI_LORA_REQUEST_KEYS:      # NAI 로 만드는 그림이다 - 외부 ComfyUI 의 LoRA 기록을 물려받지 않는다
         params.pop(key, None)
     params.update({
         "api_mode": "NAI",

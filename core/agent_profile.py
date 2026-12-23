@@ -260,6 +260,9 @@ def mirror_settings(source: RuntimePaths, private: RuntimePaths, mode: str) -> N
     private.save_dir.mkdir(parents=True, exist_ok=True)
     (private.save_dir / "app_settings.json").write_text(
         json.dumps({"remote_web": mirrored}, ensure_ascii=False), encoding="utf-8")
+    keywords = source.save_dir / "comfyui_loras.json"      # 프롬프트의 lora:예약어(외부 ComfyUI)
+    if keywords.is_file():
+        (private.save_dir / keywords.name).write_bytes(keywords.read_bytes())
 
 
 def tag_archive(paths: RuntimePaths) -> tuple[Path, list[Path], str]:

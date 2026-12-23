@@ -356,6 +356,10 @@ class HeadlessSessionStateService:
         # options_resolution이 위 update로 덮어쓰지 못하게, 파일 기반 모드별
         # 목록을 최종 확정한다.
         payload["options_resolution"] = list(resolution_options)
+        if mode == "COMFYUI":
+            # 커스텀 워크플로에 LoRA 창의 목록이 걸리는가 · 아니면 까닭(core/comfyui_loras.py - 요청도 같은 답을 쓴다)
+            from core.comfyui_loras import TARGET_KEY, custom_target
+            payload[TARGET_KEY] = custom_target(context.remote_params)
         # 밴드를 켰으면 드롭다운(= Rnd Res 의 프런트 추첨 모집단)을 그 밴드로 좁힌다.
         # ⚠️ `resolution_options_for_mode` 안에서 좁히면 **해상도 관리자**까지 좁아져
         #    사용자가 저장해 둔 목록이 화면에서 사라진다 - 여기서만 갈아 끼운다.

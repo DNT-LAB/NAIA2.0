@@ -6,6 +6,7 @@ import weakref
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 
+from core.comfyui_loras import describe_in_ui, insert_in_ui, insert_loras
 from core.comfyui_return_format import apply_to_basic_workflow
 
 class ComfyUIWorkflowManager:
@@ -1481,10 +1482,21 @@ class ComfyUIWorkflowManager:
                 save_inputs = workflow[node_map["save_image"]].setdefault("inputs", {})
                 save_inputs["filename_prefix"] = params.get("filename_prefix") or save_inputs.get("filename_prefix") or "NAIA_ComfyUI"
 
+            # LoRA 이어 걸기(걸 수 있는 그래프에만 - core/comfyui_loras.py 가 그때만 이 키를 싣는다)
+            lora_nodes = []
+            if params.get("_comfyui_lora_nodes"):
+                lora_nodes = insert_loras(workflow, node_map["unet_loader"], params["_comfyui_lora_nodes"], workflow_ui)
+                if workflow_ui and insert_in_ui(workflow_ui, workflow, node_map["unet_loader"], lora_nodes):
+                    lora_nodes = []          # 화면용 그래프에도 끼웠다 - 아래에서 이름을 다시 채울 것이 없다
+                elif lora_nodes:
+                    workflow_ui = None       # 배치를 살려 끼우지 못했다 - 실제 보낸 그래프로 새로 그린다
+
             if workflow_ui:
                 workflow_ui = self._sync_ui_workflow_from_api(workflow_ui, workflow)
             else:
                 workflow_ui = self.api_workflow_to_ui_workflow(workflow)
+            if lora_nodes:
+                describe_in_ui(workflow_ui, workflow, lora_nodes)
             self.last_applied_workflow_ui = workflow_ui
 
             return workflow

@@ -384,6 +384,9 @@ def _history_item_replay_params(item: Any) -> dict[str, Any]:
         "requestId",
     ):
         params.pop(key, None)
+    # LoRA 없이 만든 그림은 목록 키가 아예 없다 - 비었다고 적어야 지금 창에 켜 둔 LoRA 가 걸리지 않는다.
+    if str(params.get("api_mode") or "").strip().upper() == "COMFYUI":
+        params.setdefault("comfyui_loras", [])
     # Storyteller Use Vibe 방어 strip: 저장 시점(add_api_result)에 정리되지만, 구버전
     # 항목/우회 경로 대비 — 마커가 없으면 no-op라 일반 항목엔 영향 없다.
     strip_event_stream_vibe_params(params)
@@ -1900,6 +1903,8 @@ def register_result_display_routes(
             pin_ref_picks(overrides)
             overrides["_remote_queue_source"] = "Result Replay"
 
+        if queue_mode != "reopen":
+            overrides["_comfyui_lora_pinned"] = True      # 같은 글이다 - `lora:예약어` 도 그때의 LoRA 로
         if not prompt.strip():
             return JSONResponse({"ok": False, "error": "Queued result has no prompt"}, status_code=400)
         overrides["_remote_queue_label"] = str(payload.get("label") or getattr(item, "filename", "") or queue_mode)

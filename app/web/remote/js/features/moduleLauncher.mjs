@@ -163,6 +163,16 @@ const MODULE_REGISTRY = {
     action: 'comfyui_workflow_free_upload',
     modes: ['COMFYUI'],
   },
+  // 외부 ComfyUI 의 LoRA(12-22) - 기본 워크플로 + ANIMA 에 이어 건다. 창은 ANIMA LoRA 창과 같은 것(animaLoraPanel.mjs).
+  comfyui_lora: {
+    label: 'LoRA',
+    title: 'ComfyUI LoRA - 서버의 LoRA 를 이어 겁니다(순서 · 강도 · 켜기)',
+    category: 'comfyui_tools',
+    action: 'comfyui_lora',
+    modes: ['COMFYUI'],
+    badgeId: 'badgeComfyuiLora',
+    categoryBadgeLabel: 'L',
+  },
   comfyui_open_web: {
     label: 'ComfyUI 웹 열기',
     title: '외부 브라우저에서 ComfyUI 열기',
@@ -271,7 +281,7 @@ const CATEGORY_REGISTRY = [
     id: 'comfyui_tools',
     label: 'COMFYUI 전용 도구',
     title: 'COMFYUI 전용 도구',
-    moduleIds: ['comfyui_resolution_preset', 'comfyui_workflow_default', 'comfyui_workflow_upload', 'comfyui_workflow_free_upload', 'comfyui_open_web'],
+    moduleIds: ['comfyui_resolution_preset', 'comfyui_lora', 'comfyui_workflow_default', 'comfyui_workflow_upload', 'comfyui_workflow_free_upload', 'comfyui_open_web'],
   },
   {
     id: 'anima_tools',
@@ -329,6 +339,8 @@ export function createModuleLauncher({
   isWebuiLoraOpen = () => false,
   openAnimaLora = null,
   isAnimaLoraOpen = () => false,
+  openComfyuiLora = null,
+  isComfyuiLoraOpen = () => false,
   // 모듈이 아닌 단축키 {글자: 동작} - Ctrl+Q = Tag Filter(09-29). 표의 모듈 글자와 겹치면 모듈이 이긴다.
   shortcuts = {},
 }) {
@@ -742,6 +754,8 @@ export function createModuleLauncher({
       openWebuiLora?.();
     } else if (config.action === 'anima_lora') {
       openAnimaLora?.();
+    } else if (config.action === 'comfyui_lora') {
+      openComfyuiLora?.();
     } else {
       openModule(moduleId);
     }
@@ -835,6 +849,7 @@ export function createModuleLauncher({
     if (MODULE_REGISTRY[moduleId]?.action === 'preset_bench') return Boolean(isPresetBenchOpen());
     if (MODULE_REGISTRY[moduleId]?.action === 'webui_lora') return Boolean(isWebuiLoraOpen());
     if (MODULE_REGISTRY[moduleId]?.action === 'anima_lora') return Boolean(isAnimaLoraOpen());
+    if (MODULE_REGISTRY[moduleId]?.action === 'comfyui_lora') return Boolean(isComfyuiLoraOpen());
     if (isWindowModuleOpen(moduleId)) return true;
     return isModulePopupOpen() && getCurrentModuleId() === moduleId;
   }

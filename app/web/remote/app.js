@@ -3152,10 +3152,11 @@ import('./js/features/webuiLoraPanel.mjs?v=20261121-review')
   })
   .catch(error => console.error('Failed to initialize WEBUI LoRA panel', error));
 let animaLoraPanel = null;
+let comfyuiLoraPanel = null;   // 외부 ComfyUI 의 LoRA(12-22) - 같은 창, 다른 목록
 // 카드 -> 적용 순서 끌어다 놓기(09-30)는 리모컨 · 그룹 창과 **같은** 끌기 중개자다 - 주소(쿼리까지)가 같아야 한 인스턴스다.
-Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261121-win'),
+Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261223-library6'),
   import('./js/features/dragBroker.mjs?v=20260919-strip')])
-  .then(([{createAnimaLoraPanel}, {dragBrokerFor}]) => {
+  .then(([{createAnimaLoraPanel, comfyuiLoraSource}, {dragBrokerFor}]) => {
     animaLoraPanel = createAnimaLoraPanel({
       document, window, broker: dragBrokerFor(document, window),
       onOpenSetup: () => { openApiPopup(); switchSetupTab('anima'); },
@@ -3168,10 +3169,35 @@ Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261121-win'),
     });
     animaLoraPanel.init();
     animaLoraPanel.setMode(currentMode || modeSelect?.value || '');
+    comfyuiLoraPanel = createAnimaLoraPanel({
+      document, window, broker: dragBrokerFor(document, window), source: comfyuiLoraSource,
+      getTarget: comfyuiLoraTarget,
+      onStateChange: () => moduleLauncherControl?.updateState(),
+      zoom: {
+        show: (target, info, anchorRect) => remoteController?.showZoomBeside?.(target, info, anchorRect),
+        hide: () => remoteController?.hideZoom?.(),
+      },
+    });
+    comfyuiLoraPanel.init();
+    comfyuiLoraPanel.setMode(currentMode || modeSelect?.value || '');
   })
   .catch(error => {
     console.error('Failed to initialize ANIMA LoRA panel', error);
   });
+// 외부 LoRA 목록이 지금 걸리는가(서버의 core/comfyui_loras.applies_to 와 같은 조건). 커스텀은 서버가 그래프를 보고 준 답을 쓴다.
+function comfyuiLoraTarget() {
+  const custom = comfyuiWorkflowState?.has_custom ? comfyuiWorkflowState.lora_target : null;
+  const reason = comfyuiWorkflowState?.has_custom
+    ? (custom ? custom.reason : '워크플로우를 확인하지 못했습니다.')
+    : (comfySamplingModeStored === 'anima' ? '' : '기본 워크플로우에서는 ANIMA 에서만 적용합니다.');
+  return {
+    applies: isExternalComfyMode() && !reason,
+    reason,
+    existing: custom?.loras || 0,
+    model: isComfyUiFreeWorkflowActive() ? '' : (paramEls.model?.value || ''),
+    server: String(setupController?.getApiStatus?.()?.comfyui_url || ''),
+  };
+}
 // ANIMA 모드 PARAMS › Model 줄의 [Manage](사용자 지정 09-30) — 모델 폴더 열기 · 내장 ComfyUI 새로고침으로 모델 갱신.
 // 단추는 관리형 ANIMA 일 때만 보인다(syncAnimaModelManageButton — params 적용부 · LoRA 창의 상태 변화가 부른다).
 let animaModelManage = null;
@@ -7071,6 +7097,8 @@ function normalizeComfyUiWorkflowState(m = {}) {
     model_compat: state.model_compat || null,
     locked_loader_class: state.locked_loader_class || null,
     locked_model_display: state.locked_model_display || null,
+    // LoRA 창의 목록이 이 커스텀 워크플로에 걸리는가 - 서버가 그래프를 보고 정한다(core/comfyui_loras.custom_target)
+    lora_target: 'comfyui_lora_target' in m ? m.comfyui_lora_target : (comfyuiWorkflowState?.lora_target || null),
   };
 }
 
@@ -7183,6 +7211,7 @@ function onComfyUiWorkflowState(m) {
   applyComfyUiFreeParamLock();
   if (moduleBadges) moduleBadges.updateComfyUiWorkflowState(comfyuiWorkflowState);
   if (moduleLauncherControl) moduleLauncherControl.updateState();
+  comfyuiLoraPanel?.sync();
   const carriesSlots = Boolean((m?.comfyui_workflow && typeof m.comfyui_workflow === 'object' ? m.comfyui_workflow : m)?.slots);
   if (carriesSlots) comfyUiWorkflowSlotsSeq += 1;   // 이보다 먼저 떠난 조회 응답은 낡았다(리뷰 #6)
   if (!carriesSlots && (!comfyuiWorkflowState.slots || previousMode !== comfyuiWorkflowState.workflow_mode)) {
@@ -7297,6 +7326,7 @@ function updateParams(m) {
   if (animaLoraPanel) animaLoraPanel.setMode(mode);   // 관리형 ANIMA 인지 확인 — 런처가 ANIMA 전용 도구를 보일지 정한다
   syncAnimaModelManageButton();                        // Model 줄 [Manage] — 관리형 ANIMA 일 때만
   webuiLoraPanel?.setMode(mode);
+  comfyuiLoraPanel?.setMode(mode);
   if (
     (mode === 'WEBUI' || mode === 'COMFYUI')
     && ('resolution_preset_enabled' in m || 'resolution_preset' in m)
@@ -7453,6 +7483,7 @@ function updateParams(m) {
   }
   if ('comfyui_workflow' in m || 'comfyui_workflow_has_custom' in m) onComfyUiWorkflowState(m);
   if (moduleBadges) moduleBadges.updateComfyUiParams(m);
+  if (mode === 'COMFYUI') comfyuiLoraPanel?.sync(m.comfyui_loras);   // 프리셋 · 다른 탭이 바꾼 목록, 모델 줄
   if (studioTabControl) studioTabControl.onParamsChanged();
   updateModuleHeaderAction(currentModuleId);
   syncingParams = false;
@@ -8067,6 +8098,7 @@ function setSamplingMode(mode) {
   $('comfyuiRescaleRow').style.display = mode === 'anima' ? '' : 'none';
   updateRandomPromptWeightRow('COMFYUI', mode);
   setParam('sampling_mode', mode);
+  comfyuiLoraPanel?.sync();
   updateModuleHeaderAction(currentModuleId);
 }
 
@@ -11930,6 +11962,7 @@ function syncMode(mode) {
   // 레퍼런스 인셋은 NAI 전용 - 로컬 생성 모드에서는 입구 · 띠 · 창을 숨긴다(사용자 지시 2026-11-25).
   syncReferenceInsetModeGate();
   if (mode === 'WEBUI' && animaLoraPanel?.isOpen()) animaLoraPanel.close();
+  if (mode === 'WEBUI' && comfyuiLoraPanel?.isOpen()) comfyuiLoraPanel.close();
   webuiLoraPanel?.setMode(mode);
   // 모드가 바뀌면 해상도 선택지가 통째로 달라진다 - 앞 모드의 값은 둘 다 무효다.
   autoResDetectedLabel = null;
@@ -12071,6 +12104,7 @@ function comfyEngineFailureText(failure, engine) {
 function onComfyEngineChanged(engine, {enter = false} = {}) {
   const changed = comfyEngine() !== engine;
   setupController?.noteComfyEngine?.(engine, {animaReady: true});
+  if (comfyuiLoraPanel) comfyuiLoraPanel.refresh();
   if (animaLoraPanel) animaLoraPanel.refresh();   // ANIMA 전용 도구(해상도 프리셋 · LoRA)를 보일지 다시 판단
   syncNaiReferenceToolChrome();   // REF 알약 · 창 - 외부 ComfyUI 엔 없고 ANIMA 엔 Char Ref 만
   // COMFYUI 도구 ↔ ANIMA 도구가 갈린다 — 떠 있는 모듈은 모드를 바꿀 때처럼 닫는다
@@ -13675,6 +13709,8 @@ const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261222-
       isWebuiLoraOpen: () => Boolean(webuiLoraPanel?.isOpen()),
       openAnimaLora: () => animaLoraPanel?.toggle(),
       isAnimaLoraOpen: () => Boolean(animaLoraPanel?.isOpen()),
+      openComfyuiLora: () => comfyuiLoraPanel?.toggle(),
+      isComfyuiLoraOpen: () => Boolean(comfyuiLoraPanel?.isOpen()),
       // 모듈이 아닌 단축키 - Ctrl+Q = Tag Filter(Quick 단추와 같은 입구 · 다시 누르면 닫힌다, 사용자 지정 2026-09-29).
       shortcuts: {Q: () => toggleTagFilter()},
     });
@@ -15311,6 +15347,7 @@ function replayLauncherModuleStates() {
   if (animaLoraPanel) {
     try { animaLoraPanel.paintBadge(); } catch (error) { console.warn('Failed to replay LoRA badge', error); }
   }
+  try { comfyuiLoraPanel?.paintBadge(); } catch (error) { console.warn('Failed to replay ComfyUI LoRA badge', error); }
 }
 
 function renderPromptEngineering(m) {
@@ -17438,8 +17475,8 @@ const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261213-tip')
       openTagSearch: openTagSearchAll,
       getSlashCommands: slashCommandRegistry,
       getEventPresetPanel: () => eventPresetPanel,
-      // lora: 자동완성(09-30) - 예약어를 정한 LoRA. 관리형 ANIMA 가 아니면 null 이라 `lora:` 는 그냥 글이다.
-      getLoraKeywords: () => animaLoraPanel?.loraKeywords?.() ?? null,
+      // lora: 자동완성(09-30) - 예약어를 정한 LoRA. 관리형 ANIMA · 외부 ComfyUI(기본 + ANIMA)가 아니면 null 이라 `lora:` 는 그냥 글이다.
+      getLoraKeywords: () => animaLoraPanel?.loraKeywords?.() ?? comfyuiLoraPanel?.loraKeywords?.() ?? null,
       // Interactive 슬롯 편집 중에는 태그 정보 툴팁(설명 + RELATED)을 띄우지 않는다 —
       // 앵커 팝업(팔레트/썸네일) 위에 겹쳐 가린다. 자동완성 드롭다운은 그대로 동작한다.
       // Assets 신 사양의 제작 화면도 같다(사용자 지시 2026-10-11): 정보 판이 그리드를 통째로 가린다 -

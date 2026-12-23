@@ -466,6 +466,9 @@ class HeadlessRemoteStateService:
         if key == "webui_custom_payload_disabled":
             from core.webui_custom_payload import disabled_script_names
             return disabled_script_names(value)
+        if key == "comfyui_loras":
+            from core.comfyui_loras import normalize_chain
+            return normalize_chain(value)      # 프리셋 · 화면 어느 길로 와도 같은 모양으로 둔다
         if key in REMOTE_BOOLEAN_PARAMS:
             return HeadlessRemoteStateService.coerce_bool(value)
         if key in REMOTE_INT_PARAMS:

@@ -345,6 +345,13 @@ class HeadlessResultStore:
         if isinstance(executed_params, dict) and (
                 executed_params.get("_anima_meta") or executed_params.get("_comfyui_workflow_mode") == "managed"):
             item_api_metadata["generation_mode"] = "ANIMA"
+        # 외부 ComfyUI 에 실제로 건 LoRA(프롬프트의 lora:예약어 포함)도 실행본에만 있다 - 히스토리 후보가 읽는다.
+        if isinstance(executed_params, dict) and executed_params.get("_comfyui_lora_applied"):
+            item_api_metadata["comfyui_loras"] = executed_params["_comfyui_lora_applied"]
+        # 요청 원본의 예약어 표는 전체다 - 기록에는 이 그림이 쓴 것만(실행본이 추려 둔다 · keep_used_keywords)
+        params.pop("_comfyui_lora_keywords", None)
+        if isinstance(executed_params, dict) and executed_params.get("_comfyui_lora_keywords"):
+            params["_comfyui_lora_keywords"] = dict(executed_params["_comfyui_lora_keywords"])
         if is_comfyui_generation:
             from utils.comfyui_png_metadata import (
                 enrich_comfyui_png_bytes,
@@ -535,6 +542,21 @@ class HeadlessResultStore:
         # 기본은 전부 - 36장에서 자르면 이 LoRA 로 만든 그림이 많을 때 '다른 그림' 이 통째로 사라졌다(Codex 09-30).
         # 세션 히스토리가 곧 상한(max_items)이다.
         return rows if limit is None else rows[:max(1, int(limit))]
+
+    def comfyui_lora_candidates(self, name: str) -> list[dict]:
+        """외부 ComfyUI 의 LoRA 창 - 그 LoRA(다른 에폭도)를 실제로 걸고 만든 그림이 앞."""
+        from core.comfyui_lora_catalog import split_epoch
+        key = split_epoch(name)[0]
+        with self._mutation_lock:
+            items = list(self._items)
+        rows = []
+        for item in items:
+            chain = (item.api_metadata or {}).get("comfyui_loras")
+            used = isinstance(chain, list) and any(
+                isinstance(row, dict) and split_epoch(row.get("name"))[0] == key for row in chain)
+            url = f"/api/history/thumb/{item.history_id}"
+            rows.append({"history_id": item.history_id, "thumb_url": url, "zoom_url": url + "?size=640", "used": used})
+        return sorted(rows, key=lambda row: row["used"], reverse=True)
 
     def webui_lora_candidates(self, name: str) -> list[dict]:
         prefix = f"<lora:{name}:".casefold()

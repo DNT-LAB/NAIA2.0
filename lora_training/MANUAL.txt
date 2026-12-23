@@ -1,0 +1,65 @@
+# LoRA 학습 직접 설치하기
+
+에이전트(Claude Code, Codex 등)를 쓰신다면 NAIA 폴더를 열고 "LoRA 학습할 수 있게 셋업해 줘"라고 하시면 됩니다.
+아래는 직접 설치하는 방법입니다.
+
+**필요한 것**: NVIDIA GPU(비어 있는 메모리 약 9.5GB 이상), 설치된 ComfyUI, Python 3.10 이상.
+학습 시간은 GPU에 따라 많이 다릅니다. 그림 72장 기준으로 RTX 4090은 약 30분, RTX 5090 노트북은 약 2시간 반입니다.
+
+이 폴더(`lora_training`)에서 터미널을 엽니다. 학습할 컴퓨터가 따로 있으면 이 폴더를 그 컴퓨터로 복사해서 1~3번을 하고, 4번은 NAIA가 있는 PC에서 합니다.
+
+## 1. 점검
+
+```
+python trainer.py check --comfy "C:\ComfyUI_windows_portable"
+```
+
+내 ComfyUI 폴더로 바꿔 주세요. `fail`이 있으면 함께 나온 `fix`를 따라 해결합니다. 이 명령은 아무것도 바꾸지 않습니다.
+
+`python` 명령이 없으면 ComfyUI의 파이썬으로 실행해도 됩니다(PowerShell): `& "C:\ComfyUI_windows_portable\python_embeded\python.exe" trainer.py ...`
+
+## 2. 설치
+
+```
+python trainer.py setup --comfy "C:\ComfyUI_windows_portable" --download-models
+```
+
+사용자 폴더의 `naia-lora-trainer`에 설치합니다. ComfyUI의 패키지는 바꾸지 않습니다.
+없는 모델만 내려받습니다(최대 약 5.3GB). Anima 모델은 비상업 라이선스입니다.
+
+## 3. 시험
+
+```
+python trainer.py selftest
+```
+
+작은 그림 4장으로 짧게 학습해 봅니다. GPU를 쓰므로 ComfyUI는 잠시 꺼 두세요. `"ok": true`가 나오면 준비가 끝났습니다.
+
+## 4. NAIA와 연결
+
+이 PC에 설치했다면 따로 할 일이 없습니다. NAIA의 [T] LoRA 학습 창이 스스로 찾습니다.
+
+다른 컴퓨터에 설치했다면 창의 [연결 바꾸기]에서 주소에 `사용자@서버`를 적고 [연결]을 누르세요. 비밀번호 없이 SSH로 접속되는 주소여야 합니다. 명령으로도 할 수 있습니다.
+
+```
+python trainer.py link --ssh 사용자@서버
+```
+
+학습 서버는 필요할 때 켜지고, 학습이 끝나면 1분 뒤, 쓰지 않으면 10분 뒤에 스스로 꺼집니다. NAIA를 꺼도 학습은 계속됩니다.
+
+## 그림으로 바로 학습하기
+
+학습할 컴퓨터에서 실행합니다. 그림과 같은 이름의 `.txt` 캡션이 있는 폴더를 준비합니다.
+
+```
+python trainer.py train --name my_style --images "D:\my_style"
+python trainer.py open
+python trainer.py stop my_style
+```
+
+`open`은 NAIA가 있는 PC에서 실행합니다. 진행 화면을 브라우저로 엽니다. 에폭마다 나온 예시 그림도 볼 수 있습니다.
+완성된 LoRA는 ComfyUI의 `models/loras/my_style` 폴더에 들어갑니다.
+
+## 지우기
+
+`naia-lora-trainer` 폴더를 지우면 됩니다. 그 안에 학습 결과와 받은 모델이 있으니 필요한 것은 먼저 옮기세요.

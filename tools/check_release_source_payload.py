@@ -27,6 +27,9 @@ except ModuleNotFoundError:  # pragma: no cover - used when executed as a script
 REQUIRED_SELECTED_FILES = {
     "NAIA_web_headless.py",
     "NAIA_cli.py",
+    "lora_training/trainer.py",
+    "lora_training/monitor.html",
+    "lora_training/GUIDE.txt",
     "requirements-headless.txt",
     "app/web/remote/index.html",
     "app/web/remote/app.js",

@@ -48,6 +48,11 @@ python NAIA_web_headless.py
   On headless Linux, run them under `xvfb-run` and pass `--no-sandbox` when running as root.
 - When adding or changing a launcher, keep all six `run_NAIA_*` launchers (`.bat`/`.command`/`.sh`) behaviorally aligned.
 
+## LoRA training setup (`lora_training/`)
+
+- When the user asks to set up or run LoRA training (this PC, an SSH server or a rented GPU), read `lora_training/GUIDE.txt` first and follow it. `trainer.py` there does the check, install, training and the server NAIA connects to; versions and training values are pinned, so do not improvise them.
+- Ask before downloading models or using the GPU, and never print the connection key.
+
 ## Agent CLI (`NAIA_cli.py`)
 
 - `NAIA_cli.py --help` and `capabilities overview` are the reference; every command prints one JSON object.

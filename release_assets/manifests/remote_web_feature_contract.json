@@ -1408,23 +1408,35 @@
     },
     {
       "id": "lora_captions",
-      "name": "LoRA training captions from positive prompts and generated images",
-      "description": "Extract general tags locally. The endpoints return a caption or an archive of captions without installing software, starting training or modifying source images.",
+      "name": "LoRA training captions and the connection to a separate training server",
+      "description": "Extract general tags locally and return captions. The link, dataset, start and monitor endpoints forward the user's request to a trainer the user set up; NAIA itself installs nothing and never returns the connection key.",
       "legacy_dependency": "none",
       "source_files": [
         "core/lora_trainer/__init__.py",
         "core/lora_trainer/contract.py",
+        "core/lora_trainer/remote.py",
+        "lora_training/trainer.py",
+        "lora_training/launch.py",
+        "lora_training/monitor.html",
         "core/lora_trainer/general_tags.txt",
         "core/output_index/head_reader.py",
         "utils/image_info.py",
         "app/backend/server/lora_trainer_routes.py",
-        "app/web/remote/js/features/loraTrainCheckPanel.mjs",
+        "app/web/remote/js/features/loraTrainPanel.mjs",
         "app/web/remote/js/features/moduleLauncher.mjs",
         "app/web/remote/app.js"
       ],
       "routes": [
         {"method": "POST", "path": "/api/lora-train/caption", "smoke": "non_destructive"},
-        {"method": "POST", "path": "/api/lora-train/captions.zip", "smoke": "non_destructive"}
+        {"method": "POST", "path": "/api/lora-train/captions.zip", "smoke": "non_destructive"},
+        {"method": "GET", "path": "/api/lora-train/link", "smoke": "non_destructive"},
+        {"method": "GET", "path": "/api/lora-train/manual", "smoke": "non_destructive"},
+        {"method": "GET", "path": "/api/lora-train/job", "smoke": "external_live"},
+        {"method": "POST", "path": "/api/lora-train/link", "smoke": "external_live"},
+        {"method": "PUT", "path": "/api/lora-train/dataset", "smoke": "external_live"},
+        {"method": "DELETE", "path": "/api/lora-train/dataset", "smoke": "external_live"},
+        {"method": "POST", "path": "/api/lora-train/start", "smoke": "external_live"},
+        {"method": "POST", "path": "/api/lora-train/monitor", "smoke": "external_live"}
       ]
     }
   ],

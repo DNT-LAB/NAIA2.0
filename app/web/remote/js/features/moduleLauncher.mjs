@@ -219,8 +219,8 @@ const MODULE_REGISTRY = {
   },
   lora_train: {
     // [T] = 테스트 중인 기능(사용자 지정 2026-12-16).
-    label: '[T] LoRA 학습 태그 정제',
-    title: '테스트 중인 기능입니다. 생성물의 긍정 프롬프트에서 학습용 general 태그만 추출합니다',
+    label: '[T] LoRA 학습',
+    title: '테스트 중인 기능입니다. 그림을 모아 캡션을 만들고, 연결된 학습 서버에서 LoRA를 학습합니다',
     category: 'assistant_tools',
     action: 'lora_train',
   },

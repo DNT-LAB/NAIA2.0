@@ -184,6 +184,12 @@ def archive(items: list) -> bytes:
             key = unicodedata.normalize("NFC", stem).casefold()
             seen[key] = seen.get(key, 0) + 1
             folder = f"duplicate-{seen[key]}/" if seen[key] > 1 else ""
+            if item.get("edited") is True:                 # 사람이 고친 캡션은 그대로 둔다
+                clean = " ".join(item["caption"].split())
+                if not clean or len(clean) > MAX_TEXT:
+                    raise CaptionError("캡션이 비었거나 너무 깁니다.")
+                bundle.writestr(f"{folder}{stem}.txt", clean.encode("utf-8"))
+                continue
             clean = caption(item["caption"])["caption"]
             if clean != item["caption"]:
                 raise CaptionError("정제 결과가 바뀌었습니다. 그림을 다시 선택해 주세요.")

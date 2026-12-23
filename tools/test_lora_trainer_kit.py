@@ -1,0 +1,554 @@
+"""lora_training/ 학습기 - GPU · 네트워크 · 실제 kohya 없이 도는 시험(가짜 학습 스크립트를 진짜 프로세스로 띄운다)."""
+import importlib.util
+import json
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+KIT = Path(__file__).resolve().parents[1] / "lora_training"
+spec = importlib.util.spec_from_file_location("naia_lora_trainer_kit", KIT / "trainer.py")
+trainer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(trainer)
+
+FAKE = '''
+import argparse, json, os, sys, time
+from pathlib import Path
+p = argparse.ArgumentParser(); p.add_argument("--output_dir"); p.add_argument("--output_name"); p.add_argument("--run_control", action="store_true")
+a, _ = p.parse_known_args()
+import fakedep
+out = Path(a.output_dir); run = out / (a.output_name + "_run")
+if "slowstart" in a.output_name: time.sleep(60)
+if "boom" in a.output_name: raise RuntimeError("CUDA out of memory")
+(run / "commands").mkdir(parents=True); (out / "sample").mkdir()
+for part in ("e000000_00_20261223000000_42", "e000001_00_20261223000001_42"): (out / "sample" / f"{a.output_name}_{part}.png").write_bytes(part.encode())
+def status(state, step):
+    (run / "s.tmp").write_text(json.dumps({"state": state, "progress": {"global_step": step, "max_train_steps": 20, "epoch": 1}, "speed": {"eta_sec": 5}, "loss": {"average": 0.1}}))
+    try: os.replace(run / "s.tmp", run / "status.json")
+    except OSError: pass                     # kohya 도 이렇게 넘어간다(윈도에서 읽는 중이면)
+for step in range(1, 21 if "long" not in a.output_name else 600):
+    status("running", step); time.sleep(0.05)
+    if list((run / "commands").glob("*.json")):
+        (out / f"{a.output_name}-step{step}.safetensors").write_bytes(b"part"); status("stopped", step); sys.exit(0)
+(out / f"{a.output_name}.safetensors").write_bytes(b"lora")
+if "quiet" not in a.output_name: status("finished", 20)
+'''
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    root = tmp_path / "학습 home"
+    scripts, deps, loras = root / "sd-scripts", root / "deps", tmp_path / "loras"
+    for folder in (scripts, deps, loras):
+        folder.mkdir(parents=True)
+    (scripts / trainer.SCRIPT).write_text(FAKE, encoding="utf-8")
+    (deps / "fakedep.py").write_text("", encoding="utf-8")
+    for name in ("launch.py", "trainer.py", "monitor.html"):
+        (root / name).write_bytes((KIT / name).read_bytes())
+    models = {}
+    for key in trainer.MODELS:
+        (root / key).write_bytes(b"m")
+        models[key] = str(root / key)
+    trainer.write_json(root / "trainer.json", {"home": str(root), "python": sys.executable, "models": models, "loras_dir": str(loras), "own_env": False,
+                                               "sd_scripts": str(scripts), "deps": str(deps), "comfy_urls": [], "host": "127.0.0.1", "port": 0,
+                                               "token": "secret-key", "verified": True})
+    monkeypatch.setattr(trainer, "gpu_info", lambda: [{"name": "Fake", "total_mb": 24000, "free_mb": 12000, "driver": "1"}])
+    yield root
+    for job in trainer.jobs(root):
+        if job["active"]:
+            (root / "runs" / job["name"] / "kill").touch()
+            until(lambda: not trainer.job_state(root, job["name"])["active"])
+
+
+def until(check, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.05)
+    raise AssertionError("기다렸지만 되지 않았다")
+
+
+def images(folder, count=2):
+    folder.mkdir(parents=True, exist_ok=True)
+    for index in range(count):
+        (folder / f"a{index}.png").write_bytes(b"png%d" % index)
+        (folder / f"a{index}.txt").write_text("1girl, solo", encoding="utf-8")
+    return folder
+
+
+def begin(home, tmp_path, name, **extra):
+    count = trainer.import_images(home, name, images(tmp_path / f"src-{name}"))
+    return trainer.start_job(home, {"name": name, "images": count, **extra})
+
+
+def test_train_runs_to_the_end_and_puts_the_lora_in_comfyui(home, tmp_path):
+    begin(home, tmp_path, "one")
+    until(lambda: not trainer.job_state(home, "one")["active"])
+    job = trainer.job_state(home, "one")
+    assert (job["state"], job["published"]) == ("finished", True), job
+    assert (tmp_path / "loras" / "one" / "one.safetensors").read_bytes() == b"lora"
+    assert not list((tmp_path / "src-one").glob("*.npz"))
+
+
+def test_finished_even_when_the_last_status_was_not_written(home, tmp_path):
+    begin(home, tmp_path, "quiet")
+    until(lambda: not trainer.job_state(home, "quiet")["active"])
+    assert trainer.job_state(home, "quiet")["state"] == "finished"
+
+
+def test_stop_while_training_keeps_what_was_made(home, tmp_path):
+    begin(home, tmp_path, "long1")
+    until(lambda: trainer.job_state(home, "long1")["state"] == "training")
+    trainer.stop_job(home, "long1")
+    until(lambda: not trainer.job_state(home, "long1")["active"])
+    job = trainer.job_state(home, "long1")
+    assert job["state"] == "stopped" and job["files"], job
+
+
+def test_stop_while_preparing_ends_at_once(home, tmp_path):
+    begin(home, tmp_path, "slowstart")
+    until(lambda: (home / "runs" / "slowstart" / "alive").exists())
+    trainer.stop_job(home, "slowstart")
+    until(lambda: not trainer.job_state(home, "slowstart")["active"], 10)
+    assert trainer.job_state(home, "slowstart")["state"] == "stopped"
+
+
+def test_failure_tells_the_reason_and_publishes_nothing(home, tmp_path):
+    begin(home, tmp_path, "boom")
+    until(lambda: not trainer.job_state(home, "boom")["active"])
+    job = trainer.job_state(home, "boom")
+    assert job["state"] == "failed" and "out of memory" in job["error"], job
+    assert not (tmp_path / "loras" / "boom").exists()
+
+
+def test_a_vanished_process_is_not_shown_as_running(home, tmp_path, monkeypatch):
+    begin(home, tmp_path, "gone")
+    until(lambda: not trainer.job_state(home, "gone")["active"])
+    run = home / "runs" / "gone"
+    (run / "exit.json").unlink()                # 전원이 꺼지면 이 파일이 남지 않는다
+    monkeypatch.setattr(trainer, "QUIET_SEC", -1)
+    assert trainer.job_state(home, "gone")["state"] == "lost"
+
+
+@pytest.mark.parametrize("change, code", [({"name": "../x"}, "bad_name"), ({"epochs": 0}, "bad_value"), ({"epochs": True}, "bad_value"),
+                                          ({"extra": 1}, "bad_request"), ({"images": 5}, "count_mismatch"), ({"memory": "fast"}, "vram")])
+def test_bad_requests_are_refused_before_anything_is_written(home, tmp_path, change, code):
+    trainer.import_images(home, "ok", images(tmp_path / "src"))
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.start_job(home, {"name": "ok", "images": 2, **change})
+    assert caught.value.code == code
+    assert not (home / "runs").exists()
+
+
+def test_one_at_a_time_and_never_the_same_name(home, tmp_path):
+    begin(home, tmp_path, "long2")
+    with pytest.raises(trainer.TrainerError) as caught:
+        begin(home, tmp_path, "other")
+    assert caught.value.code == "busy"
+    trainer.stop_job(home, "long2")
+    until(lambda: not trainer.job_state(home, "long2")["active"])
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.start_job(home, {"name": "long2"})
+    assert caught.value.code == "name_exists"
+
+
+def test_a_run_right_after_another_waits_for_the_memory(home, tmp_path, monkeypatch):
+    begin(home, tmp_path, "first")
+    until(lambda: not trainer.job_state(home, "first")["active"])
+    free = iter([3000, 3000])
+    monkeypatch.setattr(trainer, "gpu_info", lambda: [{"name": "Fake", "total_mb": 24000, "free_mb": next(free, 12000), "driver": "1"}])
+    assert begin(home, tmp_path, "second", memory="save")["active"]
+
+
+def test_missing_caption_and_same_stem_are_refused(home, tmp_path):
+    source = images(tmp_path / "src")
+    (source / "a0.txt").write_text("  ", encoding="utf-8")
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.import_images(home, "x", source)
+    assert caught.value.code == "no_caption"
+    (source / "a0.txt").write_text("ok", encoding="utf-8")
+    (source / "a0.jpg").write_bytes(b"j")
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.import_images(home, "x", source)
+    assert caught.value.code == "same_stem"
+
+
+def test_a_changed_caption_drops_only_its_own_cache(home):
+    trainer.put_file(home, "d", "a.txt", b"one")
+    folder = home / "datasets" / "d"
+    for name in ("a_anima_te.npz", "a_1024x1024_anima.npz", "a_b_anima_te.npz"):
+        (folder / name).write_bytes(b"c")
+    assert trainer.put_file(home, "d", "a.txt", b"one")["same"]
+    assert (folder / "a_anima_te.npz").exists()
+    trainer.put_file(home, "d", "a.txt", b"two")
+    assert sorted(p.name for p in folder.glob("*.npz")) == ["a_1024x1024_anima.npz", "a_b_anima_te.npz"]
+
+
+@pytest.fixture
+def server(home):
+    made = trainer.make_server(home)
+    threading.Thread(target=made.serve_forever, daemon=True).start()
+
+    def call(method, path, data=None, token="secret-key"):
+        body = data if isinstance(data, (bytes, type(None))) else json.dumps(data).encode()
+        request = urllib.request.Request(f"http://127.0.0.1:{made.server_address[1]}{path}", method=method, data=body, headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                raw = response.read()
+                return response.status, json.loads(raw) if "json" in response.headers["Content-Type"] else raw
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+    call.port = made.server_address[1]
+    yield call
+    made.shutdown()
+    made.server_close()
+
+
+def test_only_health_answers_without_the_key(server):
+    assert server("GET", "/health", token="")[1]["service"] == trainer.SERVICE
+    for method, path in (("GET", "/status"), ("GET", "/jobs"), ("POST", "/jobs"), ("PUT", "/datasets/d/a.png"), ("POST", "/jobs/x/stop")):
+        assert server(method, path, b"{}" if method != "GET" else None, token="wrong")[0] == 401, path
+
+
+def test_the_whole_flow_over_http(server, home):
+    assert server("GET", "/status")[1]["gpu"]["free_mb"] == 12000
+    for name in ("그림 1", "b"):
+        quoted = urllib.request.quote(name)
+        assert server("PUT", f"/datasets/set1/{quoted}.png", b"img")[0] == 200
+        assert server("PUT", f"/datasets/set1/{quoted}.txt", b"1girl")[0] == 200
+    code, data = server("POST", "/jobs", {"name": "web1", "dataset": "set1", "images": 2})
+    assert code == 200, data
+    until(lambda: server("GET", "/jobs/web1")[1]["job"]["state"] == "finished")
+    assert server("GET", "/jobs/web1/files/web1.safetensors") == (200, b"lora")
+    assert server("GET", "/jobs/web1/files/..%2Fjob.json")[0] == 404
+    assert server("GET", "/jobs/web1/log")[0] == 200
+
+
+@pytest.mark.parametrize("path", ["/datasets/..%2F..%2Fx/a.png", "/datasets/d/..%2Fa.png", "/datasets/d/a.py", "/datasets/d/C%3Aa.png"])
+def test_files_never_leave_the_dataset_folder(server, home, path):
+    assert server("PUT", path, b"x")[0] == 422
+    assert not (home / "datasets").exists()
+
+
+def test_link_saves_only_a_working_key(server, tmp_path):
+    url = f"http://127.0.0.1:{server.port}"
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.link_url(tmp_path / "pc", url, "wrong")
+    assert caught.value.code == "unauthorized" and not (tmp_path / "pc").exists()
+    result = trainer.link_url(tmp_path / "pc", url, '\ufeff{"token": "secret-key"}\r\n')
+    assert "secret-key" not in json.dumps(result)
+    assert trainer.read_json(tmp_path / "pc" / "connection.json") == {"kind": "url", "url": url, "token": "secret-key"}
+
+
+def test_a_wrong_download_is_removed(tmp_path):
+    source = tmp_path / "s.bin"
+    source.write_bytes(b"data")
+    with pytest.raises(trainer.TrainerError):
+        trainer.download(source.as_uri(), tmp_path / "out.bin", 4, "0" * 64)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["s.bin"]
+
+
+def test_captions_go_to_a_new_folder_and_nothing_half_done(tmp_path):
+    from PIL import Image, PngImagePlugin
+    kit = importlib.util.spec_from_file_location("naia_lora_captions", KIT / "captions.py")
+    captions = importlib.util.module_from_spec(kit)
+    kit.loader.exec_module(captions)
+    source = tmp_path / "src"
+    source.mkdir()
+    info = PngImagePlugin.PngInfo()
+    info.add_text("parameters", "1girl, solo, artist:someone, {{blue hair}}, masterpiece\nNegative prompt: bad\nSteps: 28, Seed: 1, Size: 64x64")
+    Image.new("RGB", (64, 64)).save(source / "a.png", pnginfo=info)
+    result = captions.build(source, tmp_path / "new", "mystyle")
+    assert result["ok"], result
+    text = (tmp_path / "new" / "a.txt").read_text(encoding="utf-8")
+    assert text.startswith("mystyle, 1girl, solo") and "blue hair" in text and "someone" not in text and "masterpiece" not in text
+    assert [p.name for p in source.iterdir()] == ["a.png"]
+    Image.new("RGB", (64, 64)).save(source / "bare.png")
+    result = captions.build(source, tmp_path / "again")
+    assert not result["ok"] and result["failed"][0]["file"] == "bare.png" and not (tmp_path / "again").exists()
+
+
+def test_a_sample_picture_is_asked_for_every_epoch(home, tmp_path):
+    begin(home, tmp_path, "pics")
+    run = home / "runs" / "pics"
+    asked = json.loads((run / "sample_prompts.json").read_text(encoding="utf-8"))
+    assert [row["prompt"] for row in asked] == ["1girl, solo"] and asked[0]["seed"] == 42
+    args = json.loads((run / "job.json").read_text(encoding="utf-8"))["args"]
+    assert {"--sample_every_n_epochs=1", "--sample_at_first"} <= set(args)
+    until(lambda: not trainer.job_state(home, "pics")["active"])
+    assert [row["epoch"] for row in trainer.job_state(home, "pics")["samples"]] == [0, 1]
+    begin(home, tmp_path, "nopics", sample="")
+    assert not [a for a in json.loads((home / "runs" / "nopics" / "job.json").read_text(encoding="utf-8"))["args"] if a.startswith("--sample")]
+
+
+def raw(port, method, path, headers):
+    import http.client
+    link = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    link.request(method, path, body=b"{}" if method == "POST" else None, headers=headers)
+    response = link.getresponse()
+    return response.status, dict(response.getheaders()), response.read()
+
+
+def test_the_page_opens_once_per_ticket_and_can_only_watch_and_stop(server, home, tmp_path):
+    begin(home, tmp_path, "watch")
+    path = server("POST", "/ticket", {})[1]["path"]
+    code, headers, _ = raw(server.port, "GET", path, {})
+    assert (code, headers["Location"]) == (303, "/") and "secret-key" not in str(headers)
+    assert "Set-Cookie" not in raw(server.port, "GET", path, {})[1]
+    cookie = {"Cookie": headers["Set-Cookie"].split(";")[0]}
+    assert raw(server.port, "GET", "/jobs", {})[0] == 401
+    until(lambda: json.loads(raw(server.port, "GET", "/jobs/watch", cookie)[2])["job"]["samples"])
+    name = trainer.job_state(home, "watch")["samples"][0]["name"]
+    assert raw(server.port, "GET", f"/jobs/watch/samples/{name}", cookie)[0] == 200
+    assert raw(server.port, "POST", "/jobs", cookie)[0] == 401
+    assert raw(server.port, "POST", "/ticket", cookie)[0] == 401
+    assert raw(server.port, "POST", "/jobs/watch/stop", {**cookie, "Origin": "http://127.0.0.1:1"})[0] == 401
+    assert raw(server.port, "POST", "/jobs/watch/stop", {**cookie, "Origin": f"http://127.0.0.1:{server.port}"})[0] == 200
+
+
+def test_the_server_turns_itself_off_only_after_the_work(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(trainer, "AFTER_JOB_SEC", 1)
+    monkeypatch.setattr(trainer, "IDLE_SEC", 1)
+    begin(home, tmp_path, "longer")
+    made = trainer.make_server(home, auto_off=True)
+    running = threading.Thread(target=made.serve_forever, daemon=True)
+    running.start()
+    threading.Thread(target=trainer.turn_off_when_done, args=(made,), daemon=True).start()
+    running.join(6)
+    assert running.is_alive()
+    trainer.stop_job(home, "longer")
+    running.join(15)
+    made.server_close()
+    assert not running.is_alive()
+
+
+def test_this_pc_needs_no_link_and_the_server_starts_on_demand(home, monkeypatch):
+    port, started, detach = trainer.free_port(0), [], trainer.detach
+    trainer.write_json(home / "trainer.json", {**trainer.read_json(home / "trainer.json"), "port": port})
+    monkeypatch.setattr(trainer, "detach", lambda *a: started.append(detach(*a)) or started[-1])
+    try:
+        result = trainer.connect(home)
+        assert result["url"] == f"http://127.0.0.1:{port}" and "secret-key" not in json.dumps(result)
+        assert trainer.connect(home)["url"] == result["url"] and len(started) == 1
+        assert "/?ticket=" in trainer.monitor_url(home)
+    finally:
+        for process in started:
+            process.terminate()
+            process.wait(10)
+
+
+@pytest.mark.parametrize("host, folder", [("-oProxyCommand=x", "~/a"), ("a b", "~/a"), ("ok", "~/a;reboot"), ("ok", "$(x)"), ("ok", "-x")])
+def test_ssh_values_cannot_become_options_or_commands(tmp_path, monkeypatch, host, folder):
+    monkeypatch.setattr(trainer.subprocess, "run", lambda *a, **k: pytest.fail("실행하면 안 된다"))
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.link_ssh(tmp_path, host, folder)
+    assert caught.value.code in ("bad_host", "bad_path")
+
+
+@pytest.fixture
+def naia(server, home, tmp_path, monkeypatch):
+    """NAIA 의 API 를 진짜 학습 서버에 붙인다."""
+    pytest.importorskip("fastapi")
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.backend.server.lora_trainer_routes import register_lora_trainer_routes
+    from core.lora_trainer import remote
+
+    async def run(fn, *args):
+        return fn(*args)
+    pc = tmp_path / "pc"
+    monkeypatch.setenv("NAIA_LORA_HOME", str(pc))
+    monkeypatch.setattr(remote.trainer, "NO_WINDOW", trainer.NO_WINDOW)
+    app = FastAPI()
+    register_lora_trainer_routes(app, SimpleNamespace(), run_in_thread=run)
+    with TestClient(app) as client:
+        client.url, client.pc = f"http://127.0.0.1:{server.port}", pc
+        yield client
+
+
+def test_naia_links_sends_starts_and_opens_the_page_without_showing_the_key(naia, home):
+    api = "/api/lora-train/"
+    assert naia.get(api + "link").json()["linked"] is False
+    assert naia.post(api + "start", json={"name": "x", "dataset": "x"}).json()["code"] == "not_linked"
+    refused = naia.post(api + "link", json={"address": naia.url, "key": "wrong"})
+    assert refused.status_code == 409 and refused.json()["code"] == "unauthorized"
+    answers = [naia.post(api + "link", json={"address": naia.url, "key": "secret-key"}), naia.get(api + "link")]
+    assert answers[1].json()["kind"] == "url"
+    for index in range(3):
+        for name, data in ((f"{index}.png", trainer.fake_png(index, 64)), (f"{index}.txt", b"1girl, solo")):
+            answers.append(naia.put(api + "dataset", params={"dataset": "set", "name": name}, content=data))
+    answers.append(naia.post(api + "start", json={"name": "fromnaia", "dataset": "set", "epochs": 1, "repeats": 1}))
+    answers.append(naia.get(api + "job", params={"name": "fromnaia"}))
+    answers.append(naia.post(api + "monitor", json={}))
+    assert [a.status_code for a in answers] == [200] * len(answers), [a.text for a in answers]
+    assert "/?ticket=" in answers[-1].json()["url"]
+    assert not any("secret-key" in a.text for a in answers)
+    until(lambda: not trainer.job_state(home, "fromnaia")["active"])
+
+
+def test_naia_training_apis_are_for_this_pc_only(naia):
+    api = "/api/lora-train/"
+    for headers in ({"Host": "remote.example"}, {"Origin": "http://evil.example"}):
+        for method, path in (("GET", "link"), ("POST", "link"), ("POST", "start"), ("POST", "monitor"), ("PUT", "dataset?dataset=a&name=b.png"), ("GET", "job?name=a")):
+            assert naia.request(method, api + path, headers=headers).status_code == 403
+    assert naia.get(api + "manual", headers={"Host": "remote.example"}).status_code == 403
+    assert "trainer.py" in naia.get(api + "manual").text
+
+
+def test_time_left_counts_from_the_first_picture(tmp_path):
+    import os
+    folder = tmp_path / "output" / "sample"
+    folder.mkdir(parents=True)
+    progress = {"global_step": 10, "max_train_steps": 40}
+    assert trainer.time_left(tmp_path, {"updated_at": 1100.0}, progress) is None
+    first = folder / "a_e000000_00_1_42.png"
+    first.write_bytes(b"x")
+    os.utime(first, (1000, 1000))
+    assert trainer.time_left(tmp_path, {"updated_at": 1100.0}, progress) == 300
+    assert trainer.time_left(tmp_path, {"updated_at": 1100.0}, {**progress, "global_step": 0}) is None
+
+
+def test_every_file_of_the_kit_exists_and_the_guides_point_at_real_ones():
+    assert all((KIT / name).is_file() for name in trainer.KIT)
+    text = (KIT / "GUIDE.txt").read_text(encoding="utf-8")
+    copied = next(line for line in text.splitlines() if line.startswith("scp ") and "naia-lora-kit" in line)
+    assert set(trainer.KIT) <= set(copied.split())
+
+
+# ---- 리뷰에서 나온 결함 (2026-12-23) ----
+
+def test_a_used_name_never_touches_the_pictures_it_was_trained_on(home, tmp_path):
+    begin(home, tmp_path, "style1")
+    until(lambda: not trainer.job_state(home, "style1")["active"])
+    other = images(tmp_path / "other")
+    (other / "a0.txt").write_text("something else", encoding="utf-8")
+    for name in ("style1", "STYLE1"):
+        with pytest.raises(trainer.TrainerError) as caught:
+            trainer.import_images(home, name, other)
+        assert caught.value.code == "name_exists"
+    assert (home / "datasets" / "style1" / "a0.txt").read_text(encoding="utf-8") == "1girl, solo"
+    with pytest.raises(trainer.TrainerError):
+        trainer.drop_dataset(home, "style1")
+    trainer.put_file(home, "halfsent", "a.png", b"x")
+    trainer.drop_dataset(home, "halfsent")
+    assert not (home / "datasets" / "halfsent").exists() and (home / "datasets" / "style1").is_dir()
+
+
+def test_setup_refuses_a_folder_with_someone_elses_scripts(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    mine = tmp_path / "work" / "sd-scripts"
+    mine.mkdir(parents=True)
+    (mine / "edited.py").write_text("mine", encoding="utf-8")
+    monkeypatch.setattr(trainer, "check", lambda *a: {"checks": []})
+    monkeypatch.setattr(trainer, "resolve", lambda *a: {"models": {}, "own_env": False, "saved": {}})
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.setup(SimpleNamespace(download_models=False, host=None, port=None), tmp_path / "work")
+    assert caught.value.code == "home_in_use" and (mine / "edited.py").read_text(encoding="utf-8") == "mine"
+
+
+def test_an_unreadable_status_still_stops_with_saving(home, tmp_path, monkeypatch):
+    begin(home, tmp_path, "long3")
+    until(lambda: trainer.job_state(home, "long3")["state"] == "training")
+    read = trainer.read_json
+    monkeypatch.setattr(trainer, "read_json", lambda path, fallback=None: fallback if Path(path).name == "status.json" else read(path, fallback))
+    trainer.stop_job(home, "long3")
+    monkeypatch.setattr(trainer, "read_json", read)
+    assert not (home / "runs" / "long3" / "kill").exists()
+    until(lambda: not trainer.job_state(home, "long3")["active"])
+    assert trainer.job_state(home, "long3")["files"]
+
+
+def test_a_cut_off_upload_leaves_the_old_file(server, home):
+    import socket
+    trainer.put_file(home, "cut", "a.png", b"whole picture")
+    with socket.create_connection(("127.0.0.1", server.port)) as link:
+        link.sendall(b"PUT /datasets/cut/a.png HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret-key\r\nContent-Length: 13\r\n\r\nhalf")
+        link.shutdown(socket.SHUT_WR)
+        assert b" 422 " in link.recv(4096)
+    assert (home / "datasets" / "cut" / "a.png").read_bytes() == b"whole picture"
+
+
+def test_the_key_is_not_sent_to_another_trainer(server, tmp_path, monkeypatch):
+    from core.lora_trainer import remote
+    monkeypatch.setenv("NAIA_LORA_HOME", str(tmp_path / "pc"))
+    url, sent = f"http://127.0.0.1:{server.port}", []
+    trainer.write_json(tmp_path / "pc" / "connection.json", {"kind": "url", "url": url, "token": "for-another-one"})
+    real = remote.trainer.call
+    monkeypatch.setattr(remote.trainer, "call", lambda url, path, token="", *a, **k: sent.append(token) or real(url, path, token, *a, **k))
+    monkeypatch.setattr(remote, "wake", lambda: (_ for _ in ()).throw(remote.Error("not_started", "x", 503)))
+    with pytest.raises(remote.Error):
+        remote.job("", "a")
+    assert sent == [""]
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.link_url(tmp_path / "pc2", url, "wrong")
+    assert caught.value.code == "unauthorized"
+
+
+def test_requests_for_a_trainer_that_is_no_longer_linked_are_refused(naia, home):
+    api = "/api/lora-train/"
+    link = naia.post(api + "link", json={"address": naia.url, "key": "secret-key"}).json()["id"]
+    assert naia.put(api + "dataset", params={"dataset": "d", "name": "a.txt", "link": link}, content=b"x").status_code == 200
+    late = naia.put(api + "dataset", params={"dataset": "d", "name": "b.txt", "link": "other"}, content=b"x")
+    assert (late.status_code, late.json()["code"]) == (409, "link_changed") and not (home / "datasets" / "d" / "b.txt").exists()
+    assert naia.delete(api + "dataset", params={"dataset": "d", "link": link}).status_code == 200
+    assert not (home / "datasets" / "d").exists()
+
+
+def test_a_start_from_another_process_waits_its_turn(home, tmp_path):
+    import subprocess
+    trainer.import_images(home, "first", images(tmp_path / "src"))
+    code = ("import sys,importlib.util as u,pathlib\ns=u.spec_from_file_location('t',sys.argv[1]);t=u.module_from_spec(s);s.loader.exec_module(t)\n"
+            "with t.starting(pathlib.Path(sys.argv[2])):\n print('held',flush=True);sys.stdin.read()")
+    other = subprocess.Popen([sys.executable, "-X", "utf8", "-c", code, str(KIT / "trainer.py"), str(home)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert other.stdout.readline().startswith(b"held")
+        done = []
+        waiting = threading.Thread(target=lambda: done.append(trainer.start_job(home, {"name": "first"})))
+        waiting.start()
+        time.sleep(1)
+        assert not done and not (home / "runs" / "first").exists()
+        other.stdin.close()
+        waiting.join(10)
+        assert done
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_long_sleep_of_the_computer_does_not_turn_the_server_off(home, tmp_path, monkeypatch):
+    """절전에서 깨면 생존 신호가 한 번 낡아 보인다 - 그 한 번으로 끄지 않는다."""
+    made = trainer.make_server(home, auto_off=True)
+    made.touched -= 10_000
+    seen, off = [], []
+    monkeypatch.setattr(made, "shutdown", lambda: off.append(len(seen)))
+    monkeypatch.setattr(trainer.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(trainer, "jobs", lambda _home: seen.append(1) or [{"active": len(seen) != 3 and len(seen) < 10}])
+    trainer.turn_off_when_done(made)
+    made.server_close()
+    assert off[0] - 9 > trainer.AFTER_JOB_SEC / 2 - 2
+
+
+def test_paths_are_kept_absolute(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "ComfyUI").mkdir()
+    (tmp_path / "ComfyUI" / "main.py").write_text("", encoding="utf-8")
+    (tmp_path / "py.exe").write_text("", encoding="utf-8")
+    want = trainer.resolve(SimpleNamespace(comfy="ComfyUI", python="py.exe", models=None, loras=None, sd_scripts=None, comfy_url=None), tmp_path / "home")
+    assert Path(want["python"]) == tmp_path / "py.exe" and Path(want["loras_dir"]) == tmp_path / "ComfyUI" / "models" / "loras"
+
+
+def test_captions_refuse_two_pictures_with_one_name(tmp_path):
+    from lora_training import captions
+    source = images(tmp_path / "s", 1)
+    (source / "A0.webp").write_bytes(b"x")
+    with pytest.raises(ValueError, match="이름이 같고"):
+        captions.build(source, tmp_path / "t")

@@ -1,0 +1,121 @@
+"""NAIA 와 학습 서버(lora_training/trainer.py) 사이 - 연결, 그림 보내기, 학습 시작, 진행 화면 열기.
+
+학습 서버는 NAIA 와 따로 산다: 필요할 때 깨우고, 학습이 끝나면 스스로 꺼진다. NAIA 를 꺼도 학습은 이어진다.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+from lora_training import trainer
+
+Error = trainer.TrainerError
+SCRIPT = Path(trainer.__file__).resolve()
+_WAKE = threading.Lock()
+_seen: tuple[str, str, float] = ("", "", 0.0)
+
+
+def home() -> Path:
+    return trainer.default_home().expanduser().resolve()
+
+
+def _run(*args: str, stdin: str | None = None, seconds: int = 100) -> dict:
+    """trainer.py 를 한 번 거친다. 거기서 띄운 서버 · 터널은 NAIA 의 자식이 아니라서 NAIA 를 꺼도 남는다."""
+    try:
+        done = subprocess.run([sys.executable, "-X", "utf8", str(SCRIPT), "--home", str(home()), *args], input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=seconds, creationflags=trainer.NO_WINDOW)
+    except subprocess.TimeoutExpired as exc:
+        raise Error("not_started", "학습 서버가 제때 답하지 않았습니다.", 503) from exc
+    try:
+        result = json.loads(done.stdout)
+    except ValueError as exc:
+        raise Error("internal", "학습기 실행에 실패했습니다: " + (done.stderr.strip()[-300:] or str(done.returncode)), 500) from exc
+    if not result.get("ok"):
+        raise Error(result.get("code") or "internal", result.get("error") or "학습기 실행에 실패했습니다.", 409)
+    return result
+
+
+def _view(result: dict) -> dict:
+    return {key: result[key] for key in ("kind", "host", "url", "id", "status")}
+
+
+def _current(expect: str) -> dict:
+    link = trainer.connection(home())
+    if not link:
+        raise Error("not_linked", "연결된 학습기가 없습니다.", 409)
+    if expect and trainer.id_of(link["token"]) != expect:
+        raise Error("link_changed", "다른 학습기로 연결이 바뀌었습니다.", 409)
+    return link
+
+
+def _ask(expect: str, path: str, method: str = "GET", data: bytes | None = None, timeout: int = 60) -> tuple[dict, str]:
+    """(답, 서버 주소). 꺼졌거나 끊겼으면 깨우고 한 번 더 묻는다. expect = 창이 보고 있는 학습기 - 그새 연결이 바뀌었으면 보내지 않는다."""
+    link = _current(expect)
+    url = link.get("url") or (f"http://127.0.0.1:{trainer.load(home())['port']}" if link["kind"] == "local" else "")
+    global _seen
+    if _seen[:2] != (url, link["token"]) or time.monotonic() - _seen[2] > 10:      # 다른 서버가 그 자리를 쓰고 있으면 키를 보내지 않는다
+        if not url or not trainer.alive(url, link["token"]):
+            url = wake()["url"]
+            link = _current(expect)
+        _seen = (url, link["token"], time.monotonic())
+    try:
+        return trainer.call(url, path, link["token"], method, data, timeout), url
+    except Error as exc:
+        if exc.code != "unreachable":
+            raise
+        _seen = ("", "", 0.0)
+    url = wake()["url"]
+    return trainer.call(url, path, _current(expect)["token"], method, data, timeout), url
+
+
+def wake() -> dict:
+    with _WAKE:
+        return _view(_run("connect"))
+
+
+def linked() -> dict:
+    """지금 무엇에 연결돼 있는지(깨우지 않는다)."""
+    link = trainer.connection(home())
+    config = trainer.read_json(home() / "trainer.json") or {}
+    return {"linked": bool(link), "kind": (link or {}).get("kind", ""), "host": (link or {}).get("host", ""), "local": bool(config.get("verified")),
+            "guide": str(SCRIPT.with_name("GUIDE.txt"))}
+
+
+def link(address: str, key: str = "") -> dict:
+    address = address.strip()
+    with _WAKE:
+        if not address:
+            return _view(_run("link"))
+        if address.startswith(("http://", "https://")):
+            return _view(_run("link", "--url", address, stdin=key))
+        host = address.removeprefix("ssh ").strip()
+        trainer.ssh_command(host)
+        return _view(_run("link", "--ssh", host))
+
+
+def job(expect: str, name: str) -> dict:
+    return _ask(expect, f"/jobs/{quote(name, safe='')}", timeout=10)[0]["job"]
+
+
+def send(expect: str, dataset: str, name: str, data: bytes) -> dict:
+    return _ask(expect, f"/datasets/{quote(dataset, safe='')}/{quote(name, safe='')}", "PUT", data, 300)[0]
+
+
+def drop(expect: str, dataset: str) -> dict:
+    """보내다 만 그림을 치운다."""
+    return _ask(expect, f"/datasets/{quote(dataset, safe='')}", "DELETE", timeout=30)[0]
+
+
+def start(expect: str, params: dict) -> dict:
+    return _ask(expect, "/jobs", "POST", json.dumps(params).encode(), 120)[0]["job"]
+
+
+def monitor(expect: str = "") -> str:
+    """진행 화면 주소(한 번 쓰는 표가 붙어 있다)."""
+    answer, url = _ask(expect, "/ticket", "POST", b"{}")
+    return url + answer["path"]

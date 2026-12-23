@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoRA 학습 진행</title>
+<style>
+:root {color-scheme:dark; --bg:#12121a; --card:#1a1a26; --line:#2c2c3e; --text:#e8e8f2; --dim:#9a9ab0; --accent:#819dff; --bad:#ffb5a9; --good:#8fdcaa}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0; padding:20px; background:var(--bg); color:var(--text); font:14px/1.6 "Pretendard","Malgun Gothic",system-ui,sans-serif}
+main {max-width:1080px; margin:0 auto; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px}
+.row {display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+.grow {flex:1}
+h1 {font-size:18px; margin:0; overflow-wrap:anywhere}
+.dim {color:var(--dim)}
+button, select {font:inherit; color:var(--text); background:#232335; border:1px solid #3a3a52; border-radius:8px; padding:6px 12px}
+button {cursor:pointer}
+button:hover:not(:disabled) {border-color:var(--accent)}
+button:focus-visible, select:focus-visible {outline:2px solid var(--accent); outline-offset:1px}
+button:disabled {opacity:.5; cursor:default}
+.bar {height:10px; border-radius:5px; background:#262638; margin:16px 0 8px; overflow:hidden}
+.bar div {height:100%; width:0; background:var(--accent); transition:width .4s}
+.state {margin-top:12px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere}
+.state.bad {color:var(--bad)} .state.good {color:var(--good)}
+.view {display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:20px; margin-top:18px}
+.big {display:flex; align-items:center; justify-content:center; min-height:300px; background:#14141d; border-radius:8px; overflow:hidden; color:var(--dim); text-align:center}
+.big img {display:block; max-width:100%; max-height:70vh}
+.grid {display:grid; grid-template-columns:repeat(auto-fill,minmax(92px,1fr)); gap:8px; margin-top:8px}
+.cell {padding:0; border:2px solid transparent; background:#14141d; overflow:hidden; display:block}
+.cell img {display:block; width:100%; aspect-ratio:832/1216; object-fit:cover}
+.cell span {display:block; font-size:12px; padding:3px}
+.cell[aria-pressed=true] {border-color:var(--accent)}
+.foot {margin-top:18px; padding-top:12px; border-top:1px solid var(--line)}
+@media (max-width:720px) {.view {grid-template-columns:minmax(0,1fr)} body {padding:8px}}
+</style>
+<main>
+  <div class="row">
+    <h1 id="name">LoRA 학습</h1><span class="dim" id="about"></span><span class="grow"></span>
+    <select id="pick" aria-label="다른 학습 보기" hidden></select>
+    <button id="stop" hidden>중지하고 지금까지 저장</button>
+  </div>
+  <div id="progress" hidden>
+    <div class="bar" role="progressbar" aria-label="학습 진행률" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+    <div class="row"><span id="epoch"></span><span class="dim" id="step"></span><span class="grow"></span><span id="eta"></span></div>
+  </div>
+  <div class="state" id="state" role="status" hidden></div>
+  <div class="view" id="view" hidden>
+    <div><div class="big" id="big"></div><div class="dim" id="prompt" style="margin-top:8px;overflow-wrap:anywhere"></div></div>
+    <div><strong>에폭별 그림</strong> <span class="dim">같은 프롬프트 · 같은 시드</span><div class="grid" id="grid"></div></div>
+  </div>
+  <div class="foot dim" id="foot"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const LIVE = '이 화면을 닫아도 학습은 계속됩니다. 학습이 끝나면 서버가 자동으로 꺼집니다.';
+let shown = new URLSearchParams(location.hash.slice(1)).get('job') || '', epoch = null, drawn = '', misses = 0, timer = 0;
+
+async function ask(path, options) {
+  const response = await fetch(path, {cache: 'no-store', ...options});
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.error || '요청 실패'), {status: response.status});
+  return data;
+}
+const label = n => n ? n + ' 에폭' : '학습 전';
+function left(sec) {
+  if (sec == null) return '';
+  const min = Math.max(1, Math.round(sec / 60));
+  return '약 ' + (min >= 60 ? Math.floor(min / 60) + '시간 ' : '') + (min % 60 || min < 60 ? min % 60 + '분 ' : '') + '남음';
+}
+function say(text, kind = '') {
+  $('state').hidden = !text;
+  $('state').className = 'state ' + kind;
+  if ($('state').textContent !== text) $('state').textContent = text;
+}
+const src = (job, row) => '/jobs/' + job.name + '/samples/' + encodeURIComponent(row.name);
+
+function pictures(job) {
+  const rows = job.samples;
+  $('view').hidden = !rows.length && !(job.active && job.sample);
+  $('prompt').textContent = job.sample;
+  const key = job.name + rows.map(r => r.name).join();
+  if (key === drawn) return;
+  const last = rows.at(-1);
+  // 사람이 앞의 에폭을 골라 보고 있으면 새 그림이 와도 뺏지 않는다
+  if (!rows.some(r => r.epoch === epoch) || !drawn.startsWith(job.name) || $('grid').lastElementChild?.getAttribute('aria-pressed') === 'true') epoch = last?.epoch ?? null;
+  drawn = key;
+  $('grid').replaceChildren(...rows.map(row => {
+    const cell = document.createElement('button');
+    cell.className = 'cell';
+    cell.setAttribute('aria-pressed', row.epoch === epoch);
+    const img = document.createElement('img');
+    img.src = src(job, row); img.alt = '';
+    const text = document.createElement('span');
+    text.textContent = label(row.epoch);
+    cell.append(img, text);
+    cell.onclick = () => { epoch = row.epoch; big(job, row); for (const c of $('grid').children) c.setAttribute('aria-pressed', c === cell); };
+    return cell;
+  }));
+  const now = rows.find(r => r.epoch === epoch);
+  now ? big(job, now) : $('big').replaceChildren('첫 그림을 준비하고 있습니다.');
+}
+function big(job, row) {
+  const img = document.createElement('img');
+  img.src = src(job, row); img.alt = label(row.epoch) + ' 예시 그림';
+  $('big').replaceChildren(img);
+}
+
+const SAY = {
+  preparing: () => ['그림과 모델을 준비하고 있습니다. 몇 분 걸릴 수 있습니다.'],
+  training: job => [job.step ? '' : '학습 전 그림을 뽑고 학습을 시작합니다.'],
+  stopping: () => ['멈추는 중입니다. 지금까지의 LoRA를 저장합니다.'],
+  finished: job => ['학습이 끝났습니다. ' + (job.error ? job.error + '\n결과는 학습기 폴더의 runs/' + job.name + '/output에 있습니다.' : job.published ? 'LoRA를 ComfyUI의 loras/' + job.name + ' 폴더에 넣었습니다.' : ''), job.error ? 'bad' : 'good'],
+  stopped: job => ['중지했습니다. ' + (job.published ? '지금까지의 LoRA를 ComfyUI의 loras/' + job.name + ' 폴더에 넣었습니다.' : job.files.length ? '' : '저장된 LoRA가 없습니다.')],
+  failed: job => ['학습에 실패했습니다.\n' + job.error, 'bad'],
+  lost: job => [job.error, 'bad'],
+};
+
+function draw(status, rows) {
+  const job = rows.find(j => j.name === shown) || rows.find(j => j.active) || rows[0];
+  if (!job) { say('아직 학습한 것이 없습니다.'); return false; }
+  shown = job.name;
+  document.title = (job.active && job.steps ? Math.floor(job.step / job.steps * 100) + '% ' : '') + job.name + ' - LoRA 학습';
+  $('name').textContent = job.name;
+  $('about').textContent = [status.gpu?.name.replace('NVIDIA GeForce ', ''), '그림 ' + job.images + '장'].filter(Boolean).join(' · ');
+  $('stop').hidden = !job.active || job.state === 'stopping';
+  $('progress').hidden = !job.steps;
+  const percent = job.steps ? job.step / job.steps * 100 : 0;
+  const bar = document.querySelector('.bar');
+  bar.setAttribute('aria-valuenow', Math.round(percent));
+  bar.firstElementChild.style.width = percent + '%';
+  $('epoch').textContent = job.epoch + ' / ' + job.epochs + ' 에폭';
+  $('step').textContent = job.step.toLocaleString() + ' / ' + job.steps.toLocaleString() + ' 스텝';
+  $('eta').textContent = job.state === 'training' && job.step ? left(job.eta_sec) : '';
+  say(...SAY[job.state](job));
+  pictures(job);
+  $('pick').hidden = rows.length < 2;
+  if (document.activeElement !== $('pick')) {
+    $('pick').replaceChildren(...rows.map(j => new Option(j.name + (j.active ? ' (학습 중)' : ''), j.name, false, j.name === shown)));
+  }
+  const busy = rows.some(j => j.active);
+  $('foot').textContent = busy ? LIVE : status.auto_off ? '서버는 곧 자동으로 꺼집니다. 다시 보려면 NAIA에서 [진행 화면 열기]를 누르세요.' : '';
+  return busy;
+}
+
+async function tick() {
+  clearTimeout(timer);
+  let again = 2000;
+  try {
+    const [status, list] = await Promise.all([ask('/status'), ask('/jobs')]);
+    misses = 0;
+    // 끝났으면 더 묻지 않는다 - 묻는 동안은 서버가 스스로 꺼지지 못한다
+    if (!draw(status, list.jobs)) again = 0;
+  } catch (error) {
+    if (error.status === 401) { say('이 화면은 NAIA에서 [진행 화면 열기]를 눌러 여세요.'); again = 0; }
+    else if (++misses > 4) { $('foot').textContent = '학습 서버와 연결이 끊겼습니다. 학습은 계속되고 있을 수 있습니다. NAIA에서 [진행 화면 열기]를 누르면 다시 연결합니다.'; again = 10000; }
+  }
+  if (again) timer = setTimeout(tick, again);
+}
+$('pick').onchange = () => { shown = $('pick').value; $('pick').blur(); tick(); };
+$('stop').onclick = async () => {
+  if (!confirm('학습을 멈출까요? 지금까지의 LoRA는 저장됩니다.')) return;
+  $('stop').disabled = true;
+  try { await ask('/jobs/' + shown + '/stop', {method: 'POST', body: '{}'}); } catch (error) { say(error.message, 'bad'); }
+  $('stop').disabled = false;
+  tick();
+};
+tick();
+</script>
+</html>

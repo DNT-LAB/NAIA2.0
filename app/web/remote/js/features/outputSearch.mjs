@@ -477,6 +477,7 @@ export function createOutputSearch({
           <span class="osr-grow"></span>
           <button type="button" data-only="session" data-act="selsave" title="고른 그림을 빠른 저장 폴더로 (Ctrl+S)">저장</button>
           <button type="button" data-only="session" data-act="selsaveas" data-saveas title="고른 그림을 다른 곳에 저장">다른 이름</button>
+          <button type="button" data-act="selsend" data-sel-send hidden></button>
           <button type="button" data-act="seldelete" class="danger" title="고른 그림 삭제 (Del)">삭제</button>
           <button type="button" data-act="selclear" title="선택 해제 (Esc)">해제</button>
         </div>
@@ -1386,9 +1387,13 @@ export function createOutputSearch({
     drawSel();
     drawDetail();
   }
+  // 고른 그림을 받아 갈 창(LoRA 학습) - 그 창이 열려 있을 때만 {label, run([{name, url}])} 이 들어온다.
+  let sender = null;
   function drawSel() {
     const n = st.sel.size;
-    $('[data-selbar]').hidden = n < 2;
+    $('[data-selbar]').hidden = n < (sender ? 1 : 2);
+    $('[data-sel-send]').hidden = !sender;
+    $('[data-sel-send]').textContent = sender?.label || '';
     $('[data-selcount]').textContent = `${fmt(n)}장 선택`;
     // 전체 범위의 삭제는 이 PC 에서만 - 원격이면 단추를 그리지 않는다.
     $('[data-act="seldelete"]').hidden = !isSession() && !st.local;
@@ -1835,6 +1840,7 @@ export function createOutputSearch({
       case 'seldelete': await deleteItems(st.sel); break;
       case 'selclear': clearSel(); break;
       case 'selsave': await quicksave(chosen()); break;
+      case 'selsend': await sender?.run(chosen().map(i => ({name: st.items[i].name || '', url: st.items[i].full}))); break;
       case 'selsaveas': await sessionHand()?.saveAsPaths(chosen().map(i => st.items[i].rel)); break;
       case 'saveall': await saveAllUnsaved(); break;
       case 'zip':
@@ -2120,6 +2126,7 @@ export function createOutputSearch({
       if (lightbox.isOpen()) lightbox.setItems(lbItems(), st.items[lightbox.current() + 1]?.key);
     },
     saveShortcut,
+    setSender(next) { sender = next; drawSel(); },
     destroy() {
       destroyed = true;
       win.clearTimeout(statusTimer); win.clearTimeout(pokeTimer); win.clearTimeout(autoTimer); win.clearTimeout(recentTimer); ro?.disconnect(); lightbox.close(); host.innerHTML = '';

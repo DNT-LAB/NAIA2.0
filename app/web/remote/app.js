@@ -9304,7 +9304,7 @@ function openOutputSearch(scope = 'session') {
   if (outputSearchWindow) { outputSearchWindow.toggle(scope); return; }
   if (outputSearchLoading) return;
   // 이번 세션의 손(삭제 · 저장 · 메인에 띄우기 · 바인딩)은 히스토리 컨트롤러가 쥔다 - 그것이 뜬 뒤에 만든다.
-  outputSearchLoading = Promise.all([import('./js/features/outputSearchWindow.mjs?v=20261213-audit'), resultHistoryReady])
+  outputSearchLoading = Promise.all([import('./js/features/outputSearchWindow.mjs?v=20261223-train'), resultHistoryReady])
     .then(([{createOutputSearchWindow}]) => {
       outputSearchWindow = createOutputSearchWindow({
         document, window, showToast,
@@ -9319,6 +9319,7 @@ function openOutputSearch(scope = 'session') {
         session: resultHistory ? resultHistory.sessionActions : null,
       });
       outputSearchWindow.open(scope);
+      syncLoraTrainSender();
     })
     .catch(error => {
       console.error('Failed to open Output Search', error);
@@ -13507,28 +13508,34 @@ async function peReweightArtist({artist, weight = 1, sources = []} = {}) {
   return `${changed.join(' · ')} 의 ${name} 가중치를 ${shown} 로 바꿨습니다 - 다음 Random 부터 나갑니다`;
 }
 
-// 생성물의 학습용 general 태그를 추출하는 창은 처음 열 때 불러온다.
+// LoRA 학습 창(그림 · 캡션 준비 → 학습 서버) - 처음 열 때 불러온다.
 let loraTrainPanel = null;
 let loraTrainPanelLoading = null;
+// 학습 창이 열려 있는 동안 History 창의 고른 그림 줄에 [학습에 추가] 가 보인다.
+function syncLoraTrainSender() {
+  outputSearchWindow?.setSender(loraTrainPanel?.isOpen() ? {label: '학습에 추가', run: items => loraTrainPanel.addFromHistory(items)} : null);
+}
 function openLoraTrainTool() {
   if (loraTrainPanel) {
     loraTrainPanel.toggle();
     return;
   }
   if (loraTrainPanelLoading) return;
-  loraTrainPanelLoading = import('./js/features/loraTrainCheckPanel.mjs?v=20261216-testing')
-    .then(({createLoraTrainCheckPanel}) => {
-      loraTrainPanel = createLoraTrainCheckPanel({
+  loraTrainPanelLoading = import('./js/features/loraTrainPanel.mjs?v=20261223-train')
+    .then(({createLoraTrainPanel}) => {
+      loraTrainPanel = createLoraTrainPanel({
         document,
         window,
         showToast: (msg, type) => showToast(msg, type),
-        onStateChange: () => { if (moduleLauncherControl) moduleLauncherControl.updateState(); },
+        openUrl: openUrlInSystemBrowser,
+        pickHistory: () => { if (!outputSearchWindow) { openOutputSearch('all'); return; } outputSearchWindow.open('all'); syncLoraTrainSender(); },
+        onStateChange: () => { if (moduleLauncherControl) moduleLauncherControl.updateState(); syncLoraTrainSender(); },
       });
       return loraTrainPanel.open();
     })
     .catch(error => {
-      console.error('Failed to open LoRA caption panel', error);
-      showToast('LoRA 학습 태그 정제 창을 열지 못했습니다', 'error');
+      console.error('Failed to open LoRA training panel', error);
+      showToast('LoRA 학습 창을 열지 못했습니다', 'error');
     })
     .finally(() => { loraTrainPanelLoading = null; });
 }
@@ -13671,7 +13678,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261222-retfmt')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261223-train')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,

@@ -3,7 +3,7 @@
 // 진입로는 히스토리 칸 머리의 ↗ 하나다. 범위 [이번 세션 | 전체] 는 본문 첫 줄에 있다.
 // 떠 있는 창(draggablePanel) - 다른 창과 같은 URL(?v=)로 불러온다(다르면 창끼리 겹침 순서가 깨진다).
 import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
-import {createOutputSearch, OUTPUT_SEARCH_STYLE} from './outputSearch.mjs?v=20261213-audit';
+import {createOutputSearch, OUTPUT_SEARCH_STYLE} from './outputSearch.mjs?v=20261223-train';
 
 const STYLE = `
 .dragpanel.output-search-win .dragpanel-body {padding:0;gap:0;overflow:hidden;display:flex;flex-direction:column}
@@ -137,6 +137,8 @@ export function createOutputSearchWindow({
       show(scope || 'session');
     },
     isOpen: () => Boolean(shell?.isOpen()),
+    /** 고른 그림을 넘길 곳({label, run}) · null = 없음. 창을 연 뒤에만 뜻이 있다. */
+    setSender(next) { view?.setSender(next); },
     /** 앱의 웹소켓 알림(새 그림 · 빠짐 · 비움)을 넘겨받는다 - 창을 한 번도 안 열었으면 할 일이 없다. */
     sessionEvent(type, payload) { view?.sessionEvent(type, payload); },
     /** Ctrl+S - 앱의 단일 판정이 부른다. 이 창 안에서 눌렀으면 true. */

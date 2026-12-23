@@ -56,7 +56,7 @@ class Scene(tiny.Narrow):
     def test_a_named_character_gets_its_looks_and_the_post_loses_its_own(self):
         result = self.scene("library, reading", "Flandre Scarlet")
         person = result["cast"][0]
-        self.assertEqual((person["name"], person["in"]), ("flandre scarlet", "its own character prompt"))
+        self.assertEqual((person["name"], person["in"]), ("flandre scarlet", "its own character prompt, sent beside `prompt`"))
         self.assertIn("blonde hair", person["prompt"])
         tags = self.body(result)
         for foreign in ("black hair", "hair ornament", "holding hat", "large breasts", "glasses", "alternate costume"):
@@ -149,7 +149,7 @@ class Scene(tiny.Narrow):
 
         def fake(context, service, args, result, *rest):
             made.append(result["prompt"])
-            return {} if not args.dry_run else {"cost": {"applicable": False}}
+            return {"output": str(self.data / "made.png")} if not args.dry_run else {"cost": {"applicable": False}}
         ask = ("--mode", "NAI", "generate", "--scene", "library", "--model", "nai:NAID5F", "--count", "3")
         with patch.object(agent_cli, "generate_one", fake), patch.object(agent_cli, "keep_image", lambda *_: {}):
             self.assertIn("without dry-run", self.ok(*ask, "--dry-run")["next"])
@@ -157,7 +157,10 @@ class Scene(tiny.Narrow):
             self.assertNotIn("prompt_as_shown", self.ok(*ask, "--exclude", "rain"))   # another request
             self.ok(*ask, "--dry-run")
             self.assertTrue(self.ok(*ask, "--output", self.data / "x.png", "--width", "832")["prompt_as_shown"])
-            self.assertNotIn("prompt_as_shown", self.ok(*ask), "then a new draw")
+            done = self.ok(*ask)
+            self.assertNotIn("prompt_as_shown", done, "then a new draw")
+            self.assertEqual(done["show"]["markdown"].count((self.data / "made.png").as_posix()), 3)
+            self.assertNotIn("next", done, "nothing is left to do")
         runs = [made[at:at + 3] for at in range(0, len(made), 3)]
         self.assertEqual(runs[3], runs[4], "the last one shown")
         self.assertEqual(len({tuple(run) for run in (runs[0], runs[1], runs[3], runs[5])}), 4, "otherwise every call draws anew")

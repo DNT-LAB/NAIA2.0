@@ -39,13 +39,13 @@ _ENDINGS = ("머리카락", "머리", "눈동자", "눈", "가슴", "귀", "꼬�
 _NEAR = 15   # further down a dictionary answer only mentions the word somewhere in its description
 
 
-def _korean(context: Any, source: Any, word: str) -> list[list[tuple[str, int]]]:
+def _korean(context: Any, source: Any, word: str, limit: int | None = None) -> list[list[tuple[str, int]]]:
     """Dictionary answers (tag, posts), best first, for each way to write the word."""
     from app.backend.server.autocomplete_commands import search_kr_tags
     from core import agent_tags
     agent_tags.prepare(context, source)
     spelled = [word] + [f"{word[:-len(end)]} {end}" for end in _ENDINGS if " " not in word and word.endswith(end) and word != end]
-    return [[(str(row.get("tag") or ""), int(row.get("count") or 0)) for row in search_kr_tags(context, text, limit=_NEAR)] for text in spelled]
+    return [[(str(row.get("tag") or ""), int(row.get("count") or 0)) for row in search_kr_tags(context, text, limit=limit or _NEAR)] for text in spelled]
 
 
 def _usual(rows: list[tuple[str, int]]) -> list[str]:
@@ -59,6 +59,11 @@ def _usual(rows: list[tuple[str, int]]) -> list[str]:
 
 CLEAR = 5    # a name means its most drawn character when no other one with that name comes near it
 WHOLE = 10   # "shiroko" is first of all somebody called shiroko, then shiroko terror; but "miku" is hatsune miku
+
+
+def name_and_work(text: str) -> str:
+    """"시로코(블루 아카이브)" the way a Korean user writes `shiroko (blue archive)`: two words to look up."""
+    return re.sub(r"([^,()]*[가-힣][^,()]*)\(([^()]*)\)", r"\1, \2", text)
 
 
 def _short(name: str) -> str:
@@ -153,7 +158,7 @@ def find(context: Any, source: Any, args: Any) -> dict[str, Any]:
     from core import agent_cli
     if args.page and agent_cli.JOB is None:
         raise CharacterError("server_unavailable", "The page needs the CLI server; run the command without --page to get the list only")
-    asked, left_out = ([word.strip() for word in text.split(",") if word.strip()] for text in (args.query, args.exclude))
+    asked, left_out = ([word.strip() for word in text.split(",") if word.strip()] for text in (name_and_work(args.query), args.exclude))
     from core.agent_compose import _HEADS
     heads = [word for word in asked if word.lower() in _HEADS or word.lower() == "solo"]   # "1girl" is a gender here, not a look
     asked = [word for word in asked if word not in heads]

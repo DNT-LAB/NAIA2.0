@@ -86,6 +86,8 @@ AGENT_CLI_README = [
     "     NAIA_cli.py --mode COMFYUI workflow status            (workflow and model really sent; set-model changes them)",
     "     NAIA_cli.py search \"library, reading\"                (tag archive; ratings only with --ratings)",
     "     NAIA_cli.py event-map suggest \"library, reading\"     (find tag names; Korean words work too)",
+    "     NAIA_cli.py explore \"rain, umbrella, tiptoes\"             (your words -> tags, posts, usual scenes; Korean works too)",
+    "     NAIA_cli.py generate --scene \"\" --from r1                (draws from that result; r1.2 = its second scene)",
     "     NAIA_cli.py event-map narrow --include \"library, *solo\" --exclude \"hat\"   (posts and tags that are left)",
     "     NAIA_cli.py generate --random --query \"library\" --count 4 --output out.png --dry-run",
     "     NAIA_cli.py generate --random --include \"library, *solo\" --exclude \"hat\" --output out.png --dry-run",

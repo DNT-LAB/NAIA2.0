@@ -5,11 +5,17 @@ registered transports on a live backend, using that backend's state and credenti
 Convenience commands (all others) own a separate serverless session that starts from the
 settings the app last saved; they do not define the full feature boundary.
 
+The user only chats; these commands are yours. Never write a command, an option, a tool name or an id such as r6 in an answer, and do not
+explain how the CLI works unless they ask about the CLI. Say what you found in their language, name tags and prompt text when that helps, and
+offer to do the next step yourself ("Shall I draw the second scene?").
+
 Which command for which question:
   what does this character look like, who has blonde hair, girls of Blue Archive   characters "maiden (nikke)" | "blonde hair, small breasts"
                                                                                    (show its `picture` file in the chat)
   let me look through all of them and choose                                       characters "..." --page
   which characters did I choose there                                              characters --picked
+  how do I put this scene, pose or composition into a prompt; what goes with it    explore "비, 우산, 까치발로 서기" (the user's own words)
+  more of it, narrower; draw it                                                    explore "밤" --from r1; generate --scene "" --from r1 (or r1.2)
   what is the tag for this (Korean or English) word                                tags "도서관, 책"
   how many posts have these tags                                                   search "tag, tag"
   ideas for an outfit, pose, expression, background                                preset-sets search <word> --kind outfit
@@ -19,6 +25,8 @@ Which command for which question:
 For an image use --scene: say what the user wants, a few tags and the names. NAIA finds a real post with these tags, takes the
 looks of the person on it out, gives each character its own prompt from the character data and adds the preset. A tag list written from
 memory is worse. --prompt sends exactly your words, without the preset's artists and quality tags: only for a prompt the user dictated.
+explore turns the user's words into tags, counts the posts that have them, and lists tags to add and usual scenes. A part without a tag is
+said back: give it as a short English phrase, it is written into the prompt. Never conclude from one empty search that no tag exists.
 `options` shows and changes how --scene works, for this session. When a name fits several characters the answer is `character_unclear`
 with a numbered picture: show it, ask the user, and repeat the command with the number. --dry-run shows a prompt; the same command without
 it makes that one.
@@ -34,9 +42,9 @@ the NAIA web app.
 
 Every result names the NAIA folder it used (`profile`). See `profile` and `workflow status`
 first when a model, preset or workflow is not the expected one. Typical flow:
-  setup -> presets -> search "tag, tag" (or event-map narrow --include "tag, *tag" --exclude "tag")
-  -> generate --random --query "tag, tag" (or the same --include/--exclude) --count 4 --output out.png --dry-run -> without --dry-run
-A search or narrow result has a short name (r1); --from r1 continues it. `page` gives the user an address that shows this
+  setup -> explore "the user's words" -> generate --scene "" --from r1 --character NAME
+By hand: search "tag, tag", or event-map narrow --include "tag, *tag" --exclude "tag"; then generate --random with the same conditions.
+An explore, search or narrow result has a short name (r1); --from r1 continues it. `page` gives the user an address that shows this
 session's images. Commands run in a resident server that starts by itself; if a call is cut off, look at `jobs` and
 `session` before repeating it. Several conversations at once: give each its own --session NAME.
 Images carry their prompt, seed and model; read them back with `inspect <image>`.
@@ -168,6 +176,10 @@ def parser() -> argparse.ArgumentParser:
     workflow.add_argument("--keep-preset", action="store_true", help="set-model: leave the current preset's model as it is")
     workflow.add_argument("--force", action="store_true", help="set-model: accept a name the server does not list")
     search = commands.add_parser("search", help="Count and sample posts of the tag archive; no prompt is made. Which characters have some looks: characters")
+    explore = commands.add_parser("explore", help="From the user's words to real posts: the tags they mean, posts left, tags to add, their usual scenes")
+    explore.add_argument("query", nargs="?", default="", help="The user's own words, untranslated, one thing per comma: \"비, 우산, 까치발\"; "
+                         "an English phrase for what no tag says. With --from: what to add")
+    explore.add_argument("--limit", type=int, default=8, help="Tags to add that are shown")
     event_map = commands.add_parser("event-map", help="Tags that really occur together: find, explore and sample")
     event_map.add_argument("action", choices=EVENT_MAP_ACTIONS, nargs="?", default="state")
     event_map.add_argument("query", nargs="?", default="", help="narrow: show only remaining tags with this word; suggest: word, or several with commas (English or Korean); describe: tag")
@@ -271,18 +283,19 @@ def parser() -> argparse.ArgumentParser:
                              "exactly the shown prompts")
         composing.append(sub)
     search.add_argument("query", nargs="?", default="", help="Existing search syntax: comma AND, {a|b} OR, *exact; not ratings")
-    for sub in (*composing, search, event_map):
+    for sub in (*composing, search, event_map, explore):
         everything = sub is search
         sub.add_argument("--exclude", default="", help="Terms or tags to leave out")
         sub.add_argument("--ratings", help="Allowed ratings, e.g. g or gsqe (default: "
                                            f"{'gsqe' if everything else 'g'}). The only way to filter by rating")
         if not everything:
             sub.add_argument("--from", dest="from_result", default="", metavar="RESULT",
-                             help="Continue a result of this session (r1, from search or event-map narrow): its conditions, plus any given here")
+                             help="Continue a result of this session (r1, from explore, search or event-map narrow; r1.2: the second scene of "
+                                  "explore): its conditions, plus any given here")
         sub.add_argument("--random-seed", type=int, help="Seed Python/NumPy prompt sampling separately from image seed")
         sub.add_argument("--no-permanent-exclude", action="store_true",
                          help="Do not apply the app's standing exclusion line (reported as permanent_exclude; never applied to --parquet)")
-        if sub is not event_map:
+        if sub not in (event_map, explore):
             sub.add_argument("--parquet", action="append", default=[], help="Input parquet file or folder instead of the archive; repeatable")
         if sub is not search:
             sub.add_argument("--include", default="", help="Event map, as in the app's Draft Mode: comma list of words that must be "
@@ -293,7 +306,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 # Commands whose positional words come after the options in a JSON request.
-_POSITIONALS = {"tags": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
+_POSITIONALS = {"tags": ("query",), "explore": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
                 "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "options": ("action", "name", "value"), "jobs": ("job",),
                 "server": ("action",), "page": (), "inspect": ("image",), "wildcards": ("name",),
                 "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",), "characters": ("query",),
@@ -344,7 +357,7 @@ def _parse(argv):
         tokens.extend([str(request.pop("action", "kinds")), str(request.pop("query", ""))])
     words = [str(request.pop(key, _DEFAULT_ACTIONS.get(command, "") if key == "action" else ""))
              for key in _POSITIONALS.get(command, ())]
-    if "from" in request and command in {"random", "generate", "event-map"}:
+    if "from" in request and command in {"random", "generate", "event-map", "explore"}:
         tokens.append("--from=" + str(request.pop("from")))
     for key, value in request.items():
         if key == "input" and command in {"call", "batch"} and isinstance(value, (dict, list)):
@@ -403,17 +416,22 @@ def validate(args):
             raise CliError("invalid_arguments", "event-map narrow takes --include, not --pins, and --limit up to 200")
         if args.action != "narrow" and args.include:
             raise CliError("invalid_arguments", f"--include is for event-map narrow; event-map {args.action} takes --pins")
-    if args.command in {"search", "event-map", "wildcards"} and (not 0 <= args.limit <= 500 or getattr(args, "offset", 0) < 0):
+    if args.command == "explore":
+        if not args.query.strip() and not args.include.strip() and not args.from_result:
+            raise CliError("invalid_arguments", "explore needs the user's words, or --from a result")
+        if args.pins:
+            raise CliError("invalid_arguments", "explore takes words or --include, not --pins")
+    if args.command in {"search", "event-map", "wildcards", "explore"} and (not 0 <= args.limit <= 500 or getattr(args, "offset", 0) < 0):
         raise CliError("invalid_arguments", "--limit must be between 0 and 500 and --offset must not be negative")
-    if args.command not in {"random", "generate", "search", "event-map"}:
+    if args.command not in {"random", "generate", "search", "event-map", "explore"}:
         return
     if not args.ratings or set(args.ratings) - set("gsqe"):
         raise CliError("invalid_arguments", "--ratings must contain only g, s, q, e")
-    if args.command in {"search", "event-map"}:
+    if args.command in {"search", "event-map", "explore"}:
         return
     if args.scene is not None:
-        if given := [key for key in ("parquet", "query", "include", "pins", "from_result") if getattr(args, key)]:
-            raise CliError("invalid_arguments", f"--scene finds its posts itself; leave out --{given[0].replace('_result', '')}")
+        if given := [key for key in ("parquet", "query", "include", "pins") if getattr(args, key)]:
+            raise CliError("invalid_arguments", f"--scene finds its posts itself; leave out --{given[0]} (--from continues a result of explore)")
     elif args.character and args.command == "random":
         raise CliError("invalid_arguments", "random takes --character together with --scene")
     most = 50 if args.command == "generate" else 100
@@ -899,7 +917,7 @@ def new_output(args):
 
 # What decides which posts are drawn and what the prompt is made of them.
 _DRAWN_BY = ("mode", "preset", "scene", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
-             "no_permanent_exclude", "count", "model")
+             "no_permanent_exclude", "phrases", "count", "model")
 PREVIEW_HOURS = 6
 
 
@@ -907,7 +925,7 @@ def draw_seed(session, args):
     """(seed of the draw, key, whether it repeats a shown prompt). An agent looks at --dry-run (or random) first and then generates:
     the image has to be of the prompt that was shown. Once it is made, the same command draws anew."""
     from core.agent_compose import options
-    asked = {**{name: getattr(args, name, None) for name in _DRAWN_BY}, "options": options(session)}
+    asked = {**{name: getattr(args, name, None) or None for name in _DRAWN_BY}, "options": options(session)}
     key = hashlib.sha256(json.dumps(asked, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
     shown = (session.data.get("shown") or {}) if session is not None else {}
     if args.command == "generate" and not args.dry_run and shown.get("key") == key and 0 <= time.time() - shown["time"] < PREVIEW_HOURS * 3600:
@@ -981,6 +999,13 @@ def execute(context, source, args, secrets=(), session=None):
         return result
     if args.command == "search":
         return remember(session, args, "archive", agent_explore.search(source, args), "total")
+    if args.command == "explore":
+        from core import agent_scenes
+        result = agent_scenes.explore(context, source, args, session)
+        name = result["result"]
+        return {**result, "next": {"narrow further": f"explore \"more words\" --from {name}",
+                                   "draw": f"generate --scene \"\" --from {name} --character NAME (a scene of the list: --from {name}.2)",
+                                   "only the prompt": f"random --scene \"\" --from {name}"}, "to_user": TO_USER}
     if args.command == "event-map":
         result = agent_explore.event_map(context, source, args)
         return remember(session, args, "event_map", result, "remaining") if args.action == "narrow" else result
@@ -1019,9 +1044,8 @@ def execute(context, source, args, secrets=(), session=None):
             raise SetupRequired("asset_setup_required", "Bundled tag dictionaries are unavailable. Inspect the catalog and restore missing bundle files; preview packs do not replace dictionaries.",
                                 {"requires_user_input": True, "catalog": asset_catalog(source),
                                  "request": {"command": "tags", "query": args.query}, "submitted": False})
-        if len(words) > 1:
-            return {"queries": [{"query": word, "tags": rows} for word, rows in zip(words, found)]}
-        return {"query": args.query, "tags": found[0]}
+        rows = [{"query": word, "tags": rows, **({} if rows else near_tags(context, word))} for word, rows in zip(words if len(words) > 1 else [args.query], found)]
+        return {"queries": rows} if len(words) > 1 else rows[0]
     drawn = None
     if args.random_seed is None and (args.command == "random" or args.random or args.scene is not None):
         args.random_seed, *drawn = draw_seed(session, args)
@@ -1090,7 +1114,7 @@ def execute(context, source, args, secrets=(), session=None):
     base = {"mode": args.mode, "preset": selected, "settings": settings}
     if people:
         base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "changed", "prompt") if row.get(key)},
-                         "in": "its own character prompt" if apart else "the main prompt"} for row in people]
+                         "in": "its own character prompt, sent beside `prompt`" if apart else "the main prompt"} for row in people]
     if args.command == "generate" and args.prompt is not None:
         base["prompt_note"] = "Sent exactly as given, without the preset's artists and quality tags. --scene makes a prompt that has them."
     items = []
@@ -1132,15 +1156,39 @@ def execute(context, source, args, secrets=(), session=None):
             "shown", {"key": drawn[0], "seed": args.random_seed, "time": time.time()}))
         if made and drawn[1]:
             base["prompt_as_shown"] = True
-        elif args.command == "generate":
+        elif args.command == "generate" and not made:
             base["next"] = "The same call without dry-run makes exactly this prompt"
+            base["to_user"] = TO_USER
     if args.command == "generate":
         base.update(executed=not args.dry_run, **({"workflow": pipeline} if pipeline else {}))
         if args.dry_run:
             base["cost"] = batch_cost([item.pop("cost") for item in items])
+    files = [Path(item["output"]).as_posix() for item in items if item.get("output") and args.command == "generate" and not args.dry_run]
+    if files:
+        base["show"] = {"markdown": "\n".join(f"![image {number}](<{file}>)" for number, file in enumerate(files, 1)),
+                        "note": "Put these lines into your answer as they are: the user sees the pictures. The path as text only if they ask, "
+                                "or if your chat shows no pictures"}
+        base["to_user"] = TO_USER
     if args.count == 1:
         return {**items[0], **info, **base}
     return {**info, **base, "count": len(items), "items": items}
+
+
+# An agent that reads commands all day shows them to the user, who only chats.
+TO_USER = ("Answer in the user's language and in plain words; tags and prompt text may be named. No commands, options, tool names or ids such as r6: "
+           "call the scenes 1, 2, 3, and offer the next step yourself")
+
+
+def near_tags(context, word):
+    """For a word that is no tag: tags with one of its words, so that nobody concludes that there is nothing."""
+    from core.agent_scenes import stems
+    from app.backend.server.autocomplete_commands import search_kr_tags
+    found = {}
+    for part in stems(word)[:4]:
+        rows = [row for row in search_kr_tags(context, part, limit=40) if part in row["tag"] and row.get("cat") != "character"]
+        found.update({row["tag"]: row for row in sorted(rows, key=lambda row: -int(row.get("count") or 0))[:8]})
+    note = "No tag has this name" + (". `near` = tags with one of its words" if found else "")
+    return {**({"near": list(found)} if found else {}), "note": note + ". Look it up in the user's own words, or use explore"}
 
 
 def remember(session, args, kind, result, total):

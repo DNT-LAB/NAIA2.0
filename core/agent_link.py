@@ -17,7 +17,7 @@ from typing import Any, Callable
 import uuid
 
 # Commands that gain from a warm process. Everything else answers at once, or drives another server.
-SERVED = {"search", "event-map", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth", "setup",
+SERVED = {"search", "event-map", "explore", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth", "setup",
           "characters", "e621", "combos", "artists", "thumbs", "library"}
 LOCAL = {"jobs", "server", "page"}
 ROOT = Path(__file__).resolve().parents[1]

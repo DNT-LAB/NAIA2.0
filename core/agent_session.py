@@ -118,26 +118,38 @@ def keep_result(session: Session, args: Any, kind: str, total: int) -> str:
     if wanted.get("parquet"):
         wanted["parquet"] = [str(Path(item).expanduser().resolve()) for item in wanted["parquet"]]
     wanted = {key: value for key, value in wanted.items() if value}
+    phrases = list(getattr(args, "phrases", None) or [])   # narrowed further, still the same wish
     for row in reversed(session.data["results"]):
-        if row.get("kind") == kind and row.get("conditions") == wanted and row.get("total") == total:
+        if row.get("kind") == kind and row.get("conditions") == wanted and row.get("total") == total and (row.get("phrases") or []) == phrases:
             return row["id"]   # asked again, nothing changed
-    return session.add("results", {"kind": kind, "conditions": wanted, "total": total})
+    return session.add("results", {"kind": kind, "conditions": wanted, "total": total, **({"phrases": phrases} if phrases else {})})
 
 
 def apply_result(session: Session, args: Any) -> None:
     """--from r1: put the stored conditions under the options of this command. More terms narrow it further."""
-    row = session.get("results", args.from_result)
+    name, _, number = args.from_result.partition(".")   # r6.2: the second scene that `explore` showed for r6
+    row = session.get("results", name)
+    scenes = row.get("scenes") or []
+    if number and not (number.isdecimal() and 0 < int(number) <= len(scenes)):
+        raise SessionError("result_not_found", f"{name} has no scene {number}", {"scenes": [f"{name}.{at}" for at in range(1, len(scenes) + 1)]})
     kind, stored = row["kind"], row["conditions"]
-    if args.command == "event-map" and kind != "event_map":
-        raise SessionError("invalid_arguments", f"{row['id']} is a tag archive search; event-map narrow continues event map results")
+    if kind != "event_map" and (args.command in {"event-map", "explore"} or getattr(args, "scene", None) is not None):
+        raise SessionError("invalid_arguments", f"{row['id']} is a tag archive search; this continues results of explore or event-map narrow")
     foreign = [key for key in ("query", "parquet", "include", "persons", "pins") if key not in CONDITIONS[kind]]
-    if used := [key for key in foreign if getattr(args, key, None) and not (key == "query" and args.command == "event-map")]:
+    if used := [key for key in foreign if getattr(args, key, None) and not (key == "query" and args.command in {"event-map", "explore"})]:
         raise SessionError("invalid_arguments", f"--{used[0]} does not go with {row['id']}, which is a "
                            + ("tag archive search" if kind == "archive" else "event map result"))
     for key in ("query", "include", "exclude", "persons"):
         if key in stored:
             more = getattr(args, key, "") or ""
-            setattr(args, key, stored[key] + (", " + more if more else ""))
+            if key != "query" or args.command != "explore":
+                setattr(args, key, stored[key] + (", " + more if more else ""))
+    if number:
+        args.include = ", ".join([args.include, *("*" + tag for tag in scenes[int(number) - 1])]).strip(", ")
+    args.kept_exclude = stored.get("exclude") or ""   # already as it was meant
+    if "phrases" in row and args.command in {"random", "generate"} and args.scene is None and getattr(args, "prompt", None) is None:
+        args.scene = ""   # a result of explore is drawn the same way by every command, so that the prompt shown is the one made
+    args.phrases = list(row.get("phrases") or [])   # of the user's words, what no tag says
     if stored.get("parquet"):
         if args.parquet:
             raise SessionError("invalid_arguments", f"{row['id']} already names its parquet files")

@@ -11,6 +11,7 @@ from contextlib import suppress
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -26,9 +27,10 @@ PATIENCE = 40      # seconds a call may take before it answers "still working"; 
 MOST = 16_000      # characters of one answer; clients cut the middle out of longer ones
 ABOUT = "NAIA image app on this PC: character looks, tags, prompt ideas, image generation"
 INSTRUCTIONS = ("Tools of the NAIA image app on this PC. Characters (looks, who has these looks, who is in this work): `character`. "
-                "One call answers such a question; do not check it again with archive_posts. A Korean word to a tag: `tags`. "
-                "An image: `generate` with scene and characters; it writes the prompt from real posts, so do not write one from memory. "
-                "Generate only when the user asks for an image.")
+                "How to picture something, which tags, how many posts, which scenes there are: `explore`, with the user's own words. "
+                "An image: `generate` with scene and characters, or from a result of explore; it writes the prompt from real posts, so do not "
+                "write one from memory. Generate only when the user asks for an image. The user only chats and sees none of this: answer in their "
+                "language, without tool names, commands, options or ids. Tags and prompt text may be named.")
 
 _TEXT, _NUMBER, _YES = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
 
@@ -45,20 +47,26 @@ _FILTER = {"query": _described(_TEXT, "Comma list of tags, all must be on the po
 TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
     "character": (
         "Use FIRST for every question about characters: what one looks like (\"Maiden (NIKKE)\"), who has these looks (\"blonde hair, small "
-        "breasts\"), who is in a work (\"blue archive\"), and the prompt that draws them. Never guess looks from archive_posts. The "
+        "breasts\"), who is in a work (\"blue archive\"), and the prompt that draws them. Never guess looks from posts. The "
         "answer has a picture file with numbered thumbnails: show it in the chat when the user would like to see them.",
-        {"query": _described(_TEXT, "Comma list, all must hold: looks, a work, or one name. English or Korean"),
+        {"query": _described(_TEXT, "Comma list, all must hold: looks, a work, or one name. As the user wrote it: a Korean name stays Korean (\"로시\")"),
          "exclude": _described(_TEXT, "Comma list of looks or works to leave out"),
          "gender": _described(_TEXT, "Only these", enum=["girl", "boy", "other"]),
          "limit": _described(_NUMBER, "Characters to return (default 8, up to 50)"), "offset": _NUMBER,
          "show_page": _described(_YES, "Also open all of them in the user's browser, where they can choose. Only when they want to look through many"),
          "picked": _described(_YES, "Return the characters the user chose on the page (no query needed)")}, [], True),
-    "tags": ("Find the Danbooru tag for a word, English or Korean. Ask for several words at once.",
+    "explore": (
+        "Use FIRST for a scene, pose, composition or place: how to put it into a prompt, which tags exist, how many posts, which scenes are usual, "
+        "what to add. Turns the user's words into real tags, narrows real posts by them, and lists tags to add and numbered scenes. Narrow "
+        "further, or draw, with `from`.",
+        {"words": _described(_TEXT, "The user's own words, NOT translated, one thing per comma: \"비, 우산, 까치발로 서기\". For what `no_tag` comes back: "
+                                    "an English phrase"),
+         "from": _described(_TEXT, "Go on from a result: \"r6\", or its second scene: \"r6.2\""),
+         "exclude": _FILTER["exclude"], "ratings": _RATINGS}, [], True),
+    "tags": ("Find the Danbooru tag for single words, English or Korean. For a scene use explore.",
              {"words": _described(_TEXT, "Comma list: \"도서관, 책, 안경\""), "limit": _described(_NUMBER, "Tags per word (default 5)")}, ["words"], True),
-    "archive_posts": (
-        "Count how many Danbooru posts have these tags together, by rating. Not for questions about characters: use character.",
-        {**_FILTER, "samples": _described(_NUMBER, "Example posts to show (default 0, up to 5)")}, ["query"], True),
-    "tag_sets": ("Ready-made tag sets that go together: outfits, poses, two-person scenes, expressions, backgrounds. Use it for ideas.",
+    "tag_sets": ("Ready-made tag sets: outfits, poses, two-person scenes, expressions, backgrounds. Mostly for outfits; an id from the answer as `word` "
+                 "shows that set's tags.",
                  {"kind": _described(_TEXT, "What to look for", enum=["outfit", "event", "link", "expression", "scene"]),
                   "word": _described(_TEXT, "Tag or Korean name: \"교복\"")}, ["kind", "word"], True),
     "random_prompt": ("Write prompts from real posts that have these tags. No image is made.",
@@ -70,7 +78,8 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
         "answers with a job id: then call job, do not generate again.",
         {"scene": _described(_TEXT, "What the user asked to see, as a short comma list of tags without names and looks: \"library, reading\". "
                                     "Only what they said: "
-                                    "NAIA adds the rest from the post. Empty when they gave no wish"),
+                                    "NAIA adds the rest from the post. An English phrase for what has no tag. With `from`: only what is new"),
+         "from": _described(_TEXT, "ALWAYS give this when you used explore for the picture: \"r6\", or its second scene \"r6.2\". Its tags are kept; do not repeat them"),
          "characters": {"type": "array", "items": _TEXT, "description": "One entry per character: only the name (\"shiroko (blue archive)\") or its number "
                         "in the last character list (\"3\"). Add a look only if the user wants it different: \"rumia, black hair\". An own "
                         "character: \"girl, black hair, red eyes\""},
@@ -92,7 +101,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "show_page": _described(_YES, "Open the setup page in the user's browser"),
          "wait": _described(_YES, "Wait for the user's answer on that page")}, [], False),
     "more": (
-        "Other read-only commands of NAIA, as a list of words. [\"combos\", \"tag, tag\"] tags that go with yours; [\"artists\", \"tag\"] who draws it; "
+        "Other read-only commands of NAIA, as a list of words. [\"search\", \"tag, tag\"] posts of the whole archive; [\"artists\", \"tag\"] who draws it; "
         "[\"viewpoint\", \"--view\", \"rear\"] camera as tags; [\"e621\", \"search\", \"tail\"]; [\"event-map\", \"narrow\", \"--include\", \"library, *solo\"] "
         "tags that occur together; [\"presets\"]; [\"models\"]; [\"library\", \"list\", \"--kind\", \"character\"] what the user saved; [\"inspect\", \"file.png\"] "
         "prompt of an image. Add \"--help\" for the options of one.",
@@ -161,21 +170,25 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
                 f"--offset={_whole(given, 'offset', 0, 10**6)}", *(["--page"] if given.get("show_page") else []), "--", _query(given)]
     if tool == "tags":
         return ["tags", f"--limit={max(1, _whole(given, 'limit', 5, 20))}", "--", _query(given, "words")]
-    if tool == "archive_posts":
-        return ["search", *_options(given, "exclude", "ratings"), f"--limit={_whole(given, 'samples', 0, 5)}", "--", _query(given)]
+    if tool == "explore":
+        if not given.get("words") and not given.get("from"):
+            raise Refused("explore needs words, or from")
+        return ["explore", *_options(given, "from", "exclude", "ratings"), "--", _query(given, "words")]
+    if tool == "tag_sets" and re.fullmatch(r"[a-z]+-.+-\d+", _query(given, "word")):
+        return ["preset-sets", "text", "--id=" + _query(given, "word")]
     if tool == "tag_sets":
         return ["preset-sets", *_options(given, "kind"), "--limit=12", "--", "search", _query(given, "word")]
     if tool == "random_prompt":
         return ["random", *_options(given, "query", "exclude", "ratings", "from"), f"--count={max(1, _whole(given, 'count', 1, 10))}"]
     if tool == "generate":
-        if given.get("exact_prompt") and given.get("scene"):
-            raise Refused("Give scene, or exact_prompt when the user dictated the whole prompt; not both")
+        if given.get("exact_prompt") and (given.get("scene") or given.get("from")):
+            raise Refused("Give scene or from, or exact_prompt when the user dictated the whole prompt; not both")
         people = given.get("characters") or []
         people = [people] if isinstance(people, str) else people
-        if not any(given.get(name) for name in ("exact_prompt", "scene", "characters")) and given.get("scene") is None:
+        if not any(given.get(name) for name in ("exact_prompt", "scene", "characters", "from")) and given.get("scene") is None:
             raise Refused("generate needs scene, characters or both")
         what = [f"--prompt={given['exact_prompt']}"] if given.get("exact_prompt") else [
-            f"--scene={_query(given, 'scene')}", *_options(given, "ratings", "exclude")]
+            f"--scene={_query(given, 'scene')}", *_options(given, "ratings", "exclude", "from")]
         if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
             raise Refused("characters must be a list of names")
         output = given.get("output") or str(folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1000:03d}.png")
@@ -240,17 +253,19 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
     if tool == "more" and isinstance(result.get("presets"), list) and "items" in result:
         result.pop("items")
         result["presets"], result["total"] = result["presets"][:20], len(result["presets"])
-    if tool in {"archive_posts", "random_prompt"}:
+    if tool == "explore":
+        name = result["result"]
+        result["next"] = (f"Narrow further: explore with from \"{name}\" and more words. Draw these: generate with from \"{name}\" (or the id of the scene the user "
+                          "chose) and characters; leave scene empty, do not type the tags again")
+    if tool == "random_prompt":
         result.pop("dataset", None)
         if result.pop("continue", None) and result.get("result"):
             result["next"] = f"random_prompt with from: \"{result['result']}\""
-        if "characters_with_these_looks" in result:
-            result["characters_with_these_looks"] = {**result["characters_with_these_looks"], "more": "tool character with the same words"}
-        if result.get("counts"):
-            result["counts"] = "posts, not characters"
     if tool in {"generate", "job"} and result.get("cast"):   # the same people, with where they went
         for row in [result, *(result.get("items") or [])]:
             row.pop("characters", None)
+    if tool in {"tags", "tag_sets", "character", "random_prompt"} and "to_user" not in result:
+        result["to_user"] = "Plain words in the user's language; no tool names or ids"
     if tool in {"generate", "job"} and result.get("job") and result.get("state") != "done":
         result["next"] = "job with this id. Do not call generate again"
     return result
@@ -468,6 +483,8 @@ def serve(args: Any) -> int:
     out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")   # only the protocol writes here; stray prints go to stderr
     lines = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    # Windows: a library that looks at stdin while it loads would wait as long as this thread waits for the client's next line.
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     sys.stdin = io.StringIO("")
     protocol = Protocol(Bridge(args), out)
     threading.Thread(target=_watch, daemon=True).start()

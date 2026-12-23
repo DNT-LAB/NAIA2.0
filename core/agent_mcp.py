@@ -2,7 +2,7 @@
 
 A small local model does not remember thirty commands, so each tool is one kind of question and its description says when to
 use it. Nothing is answered here: a call becomes a CLI command for the resident server (core.agent_link), which is found or
-started anew for each call. What the CLI would have to do in its own process runs as a child process, because this one's
+started anew for each call; when NAIA's own files change, a new process takes over the answers (Handover). What the CLI would have to do in its own process runs as a child process, because this one's
 stdout belongs to the protocol. `mcp --config` prints the entry for the agent's own configuration; it is never written there.
 """
 from __future__ import annotations
@@ -413,7 +413,9 @@ class Protocol:
         self.calls: dict[Any, Call] = {}
 
     def send(self, message: dict[str, Any]) -> None:
-        data = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode("utf-8") + b"\n"
+        self.write(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode("utf-8") + b"\n")
+
+    def write(self, data: bytes) -> None:
         with self.guard, suppress(OSError, ValueError):   # the client went away
             self.out.write(data)
             self.out.flush()
@@ -476,6 +478,105 @@ class Protocol:
         return self.send({"id": identifier, "error": {"code": -32601, "message": f"No method {method}"}})
 
 
+class Successor:
+    """A process with the present code, which answers for this one."""
+
+    def __init__(self, protocol: Protocol, code: str):
+        self.protocol, self.code = protocol, code
+        self.guard, self.waiting, self.retired = threading.Lock(), [], False
+        self.process = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(agent_link.ROOT / "NAIA_cli.py"), *protocol.bridge.base, "mcp"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**os.environ, "NAIA_MCP_SUCCESSOR": "1"},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        threading.Thread(target=self._relay, daemon=True).start()
+
+    def give(self, message: dict[str, Any]) -> None:
+        with self.guard:
+            if message.get("id") is not None:
+                self.waiting.append(message["id"])
+            with suppress(OSError, ValueError):   # it ended: _relay answers
+                self.process.stdin.write(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
+                self.process.stdin.flush()
+
+    def retire(self) -> None:
+        """It ends when what it was asked is answered."""
+        with self.guard:
+            self.retired = True
+            if not self.waiting:
+                with suppress(OSError):
+                    self.process.stdin.close()
+
+    def _relay(self) -> None:
+        for line in self.process.stdout:
+            self.protocol.write(line)
+            with suppress(ValueError, AttributeError):
+                message = json.loads(line)
+                if "result" in message or "error" in message:
+                    with self.guard, suppress(ValueError):
+                        self.waiting.remove(message.get("id"))
+                    if self.retired:
+                        self.retire()
+        self.process.wait()
+        with self.guard:
+            left, self.waiting = self.waiting, []
+        for identifier in left:
+            self.protocol.send({"id": identifier, "error": {"code": -32603, "message": "NAIA's program files changed during this call and it ended "
+                                                            "without an answer. An image may still be in the making: look at `job` before you "
+                                                            "generate again."}})
+
+
+class Handover:
+    """An agent keeps this process for days, while NAIA's files may be replaced under it. It would then go on with a mixture: modules in
+    memory from before and modules it loads now from after. So from that moment on a successor with the new code answers."""
+
+    def __init__(self, protocol: Protocol):
+        self.protocol, self.code, self.successors = protocol, self._now(), []
+        self.is_one = os.environ.pop("NAIA_MCP_SUCCESSOR", None) is not None   # then the first process looks after changes
+
+    @staticmethod
+    def _now() -> str | None:
+        from core.agent_server import fingerprint
+        try:
+            return fingerprint(agent_link.ROOT)
+        except OSError:   # files are being replaced at this moment
+            return None
+
+    def take(self, message: Any) -> bool:
+        """True: a successor has it."""
+        if self.is_one or not isinstance(message, dict):
+            return False
+        method, params = message.get("method"), message.get("params")
+        if method == "notifications/cancelled":
+            asked = params.get("requestId") if isinstance(params, dict) else None
+            one = next((row for row in self.successors if asked in row.waiting), None)
+        elif method in ("tools/call", "tools/list") and message.get("id") is not None:
+            one = self._current()
+        else:
+            return False
+        if one:
+            one.give(message)
+        return one is not None
+
+    def _current(self) -> Successor | None:
+        now = self._now()
+        self.successors = [row for row in self.successors if row.process.poll() is None]
+        for row in self.successors:
+            if row.code != now and not row.retired:
+                row.retire()
+        if now == self.code:
+            return None
+        one = next((row for row in self.successors if not row.retired), None)
+        if one is None:
+            one = Successor(self.protocol, now)
+            self.successors.append(one)
+        return one
+
+    def end(self) -> None:
+        for row in self.successors:
+            with row.guard, suppress(OSError):
+                row.process.stdin.close()
+
+
 def listing() -> list[dict[str, Any]]:
     return [{"name": name, "description": about, "inputSchema": {"type": "object", "properties": takes, **({"required": needs} if needs else {}),
              "additionalProperties": False}, "annotations": {"readOnlyHint": reads, "openWorldHint": False}}
@@ -507,6 +608,7 @@ def serve(args: Any) -> int:
     os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     sys.stdin = io.StringIO("")
     protocol = Protocol(Bridge(args), out)
+    handover = Handover(protocol)
     threading.Thread(target=_watch, daemon=True).start()
     for line in lines:
         if not line.strip():
@@ -517,7 +619,8 @@ def serve(args: Any) -> int:
             protocol.send({"id": None, "error": {"code": -32700, "message": "Not JSON"}})
             continue
         for one in message if isinstance(message, list) and message else [message]:
-            protocol.take(one)
+            handover.take(one) or protocol.take(one)
+    handover.end()
     for call in list(protocol.calls.values()):   # the client is gone; a generation it asked for is still finished and saved
         if call.child is not None and not call.makes:
             with suppress(OSError):

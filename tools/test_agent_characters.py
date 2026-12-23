@@ -3,6 +3,7 @@
 The bundled character data is used as it is, so only well-known facts are expected. No download and no real engine."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import io
 import json
@@ -579,6 +580,56 @@ class Pipe(unittest.TestCase):
             self.assertEqual(json.loads(answer["content"][0]["text"])["about"]["name"], "hatsune miku")
             process.stdin.close()
             self.assertEqual(process.wait(15), 0)
+
+    def test_changed_code_is_answered_by_a_new_process(self):
+        with tempfile.TemporaryDirectory(prefix="naia-cli-mcp-test-") as folder, \
+                patch.dict(os.environ, {"NAIA_CLI_NO_SERVER": "1", "NAIA_CLI_NO_BROWSER": "1", "APPDATA": folder}):
+            code, sent = ["a"], queue.Queue()
+            out = SimpleNamespace(write=lambda data: sent.put(json.loads(data)), flush=lambda: None)
+            with patch("core.agent_server.fingerprint", lambda root: code[0]):
+                protocol = agent_mcp.Protocol(agent_mcp.Bridge(SimpleNamespace(user_data=folder, mode=None, session=None)), out)
+                hand = agent_mcp.Handover(protocol)
+                asks = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "tags", "arguments": {}}}
+                self.assertFalse(hand.take(asks), "the same code: this process answers")
+                code[0] = "b"
+                self.assertTrue(hand.take(asks))
+                answer = sent.get(timeout=30)
+                self.assertEqual((answer["id"], answer["result"]["isError"]), (1, True))
+                self.assertIn("tags needs", answer["result"]["content"][0]["text"])
+                first = hand.successors[0]
+                self.assertTrue(hand.take({**asks, "id": "two", "method": "tools/list"}))
+                self.assertEqual((sent.get(timeout=30)["id"], hand.successors), ("two", [first]), "one process for one state of the code")
+                self.assertFalse(hand.take({"id": 3, "method": "ping"}))
+                self.assertFalse(hand.take({"method": "notifications/cancelled", "params": {"requestId": 9}}))
+
+                first.waiting.append(5)   # still being answered when the code changes once more
+                self.assertTrue(hand.take({"method": "notifications/cancelled", "params": {"requestId": 5}}), "it has that call")
+                code[0] = "c"
+                self.assertTrue(hand.take({**asks, "id": 6}))
+                second = hand.successors[1]
+                self.assertEqual((sent.get(timeout=30)["id"], first.process.poll(), first.retired), (6, None, True))
+                first.waiting.remove(5)
+                first.retire()
+                self.assertEqual(first.process.wait(15), 0)
+
+                second.waiting.append(7)
+                second.process.kill()   # one this test started
+                lost = sent.get(timeout=30)
+                self.assertEqual((lost["id"], "generate again" in lost["error"]["message"]), (7, True))
+                self.assertTrue(hand.take({**asks, "id": 8}), "and the next call gets a new one")
+                self.assertEqual(sent.get(timeout=30)["id"], 8)
+                third = hand.successors[-1]
+                hand.end()
+                self.assertEqual(third.process.wait(15), 0)
+                for one in (first, second, third):
+                    one.process.stdout.close()
+                    with contextlib.suppress(OSError):
+                        one.process.stdin.close()
+                with patch.dict(os.environ, {"NAIA_MCP_SUCCESSOR": "1"}):
+                    successor = agent_mcp.Handover(protocol)
+                    self.assertNotIn("NAIA_MCP_SUCCESSOR", os.environ)
+                code[0] = "d"
+                self.assertFalse(successor.take(asks), "no chain of processes")
 
     def test_the_configuration_shows_the_tools_to_the_model_and_is_not_written(self):
         output = io.StringIO()

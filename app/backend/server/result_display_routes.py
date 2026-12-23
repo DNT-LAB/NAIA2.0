@@ -222,6 +222,21 @@ def _open_location_target(target: Path) -> Path:
 
 
 def _move_to_trash(target: Path) -> bool:
+    """그림을 휴지통으로 보낸다. 자동 태깅이 옆에 남긴 캡션(같은 이름의 .txt)도 따라간다."""
+    from core.lora_trainer import sidecar
+
+    try:
+        caption = sidecar.owned(target)
+    except Exception:   # noqa: BLE001 - 곁다리 파일이 삭제를 막으면 안 된다
+        caption = None
+    if not _trash_file(target):
+        return False
+    if caption is not None and sidecar.find(target) == caption:      # 그 사이 사용자가 메모로 바꿨으면 둔다
+        _trash_file(caption)
+    return True
+
+
+def _trash_file(target: Path) -> bool:
     """Move a file to the OS trash / Windows Recycle Bin (reversible).
 
     Returns True on success. Tries the cross-platform send2trash package first,

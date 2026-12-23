@@ -1905,7 +1905,7 @@ const resultInfoResizerReady = import('./js/features/resultInfoResizer.mjs?v=202
   .catch(error => {
     console.error('Failed to initialize result info resizer module', error);
   });
-const resultHistoryReady = import('./js/features/resultHistory.mjs?v=20261216-clearbtn')
+const resultHistoryReady = import('./js/features/resultHistory.mjs?v=20261223-shown2')
   .then(({createResultHistoryController}) => {
     resultHistory = createResultHistoryController({
       document,
@@ -13521,13 +13521,15 @@ function openLoraTrainTool() {
     return;
   }
   if (loraTrainPanelLoading) return;
-  loraTrainPanelLoading = import('./js/features/loraTrainPanel.mjs?v=20261223-train')
+  loraTrainPanelLoading = import('./js/features/loraTrainPanel.mjs?v=20261223-tags3')
     .then(({createLoraTrainPanel}) => {
       loraTrainPanel = createLoraTrainPanel({
         document,
         window,
         showToast: (msg, type) => showToast(msg, type),
         openUrl: openUrlInSystemBrowser,
+        viewer: document.getElementById('resultViewer'),
+        shownPicture: () => resultHistory?.shownPicture || null,
         pickHistory: () => { if (!outputSearchWindow) { openOutputSearch('all'); return; } outputSearchWindow.open('all'); syncLoraTrainSender(); },
         onStateChange: () => { if (moduleLauncherControl) moduleLauncherControl.updateState(); syncLoraTrainSender(); },
       });

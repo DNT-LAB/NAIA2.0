@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.1.0"
+VERSION = "0.2.1"                                   # NAIA 가 이 번호를 보고 설치된 학습기를 새 판으로 바꾼다(refresh)
 SERVICE = "naia-lora-trainer"
 PORT = 7299
 KIT = ("trainer.py", "launch.py", "monitor.html", "requirements_lock.txt", "GUIDE.txt", "MANUAL.txt")
@@ -665,7 +665,40 @@ def log_tail(run, size=4000):
             text = source.read().decode("utf-8", "replace")
     except OSError:
         return ""
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text.replace("\r\n", "\n"))      # 윈도는 줄 끝이 \r\n 이다
     return "\n".join(line.split("\r")[-1] for line in text.split("\n")).strip()
+
+
+STAGES = (("start", "학습 프로그램 켜기"), ("convert", "그림과 캡션 변환"), ("model", "ANIMA 모델 불러오기"),
+          ("sample", "학습 전 그림 뽑기"), ("train", "학습 시작"))
+BAR = re.compile(rb"\b(\d{1,9})/(\d{1,9}) \[")
+
+
+def prep_of(run, job):
+    """준비 단계 [{key, label, sec, done, total}] - sec 는 끝난 단계가 걸린 시간 또는 지금 단계가 지난 시간. 아직이면 None."""
+    seen = read_json(run / "stages.json")
+    if not isinstance(seen, dict):                     # 예전 launch.py 로 시작한 학습
+        return None
+    try:
+        with open(run / "console.log", "rb") as source:
+            text = source.read(2 << 20)
+        quiet = time.time() - (run / "console.log").stat().st_mtime
+    except OSError:
+        return None
+    stages = [row for row in STAGES if row[0] != "sample" or job.get("sample")]
+    times = {**seen, "start": job["created"]}
+    now = max((index for index, (key, _) in enumerate(stages) if key in times), default=0)
+    part = {"convert": (b"caching latents...", b"move vae to cpu"), "model": (b"Loading Anima DiT model", b"Anima DiT blocks"),
+            "sample": (b"Generating sample images at step 0", b"steps:   0%|")}.get(stages[now][0])
+    bars = BAR.findall(text.partition(part[0])[2].partition(part[1])[0]) if part else []
+    rows = []
+    for index, (key, label) in enumerate(stages):
+        begun = times.get(key)
+        ended = next((times[later] for later, _ in stages[index + 1:] if later in times), time.time())
+        done, total = map(int, bars[-1]) if index == now and bars else (0, 0)
+        rows.append({"key": key, "label": label, "sec": round(max(0, ended - begun)) if index <= now and begun else None,
+                     "done": done, "total": total})
+    return {"now": now, "stages": rows, "sec": round(max(0, time.time() - job["created"])), "quiet_sec": round(max(0, quiet))}
 
 
 def read_status(run, name):
@@ -705,7 +738,8 @@ def job_state(home, name):
     else:
         state = "stopping" if (run / "stopping").exists() else "training" if status.get("state") in ("running", "paused") else "preparing"
     progress, speed = status.get("progress") or {}, status.get("speed") or {}
-    return {"name": name, "dataset": job["dataset"], "images": job["images"], "epochs": job["epochs"], "memory": job["memory"], "created": job["created"],
+    waiting = state in ("preparing", "training") and not progress.get("global_step")
+    return {"prep": prep_of(run, job) if waiting else None, "name": name, "dataset": job["dataset"], "images": job["images"], "epochs": job["epochs"], "memory": job["memory"], "created": job["created"],
             "state": state, "active": state in ("preparing", "training", "stopping"), "error": error,
             "step": progress.get("global_step") or 0, "steps": progress.get("max_train_steps") or 0, "epoch": progress.get("epoch") or 0,
             "eta_sec": time_left(run, status, progress) or speed.get("eta_sec"), "loss": (status.get("loss") or {}).get("average"),
@@ -1027,11 +1061,36 @@ def wait_until(ready, process, log, seconds):
     raise TrainerError("not_started", "학습 서버를 켜지 못했습니다." + (f" {text}" if text else ""), 503)
 
 
+def refresh(home):
+    """이 파일이 설치된 것보다 새 판이면(NAIA 가 업데이트됐으면) 설치된 학습기를 바꾼다. 패키지는 건드리지 않는다. 서버가 꺼져 있을 때만 부른다."""
+    here = Path(__file__).resolve().parent
+    number = lambda text: tuple(map(int, re.search(r'^VERSION = "(\d+)\.(\d+)\.(\d+)"', text, re.M).groups()))
+    try:
+        if here == home.resolve() or number((home / "trainer.py").read_text(encoding="utf-8")) >= tuple(map(int, VERSION.split("."))):
+            return
+        # 판 번호가 든 trainer.py 가 도는 데 필요한 것 중 마지막 - 도중에 끊기면 다음에 다시 한다. 안내문은 열려 있어 못 바꿔도 된다
+        for name in ("launch.py", "monitor.html", "trainer.py", "GUIDE.txt", "MANUAL.txt"):
+            shutil.copyfile(here / name, home / (name + ".new"))
+            os.replace(home / (name + ".new"), home / name)
+    except (OSError, AttributeError) as exc:
+        note(f"설치된 학습기를 새 판으로 바꾸지 못했습니다: {exc}")
+
+
+def refresh_when_off(home):
+    """서버가 꺼져 있을 때만 새 판으로 바꾼다. 서버는 이 PC 의 주소(127.0.0.1)가 아닌 곳에서 돌고 있을 수도 있다."""
+    config = load(home)
+    host = config.get("host") or "127.0.0.1"
+    urls = [f"http://127.0.0.1:{config['port']}", f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{config['port']}", (read_json(home / "serving.json") or {}).get("url")]
+    if not any(url and alive(url, config["token"]) for url in dict.fromkeys(urls)):
+        refresh(home)
+
+
 def up(home):
     """이 컴퓨터의 학습 서버를 켠다(이미 켜져 있으면 그대로)."""
     config = load(home)
     url = f"http://127.0.0.1:{config['port']}"
     if not alive(url, config["token"]):
+        refresh_when_off(home)
         log = home / "serve.log"
         server = detach([config["python"], "-X", "utf8", str(home / "trainer.py"), "--home", str(home), "serve", "--auto-off"], log)
         wait_until(lambda: alive(url, config["token"]), server, log, 30)
@@ -1203,6 +1262,8 @@ def run(options):
         return check(options, home)
     if command == "setup":
         return setup(options, home)
+    if command in ("selftest", "train"):
+        refresh_when_off(home)
     if command == "selftest":
         return selftest(home, options.steps)
     if command == "train":
@@ -1245,6 +1306,8 @@ def run(options):
         print(json.dumps({"token": config["token"], "port": config["port"]}))
         return None
     server = make_server(home, options.host, options.port, options.auto_off)
+    host, port = server.server_address[:2]
+    write_json(home / "serving.json", {"url": f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}"})
     if options.auto_off:
         threading.Thread(target=turn_off_when_done, args=(server,), daemon=True).start()
     note(f"NAIA 학습 서버: http://{server.server_address[0]}:{server.server_address[1]}  (끄려면 Ctrl+C - 진행 중인 학습은 계속됩니다)")

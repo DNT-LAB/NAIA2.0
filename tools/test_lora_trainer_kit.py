@@ -22,6 +22,10 @@ p = argparse.ArgumentParser(); p.add_argument("--output_dir"); p.add_argument("-
 a, _ = p.parse_known_args()
 import fakedep
 out = Path(a.output_dir); run = out / (a.output_name + "_run")
+if "staged" in a.output_name:            # sd-scripts 의 실제 출력에서 옮긴 줄
+    print("accelerator device: cuda\\nLoading Qwen3 text encoder...\\ncaching latents...\\n\\r100%|###| 9/9 [00:01<00:00]\\nmove vae to cpu to save memory", flush=True)
+    time.sleep(3); print("Loading Anima DiT model with attn_mode=torch", flush=True)
+    print("Generating sample images at step 0\\n\\rSampling:   4%|#  | 1/24 [00:01<00:26]\\rSampling:  29%|##| 7/24 [00:06<00:15,  1.08it/s]", end="", flush=True)
 if "slowstart" in a.output_name: time.sleep(60)
 if "boom" in a.output_name: raise RuntimeError("CUDA out of memory")
 (run / "commands").mkdir(parents=True); (out / "sample").mkdir()
@@ -552,3 +556,91 @@ def test_captions_refuse_two_pictures_with_one_name(tmp_path):
     (source / "A0.webp").write_bytes(b"x")
     with pytest.raises(ValueError, match="이름이 같고"):
         captions.build(source, tmp_path / "t")
+
+
+def test_the_preparation_shows_what_it_is_doing(home, tmp_path):
+    begin(home, tmp_path, "staged_slowstart")
+    run = home / "runs" / "staged_slowstart"
+    prep = lambda: trainer.job_state(home, "staged_slowstart")["prep"]
+    key = lambda: prep() and prep()["stages"][prep()["now"]]["key"]
+    until(lambda: key() == "convert")
+    now = prep()["stages"][1]
+    assert (now["done"], now["total"]) == (9, 9)
+    until(lambda: key() == "sample")
+    state = prep()
+    assert (state["stages"][3]["done"], state["stages"][3]["total"]) == (7, 24)
+    assert [row["sec"] is None for row in state["stages"]] == [False, False, False, False, True]
+    assert state["stages"][1]["sec"] >= 2 and state["quiet_sec"] < 10
+    assert "Loading Anima DiT model" in trainer.log_tail(run)
+
+
+def test_a_job_without_stage_marks_or_already_training_has_no_preparation(home, tmp_path):
+    begin(home, tmp_path, "long2")
+    until(lambda: trainer.job_state(home, "long2")["step"])
+    assert trainer.job_state(home, "long2")["prep"] is None
+    begun = {"created": time.time(), "sample": ""}
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "console.log").write_bytes(b"")
+    assert trainer.prep_of(old, begun) is None                      # 예전 launch.py 로 시작한 학습
+    trainer.write_json(old / "stages.json", {})
+    assert [row["key"] for row in trainer.prep_of(old, begun)["stages"]] == ["start", "convert", "model", "train"]
+
+
+def test_the_log_keeps_its_lines_on_windows(tmp_path):
+    (tmp_path / "console.log").write_bytes(b"first\r\n\r 0%\r50%\x1b[A\r\nRuntimeError: CUDA out of memory\r\n")
+    assert trainer.log_tail(tmp_path).split("\n") == ["first", "50%", "RuntimeError: CUDA out of memory"]
+
+
+def test_an_updated_naia_updates_the_installed_trainer_but_never_goes_back(home):
+    mine = (KIT / "trainer.py").read_text(encoding="utf-8")
+    line = f'VERSION = "{trainer.VERSION}"'
+    assert mine.count(line) == 1
+    for name in ("GUIDE.txt", "MANUAL.txt"):
+        (home / name).write_text("old", encoding="utf-8")
+    settings = (home / "trainer.json").read_bytes()
+    for version, changed in (("0.1.0", True), ("99.0.0", False)):
+        (home / "trainer.py").write_text(mine.replace(line, f'VERSION = "{version}"'), encoding="utf-8")
+        (home / "monitor.html").write_text("old", encoding="utf-8")
+        trainer.refresh(home)
+        assert ((home / "monitor.html").read_bytes() == (KIT / "monitor.html").read_bytes()) is changed
+        assert (line in (home / "trainer.py").read_text(encoding="utf-8")) is changed
+    assert (home / "trainer.json").read_bytes() == settings and not list(home.glob("*.new"))
+
+
+def test_a_locked_guide_does_not_hold_back_the_new_version(home, monkeypatch):
+    mine = (KIT / "trainer.py").read_text(encoding="utf-8")
+    line = f'VERSION = "{trainer.VERSION}"'
+    (home / "trainer.py").write_text(mine.replace(line, 'VERSION = "0.1.0"'), encoding="utf-8")
+    real = trainer.os.replace
+
+    def locked(source, target):
+        if str(target).endswith("GUIDE.txt"):
+            raise PermissionError(5, "in use")
+        real(source, target)
+
+    monkeypatch.setattr(trainer.os, "replace", locked)
+    trainer.refresh(home)
+    assert line in (home / "trainer.py").read_text(encoding="utf-8")
+
+
+def test_a_server_on_another_address_also_counts_as_running(home, monkeypatch):
+    done = []
+    monkeypatch.setattr(trainer, "refresh", done.append)
+    monkeypatch.setattr(trainer, "alive", lambda url, _token: "100.64" in url)
+    trainer.write_json(home / "serving.json", {"url": "http://100.64.0.17:7299"})
+    trainer.refresh_when_off(home)
+    (home / "serving.json").unlink()                                # 예전 판의 서버는 이 파일을 남기지 않는다
+    trainer.write_json(home / "trainer.json", {**trainer.load(home), "host": "100.64.0.17"})
+    trainer.refresh_when_off(home)
+    assert not done
+    monkeypatch.setattr(trainer, "alive", lambda _url, _token: False)
+    trainer.refresh_when_off(home)
+    assert done == [home]
+
+
+def test_broken_progress_numbers_do_not_break_the_job_state(tmp_path):
+    trainer.write_json(tmp_path / "stages.json", {"convert": time.time()})
+    (tmp_path / "console.log").write_bytes(b"caching latents...\n" + b"9" * 4301 + b"/8 [00:02]\n 3/8 [00:02]")
+    now = trainer.prep_of(tmp_path, {"created": time.time(), "sample": ""})["stages"][1]
+    assert (now["done"], now["total"]) == (3, 8)

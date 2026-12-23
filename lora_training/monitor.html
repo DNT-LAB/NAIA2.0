@@ -22,6 +22,16 @@ button:disabled {opacity:.5; cursor:default}
 .bar div {height:100%; width:0; background:var(--accent); transition:width .4s}
 .state {margin-top:12px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere}
 .state.bad {color:var(--bad)} .state.good {color:var(--good)}
+.prep {margin-top:12px; padding:12px 14px; border:1px solid var(--line); border-radius:8px}
+.stages {display:grid; grid-template-columns:20px minmax(0,1fr) auto; gap:4px 8px; margin-top:8px}
+.stages .now {color:var(--text); font-weight:600}
+.mark {text-align:center; color:var(--good)}
+.spin {display:inline-block; width:12px; height:12px; border:2px solid #3a3a52; border-top-color:var(--accent); border-radius:50%; animation:spin 1s linear infinite}
+@keyframes spin {to {transform:rotate(360deg)}}
+.mini {height:6px; border-radius:3px; background:#262638; margin-top:4px; overflow:hidden}
+.mini div {height:100%; background:var(--accent)}
+pre {margin:8px 0 0; padding:10px 12px; max-height:200px; overflow:auto; background:#101018; border:1px solid var(--line); border-radius:8px; color:#b9b9cc;
+  font:12px/1.7 Consolas,Menlo,monospace; white-space:pre-wrap; overflow-wrap:anywhere}
 .view {display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:20px; margin-top:18px}
 .big {display:flex; align-items:center; justify-content:center; min-height:300px; background:#14141d; border-radius:8px; overflow:hidden; color:var(--dim); text-align:center}
 .big img {display:block; max-width:100%; max-height:70vh}
@@ -44,6 +54,14 @@ button:disabled {opacity:.5; cursor:default}
     <div class="row"><span id="epoch"></span><span class="dim" id="step"></span><span class="grow"></span><span id="eta"></span></div>
   </div>
   <div class="state" id="state" role="status" hidden></div>
+  <div class="prep" id="prep" hidden>
+    <div class="row"><strong>학습을 준비하고 있습니다</strong><span class="dim" id="hint"></span><span class="grow"></span><span id="elapsed"></span></div>
+    <div class="stages dim" id="stages"></div>
+  </div>
+  <div id="logbox" hidden>
+    <div class="row" style="margin-top:12px"><button id="logtoggle" aria-controls="log"></button><span class="dim" id="quiet"></span></div>
+    <pre id="log" tabindex="0" aria-label="학습 기록" hidden></pre>
+  </div>
   <div class="view" id="view" hidden>
     <div><div class="big" id="big"></div><div class="dim" id="prompt" style="margin-top:8px;overflow-wrap:anywhere"></div></div>
     <div><strong>에폭별 그림</strong> <span class="dim">같은 프롬프트 · 같은 시드</span><div class="grid" id="grid"></div></div>
@@ -72,6 +90,58 @@ function say(text, kind = '') {
   $('state').className = 'state ' + kind;
   if ($('state').textContent !== text) $('state').textContent = text;
 }
+// ── 준비 단계와 학습 기록 ── 초는 이 화면이 스스로 센다. 서버의 시계와 어긋나지 않게 '받은 값 + 받은 뒤 지난 시간' 으로
+let prep = null, got = 0, active = false, logName = '', wantLog = null;   // wantLog: 사람이 고른 접힘. null = 준비 중에만 펼친다
+const span = sec => (sec >= 60 ? Math.floor(sec / 60) + '분 ' : '') + sec % 60 + '초';
+const passed = () => Math.floor((performance.now() - got) / 1000);
+function preparing(job) {
+  prep = job.prep; got = performance.now(); active = job.active;
+  if (logName !== job.name) { logName = job.name; wantLog = null; $('log').textContent = ''; }
+  $('prep').hidden = !prep;
+  $('stages').replaceChildren(...(prep?.stages || []).flatMap((stage, index) => {
+    const state = index < prep.now ? 'done' : index === prep.now ? 'now' : '';
+    const mark = document.createElement('span'), text = document.createElement('span'), time = document.createElement('span');
+    mark.className = 'mark';
+    if (state === 'now') { const spin = document.createElement('span'); spin.className = 'spin'; mark.append(spin); }
+    else mark.textContent = state ? '✓' : '';
+    text.textContent = stage.label;
+    if (state === 'now') {
+      text.className = 'now'; time.id = 'stagetime';
+      if (stage.total) {
+        text.append(stage.key === 'model' ? '' : ' (' + stage.done + ' / ' + stage.total + ')');
+        const bar = document.createElement('div'), fill = document.createElement('div');
+        bar.className = 'mini'; fill.style.width = stage.done / stage.total * 100 + '%';
+        bar.append(fill); text.append(bar);
+      }
+    } else if (state) time.textContent = span(stage.sec || 0);
+    return [mark, text, time];
+  }));
+  $('hint').textContent = prep?.now === 0 ? '처음 켤 때는 1분 넘게 걸릴 수 있습니다.' : '';
+  $('logbox').hidden = !active && !$('log').textContent && !['failed', 'lost'].includes(job.state);
+  clock();
+}
+function clock() {
+  if (prep) {
+    $('elapsed').textContent = span(prep.sec + passed()) + ' 지남';
+    if ($('stagetime')) $('stagetime').textContent = span((prep.stages[prep.now].sec || 0) + passed());
+  }
+  const quiet = prep ? prep.quiet_sec + passed() : 0;
+  $('quiet').textContent = !prep ? '' : '마지막 기록 ' + span(quiet) + ' 전' + (quiet >= 300 ? ' · 5분 넘게 새 기록이 없습니다. 멈춘 것일 수 있습니다.' : '');
+}
+setInterval(clock, 1000);
+async function log() {
+  const open = wantLog ?? !!prep, box = $('log'), name = logName;
+  box.hidden = !open;
+  $('logtoggle').textContent = open ? '학습 기록 접기' : '학습 기록 보기';
+  $('logtoggle').setAttribute('aria-expanded', open);
+  if (!open || !name) return;
+  const text = (await ask('/jobs/' + name + '/log?size=12000')).log.split('\n').filter(line => line.trim()).slice(-40).join('\n');
+  if (name !== logName || box.textContent === text) return;
+  const end = box.scrollHeight - box.scrollTop - box.clientHeight < 30;      // 위쪽을 읽고 있으면 끌어내리지 않는다
+  box.textContent = text;
+  if (end) box.scrollTop = box.scrollHeight;
+}
+$('logtoggle').onclick = () => { wantLog = $('log').hidden; log().catch(() => {}); };
 const src = (job, row) => '/jobs/' + job.name + '/samples/' + encodeURIComponent(row.name);
 
 function pictures(job) {
@@ -131,7 +201,8 @@ function draw(status, rows) {
   $('epoch').textContent = job.epoch + ' / ' + job.epochs + ' 에폭';
   $('step').textContent = job.step.toLocaleString() + ' / ' + job.steps.toLocaleString() + ' 스텝';
   $('eta').textContent = job.state === 'training' && job.step ? left(job.eta_sec) : '';
-  say(...SAY[job.state](job));
+  say(...(job.prep ? [''] : SAY[job.state](job)));
+  preparing(job);
   pictures(job);
   $('pick').hidden = rows.length < 2;
   if (document.activeElement !== $('pick')) {
@@ -150,6 +221,7 @@ async function tick() {
     misses = 0;
     // 끝났으면 더 묻지 않는다 - 묻는 동안은 서버가 스스로 꺼지지 못한다
     if (!draw(status, list.jobs)) again = 0;
+    await log();
   } catch (error) {
     if (error.status === 401) { say('이 화면은 NAIA에서 [진행 화면 열기]를 눌러 여세요.'); again = 0; }
     else if (++misses > 4) { $('foot').textContent = '학습 서버와 연결이 끊겼습니다. 학습은 계속되고 있을 수 있습니다. NAIA에서 [진행 화면 열기]를 누르면 다시 연결합니다.'; again = 10000; }

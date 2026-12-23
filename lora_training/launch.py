@@ -24,14 +24,33 @@ def write_json(path, data):
     os.replace(temporary, path)
 
 
+# console.log 에 이 글이 나오면 그 준비 단계에 들어간 것이다(sd-scripts 의 출력 그대로)
+MARKS = (("convert", b"Loading Qwen3 text encoder"), ("model", b"Loading Anima DiT model"),
+         ("sample", b"Generating sample images at step 0"), ("train", b"steps:   0%|"))
+
+
+def mark_stages(run, seen):
+    """준비 단계에 들어간 때를 stages.json 에 적는다 - 진행 화면이 무엇을 하는 중인지 보여 준다."""
+    if "train" in seen:
+        return
+    with open(run / "console.log", "rb") as source:
+        text = source.read(2 << 20)
+    fresh = {key: time.time() for key, mark in MARKS if key not in seen and mark in text}
+    if fresh or not (run / "stages.json").exists():
+        write_json(run / "stages.json", {**seen, **fresh})
+        seen.update(fresh)
+
+
 def watch(run):
     alive, kill = run / "alive", run / "kill"
+    seen = {}
     while True:
         try:
             alive.write_text(str(time.time()), encoding="ascii")
             if kill.exists():
                 write_json(run / "exit.json", {"code": 137, "killed": True, "time": time.time()})
                 os._exit(137)
+            mark_stages(run, seen)
         except OSError:
             pass                       # 디스크가 잠깐 막혀도 학습은 이어 간다
         time.sleep(2)

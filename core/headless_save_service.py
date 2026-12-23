@@ -206,7 +206,7 @@ class HeadlessSaveService:
         folder = str(context.auto_save_state.get("quicksave_folder") or "date")
         return base / context.session_timestamp if folder == "date" else base
 
-    def quicksave_filename(self, source_name: str) -> str:
+    def quicksave_filename(self, source_name: str, caption: Path | None = None) -> str:
         """`<세션시작시간>_<원래 이름>`. 이름 규칙은 강제다(사용자 지정).
 
         같은 세션에서 같은 파일을 두 번 저장해도 덮어쓰지 않도록 번호를 붙인다.
@@ -217,7 +217,7 @@ class HeadlessSaveService:
         directory = self.quicksave_directory()
         name = f"{base}{suffix}"
         n = 2
-        while (directory / name).exists():
+        while (directory / name).exists() or not self.caption_fits(directory / name, caption):
             name = f"{base}_{n}{suffix}"
             n += 1
         return name
@@ -428,7 +428,8 @@ class HeadlessSaveService:
         source = str(getattr(item, "filepath", "") or "")
         if source and Path(source).is_file():
             src = Path(source)
-            target = directory / self.quicksave_filename(src.name)
+            caption = self.caption_of(item, src) if mode == "move" else None
+            target = directory / self.quicksave_filename(src.name, caption)
             if src.resolve() == target.resolve():
                 # 이미 그 자리다. 이동이었어도 지우면 안 된다.
                 self._remember_quicksave(item, target)
@@ -446,6 +447,7 @@ class HeadlessSaveService:
                 context.result_store.mark_saved(item, target)
             else:
                 shutil.copy2(str(src), str(target))
+            self.save_caption(item, target, source=src, mode=mode, caption=caption)
             self._note_index_saved(target)
             self._remember_quicksave(item, target)
             return {"ok": True, "path": str(target), "mode": mode,
@@ -470,10 +472,44 @@ class HeadlessSaveService:
         else:
             png_bytes, _ = result_images.history_item_png_payload(item, label=item.filename)
             target.write_bytes(png_bytes)
+        self.save_caption(item, target)
         self._note_index_saved(target)
         self._remember_quicksave(item, target)
         return {"ok": True, "path": str(target), "mode": "write",
                 "directory": str(directory)}
+
+    def caption_fits(self, image: Path, caption: Path | None = None) -> bool:
+        """이 이름으로 저장해도 캡션 파일이 다른 그림의 것 · 사용자의 TXT 와 섞이지 않는가.
+
+        자동 태깅이 꺼져 있고 함께 옮길 캡션도 없으면 늘 참이다(이름 짓기가 예전 그대로).
+        """
+        from core.lora_trainer import sidecar
+
+        return not (caption or sidecar.enabled(self.context)) or sidecar.free(image)
+
+    @staticmethod
+    def caption_of(item: Any, image: Path) -> Path | None:
+        """옮기기 전에 찾아 두는, 그림을 따라갈 캡션 파일."""
+        from core.lora_trainer import sidecar
+
+        try:
+            return sidecar.owned(image, item)
+        except Exception:   # noqa: BLE001 - 곁다리 파일이 저장을 막으면 안 된다
+            return None
+
+    def save_caption(self, item: Any, target: Path, *, source: Path | None = None, mode: str = "", caption: Path | None = None) -> None:
+        """그림 옆에 LoRA 학습용 캡션을 남긴다([자동 태깅 활성화]). 실패해도 그림 저장은 그대로 성공이다."""
+        try:
+            from core.lora_trainer import sidecar
+
+            if mode == "move" and sidecar.moved(caption, target):
+                return
+            if mode == "copy" and source is not None:
+                sidecar.copied(self.context, item, source, target)
+            else:
+                sidecar.saved(self.context, item, target)
+        except Exception as exc:   # noqa: BLE001 - 곁다리 파일이 그림 저장을 막으면 안 된다
+            print(f"[warn] lora caption not saved: {ascii(exc)}", flush=True)
 
     def _note_index_saved(self, target: Path) -> None:
         try:
@@ -719,7 +755,8 @@ class HeadlessSaveService:
             data = webp_bytes_for_disk(item)
         else:
             data, _ = result_images.history_item_png_payload(item, label=item.filename)
-        target = self._write_unique_output(directory / filename, data)
+        target = self._write_unique_output(directory / filename, data, self.caption_fits)
+        self.save_caption(item, target)
         self._note_index_saved(target)
         context.result_store.mark_saved(item, target)
         context.save_remote_ui_state()
@@ -732,11 +769,14 @@ class HeadlessSaveService:
         return (clean[:max_length].strip(" ._") or "naia-result")
 
     @staticmethod
-    def _write_unique_output(path: Path, data: bytes) -> Path:
+    def _write_unique_output(path: Path, data: bytes, fits=lambda _path: True) -> Path:
         """인코딩이 끝난 뒤 이름을 배타적으로 확보한다. 동시에 같은 이름을 고른 다른 저장은 번호를 붙인다."""
         index = 0
         while True:
             target = path if not index else path.with_name(f"{path.stem} ({index}){path.suffix}")
+            if not fits(target):
+                index += 1
+                continue
             try:
                 stream = target.open("xb")
             except FileExistsError:

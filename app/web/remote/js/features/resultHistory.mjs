@@ -1257,6 +1257,11 @@ export function createResultHistoryController({
     onSaveDirectoryState: () => viewerBindings.refresh(),
     loadResultInfo,
     get latestImagePath() { return latestImagePath; },
+    /** 지금 화면에 보이는 완성된 그림 {name, url}. 그리는 중간 그림이거나 방금 와서 아직 주소를 모르면 null - 그때 currentImagePath 는 이전 그림이다. */
+    get shownPicture() {
+      const path = preview?.classList.contains('show') && preview.dataset.source !== 'preview' ? preview.dataset.path : '';
+      return path ? {name: String(path).replace(/\\/g, '/').split('/').pop(), url: historyAssetUrl(path, 'image')} : null;
+    },
     // Ctrl+S 빠른 저장이 "지금 보고 있는 것"을 알아야 한다. 아무것도 안 골랐으면 최신 이미지다.
     get currentImagePath() {
       // Ctrl+S 는 "보고 있는 것"을 저장한다. 그러므로 화면이 진실이다 —

@@ -1,13 +1,14 @@
 """LoRA 학습 창의 API - 캡션 정제(읽기만)와 학습 서버 연결. 연결 키는 응답에 싣지 않는다."""
 import json
+import os
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from app.backend.server.install_manager_routes import _is_local_request
-from core.lora_trainer import contract, remote
+from core.lora_trainer import contract, remote, sidecar
 
 _NO_STORE = {"Cache-Control": "no-store"}
 _IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
@@ -28,6 +29,54 @@ def _same_origin(request: Request) -> bool:
         return False
 
 
+class _NoRecord(Exception):
+    """생성 기록도 캡션 파일도 없는 그림 - 화면이 그림 파일을 보내 최종 프롬프트에서 읽는다."""
+
+
+def _recorded(context, url: str) -> dict:
+    """NAIA 화면의 그림 주소 -> 그 그림의 생성 기록(이번 실행) 또는 저장할 때 남긴 캡션."""
+    from app.backend.server.result_display_routes import validate_viewer_path
+
+    parsed = urlsplit(url)
+    path, item, place = unquote(parsed.path), None, None
+    if parsed.scheme or parsed.netloc:
+        raise _NoRecord
+    if path.startswith("/api/history/image/"):
+        item = context.result_store.get_item(path.rsplit("/", 1)[1])
+        place = getattr(item, "filepath", "") or None
+    elif path.startswith("/api/viewer/image/"):
+        place = validate_viewer_path(context, path.removeprefix("/api/viewer/image/"))
+    elif path == "/api/output-index/file":
+        from core.output_index.service import output_index_service
+
+        from app.backend.server.output_index_routes import _file_id
+
+        query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        try:
+            place = output_index_service(context).checked_path(
+                int(query["row"]), _file_id(query.get("id")), int(query["epoch"]) if "epoch" in query else None)
+        except (KeyError, ValueError, HTTPException) as exc:
+            raise _NoRecord from exc
+    if item is None and place:
+        same = os.path.normcase(os.path.abspath(place))
+        item = next((row for row in context.result_store.history_snapshot()
+                     if row.filepath and os.path.normcase(os.path.abspath(row.filepath)) == same), None)
+    made = sidecar.read(place) if place else None      # 사람이 고쳤을 수 있으므로 파일이 먼저다
+    if made is None and item is not None:
+        made = contract.from_item(item)
+    elif item is not None:                            # 파일보다 이번 실행의 기록이 되살릴 태그를 더 잘 안다
+        try:
+            live = contract.from_item(item)
+        except contract.CaptionError:
+            live = {"caption": "", "removed": []}
+        known = {tag.strip().casefold() for tag in made["caption"].split(",")} | {""}
+        made["removed"] = [tag for tag in dict.fromkeys([*live["caption"].split(", "), *live["removed"], *made["removed"]])
+                           if tag.casefold() not in known]
+    if made is None:
+        raise _NoRecord
+    return made
+
+
 def _process(context, raw, media_type, bundle):
     if media_type != "application/json":
         return contract.from_image(raw)
@@ -40,12 +89,13 @@ def _process(context, raw, media_type, bundle):
             return contract.archive(body["items"])
         if not bundle and set(body) == {"prompt"} and isinstance(body["prompt"], str):
             return contract.caption(body["prompt"])
+        if not bundle and set(body) == {"source"} and isinstance(body["source"], str):
+            return _recorded(context, body["source"])
         if not bundle and set(body) == {"latest"} and body["latest"] is True:
             item = context.result_store.latest_item
             if item is None:
                 raise contract.CaptionError("최근 생성 결과가 없습니다.")
-            result = contract.from_metadata({"generation_params": item.generation_params,
-                                             "prompt_context": item.prompt_context})
+            result = contract.from_item(item)
             result["name"] = Path(item.filepath).name if item.filepath else item.filename
             return result
     raise contract.CaptionError("요청 형식을 확인해 주세요.")
@@ -69,6 +119,8 @@ def register_lora_trainer_routes(app, context, *, run_in_thread):
             data.extend(chunk)
         try:
             result = await run_in_thread(_process, context, data, media_type, bundle)
+        except _NoRecord:
+            return _error(404, "NO_RECORD", "이 그림의 생성 기록이 없습니다.")
         except contract.CaptionError as exc:
             return _error(422, "INVALID_CAPTION", str(exc))
         except contract.VocabularyError:
@@ -118,6 +170,22 @@ def register_lora_trainer_routes(app, context, *, run_in_thread):
             if not isinstance(address, str) or not isinstance(key, str):
                 raise remote.Error("bad_request", "요청 형식을 확인해 주세요.")
             return remote.link(address, key)
+        return await trainer(request, work)
+
+    @app.get("/api/lora-train/autotag")
+    async def autotag(request: Request):
+        return await trainer(request, lambda _raw: {"on": sidecar.enabled(context)})
+
+    @app.post("/api/lora-train/autotag")
+    async def set_autotag(request: Request):
+        """[자동 태깅 활성화] - 그림을 저장할 때 캡션 TXT 를 함께 남긴다."""
+        def work(raw):
+            on = _json(raw).get("on")
+            if not isinstance(on, bool):
+                raise remote.Error("bad_request", "요청 형식을 확인해 주세요.")
+            context.auto_save_state[sidecar.SETTING] = on
+            context.save_remote_ui_state()
+            return {"on": on}
         return await trainer(request, work)
 
     @app.get("/api/lora-train/manual")

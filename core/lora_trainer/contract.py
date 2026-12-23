@@ -12,6 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from core.output_index.head_reader import read_head_stream
 from core.output_index.tags import _tokens, _unweight, normalize_tag
+from core.prompt_category_annotation import PARAGRAPH_BREAK, find_main_block_start
 from utils.image_info import parse_metadata_texts
 
 # baton4ik/danbooru-tag-metadata-snapshot, 2026-04-08 (MIT).
@@ -90,8 +91,16 @@ def caption(*prompts: str) -> dict:
         raise CaptionError("긍정 프롬프트가 너무 깁니다. 65,536자까지 읽을 수 있습니다.")
     if not any(p.strip() for p in prompts):
         raise CaptionError("긍정 프롬프트를 찾지 못했습니다. 원본 생성물이나 텍스트를 넣어 주세요.")
+    tags, rest = _scan(prompts)
+    if not tags:
+        raise CaptionError("학습에 쓸 general 태그가 없습니다.")
+    return {"ok": True, "caption": ", ".join(tags.values()), "count": len(tags), "removed": list(rest), "basis": "final"}
+
+
+def _scan(prompts) -> tuple[dict, dict]:
+    """(general 태그, 그 밖의 말). 음수 가중치 · 주석 · 와일드카드는 어느 쪽에도 없다."""
     known = vocabulary()
-    tags = {}
+    tags, rest = {}, {}
     for prompt in prompts:
         positive = _STOP.split(prompt, maxsplit=1)[0]
         lines = [line for line in positive.splitlines() if not line.lstrip().startswith("#")]
@@ -105,9 +114,11 @@ def caption(*prompts: str) -> dict:
                 key = "_".join(_unweight(raw).split())
             if key in known and key not in _SKIP:
                 tags[key] = normalize_tag(key)
-    if not tags:
-        raise CaptionError("학습에 쓸 general 태그가 없습니다.")
-    return {"ok": True, "caption": ", ".join(tags.values()), "count": len(tags)}
+            else:
+                name = normalize_tag(_unweight(raw))
+                if name and len(name) <= 200 and re.search(r"[^\W\d_]", name):
+                    rest[name] = True
+    return tags, rest
 
 
 def _text(*values) -> str:
@@ -116,6 +127,51 @@ def _text(*values) -> str:
 
 def _mapping(value) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def random_block(raw) -> str | None:
+    """입력창 원문에서 랜덤 프롬프트 단락. 표식(#랜덤프롬프트 · 카테고리 주석)이 없으면 None."""
+    if not isinstance(raw, str) or len(raw) > MAX_TEXT:
+        return None
+    raw = raw.replace("\r\n", "\n")
+    start = find_main_block_start(raw)
+    if start < 0:
+        return None
+    end = raw.find(PARAGRAPH_BREAK, start)
+    # 프리픽스에서 연 음수 묶음이 여기까지 이어질 수 있다 - 전체에서 가린 뒤 자른다(글자 수는 그대로)
+    shown = "".join(old if old == "\n" else new for old, new in zip(raw, _positive_groups(raw)))
+    return shown[start:len(raw) if end < 0 else end]
+
+
+def from_item(item) -> dict:
+    """생성 기록의 캡션."""
+    return from_metadata({"generation_params": _mapping(getattr(item, "generation_params", None)), "prompt_context": getattr(item, "prompt_context", None)})
+
+
+def _random_only(params: dict, whole: dict) -> dict:
+    """프리셋이 앞뒤에 붙인 태그는 빼고(removed) 랜덤 프롬프트에서 온 것만 남긴다(사용자 지정 2026-12-23)."""
+    block = random_block(params.get("_raw_input"))
+    if block is None:                                  # 직접 적은 프롬프트
+        return whole
+    from core.prompt_processor import ALL_PERSON_TAGS  # 파이프라인이 1girl 같은 인물 태그를 프리픽스 앞으로 옮긴다
+
+    everything = whole["caption"].split(", ")
+    # 원문에 있어도 실제로 쓴 프롬프트에 없는 태그는 그림에 쓰이지 않은 것이다. 쉼표를 빠뜨려 옆 태그와 붙은 것은 쓰인 것이다
+    used = ", ".join(everything + whole["removed"])
+    names = [tag for tag in _scan([block])[0].values() if tag in used]
+    if not names and "__" in block:                    # 와일드카드만 쓴 생성 - 무엇이 나왔는지는 최종 프롬프트에만 있다
+        return whole
+    slots = _executed_characters(params)
+    people = _scan(slots)[0].values() if slots else ()
+    kept = list(dict.fromkeys([tag for tag in everything if tag in ALL_PERSON_TAGS] + names + list(people)))
+    known = set(kept)                                  # 비어 있을 수 있다 - 프리셋 태그로 채우지 않고 '캡션 없음' 으로 둔다
+    return {"ok": True, "caption": ", ".join(kept), "count": len(kept),
+            "removed": [tag for tag in everything + whole["removed"] if tag not in known], "basis": "random"}
+
+
+def _executed_characters(params: dict) -> list[str]:
+    slots = params.get("_executed_characters")
+    return [slot for slot in slots if isinstance(slot, str)] if isinstance(slots, list) else []
 
 
 def from_metadata(meta: dict) -> dict:
@@ -135,7 +191,7 @@ def from_metadata(meta: dict) -> dict:
             if obj.get("active") is not False:
                 fields.append(_text(slot, obj.get("char_caption"), obj.get("prompt")))
         break
-    return caption(*fields)
+    return _random_only(params, caption(*fields))
 
 
 def from_image(data: bytes) -> dict:

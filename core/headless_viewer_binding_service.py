@@ -184,7 +184,9 @@ class HeadlessViewerBindingService:
             if plain.exists() and src.resolve() == plain.resolve():
                 self.context.result_store.remember_saved_path(item, plain)
                 return {"ok": True, "path": str(plain), "mode": "noop"}
-            target = self._unique(plain)
+            saver = self.context._save_service()
+            caption = saver.caption_of(item, src) if action == ACTION_MOVE else None
+            target = self._unique(plain, lambda path: saver.caption_fits(path, caption))
             if action == ACTION_MOVE:
                 shutil.move(str(src), str(target))
                 self._note_index_change(target, source=src)
@@ -195,6 +197,7 @@ class HeadlessViewerBindingService:
                 shutil.copy2(str(src), str(target))
                 self._note_index_change(target)
                 self.context.result_store.remember_saved_path(item, target)
+            saver.save_caption(item, target, source=src, mode="move" if action == ACTION_MOVE else "copy", caption=caption)
             return {"ok": True, "path": str(target), "mode": action}
 
         # 디스크에 원본이 없다 — 메모리에서 쓴다. `move` 는 옮길 것이 없으니 쓰기와 같다.
@@ -204,8 +207,10 @@ class HeadlessViewerBindingService:
         stem = Path(name).stem or "image"
         image_bytes, media_type = result_images.history_item_image_payload(item)
         suffix = ".webp" if "webp" in str(media_type) else ".png"
-        target = self._unique(dest_dir / f"{stem}{suffix}")
+        saver = self.context._save_service()
+        target = self._unique(dest_dir / f"{stem}{suffix}", saver.caption_fits)
         target.write_bytes(image_bytes)
+        saver.save_caption(item, target)
         self._note_index_change(target)
         if action == ACTION_MOVE:
             # 여기서도 항목이 새 파일을 가리켜야 디스크에 원본이 있던 경우와 같아진다.
@@ -236,14 +241,14 @@ class HeadlessViewerBindingService:
         self.context.result_store.mark_saved(item, target)
 
     @staticmethod
-    def _unique(path: Path) -> Path:
+    def _unique(path: Path, fits=lambda _path: True) -> Path:
         """같은 이름이 있으면 덮어쓰지 않고 번호를 붙인다."""
-        if not path.exists():
+        if not path.exists() and fits(path):
             return path
         stem, suffix, parent = path.stem, path.suffix, path.parent
         n = 2
         while True:
             candidate = parent / f"{stem}_{n}{suffix}"
-            if not candidate.exists():
+            if not candidate.exists() and fits(candidate):
                 return candidate
             n += 1

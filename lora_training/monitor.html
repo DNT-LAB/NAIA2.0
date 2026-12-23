@@ -179,7 +179,7 @@ const SAY = {
   preparing: () => ['그림과 모델을 준비하고 있습니다. 몇 분 걸릴 수 있습니다.'],
   training: job => [job.step ? '' : '학습 전 그림을 뽑고 학습을 시작합니다.'],
   stopping: () => ['멈추는 중입니다. 지금까지의 LoRA를 저장합니다.'],
-  finished: job => ['학습이 끝났습니다. ' + (job.error ? job.error + '\n결과는 학습기 폴더의 runs/' + job.name + '/output에 있습니다.' : job.published ? 'LoRA를 ComfyUI의 loras/' + job.name + ' 폴더에 넣었습니다.' : ''), job.error ? 'bad' : 'good'],
+  finished: job => ['학습이 끝났습니다. ' + (job.error ? job.error + '\n결과는 학습기 폴더의 runs/' + job.name + '/output에 있습니다.' : job.published ? 'LoRA를 ComfyUI의 loras/' + job.name + ' 폴더에 넣었습니다. LoRA 목록에서 바로 쓸 수 있습니다.' : '결과는 학습기 폴더의 runs/' + job.name + '/output에 있습니다.'), job.error ? 'bad' : 'good'],
   stopped: job => ['중지했습니다. ' + (job.published ? '지금까지의 LoRA를 ComfyUI의 loras/' + job.name + ' 폴더에 넣었습니다.' : job.files.length ? '' : '저장된 LoRA가 없습니다.')],
   failed: job => ['학습에 실패했습니다.\n' + job.error, 'bad'],
   lost: job => [job.error, 'bad'],
@@ -191,7 +191,7 @@ function draw(status, rows) {
   shown = job.name;
   document.title = (job.active && job.steps ? Math.floor(job.step / job.steps * 100) + '% ' : '') + job.name + ' - LoRA 학습';
   $('name').textContent = job.name;
-  $('about').textContent = [status.gpu?.name.replace('NVIDIA GeForce ', ''), '그림 ' + job.images + '장'].filter(Boolean).join(' · ');
+  $('about').textContent = [status.gpu?.name.replace('NVIDIA GeForce ', ''), '그림 ' + job.images + '장', job.settings && '반복 ' + job.settings.repeats + ' · 배치 ' + job.settings.batch + ' · 학습률 ' + job.settings.learning_rate.toExponential() + ' · 랭크 ' + job.settings.dim].filter(Boolean).join(' · ');
   $('stop').hidden = !job.active || job.state === 'stopping';
   $('progress').hidden = !job.steps;
   const percent = job.steps ? job.step / job.steps * 100 : 0;

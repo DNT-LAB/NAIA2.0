@@ -392,16 +392,21 @@ def test_naia_links_sends_starts_and_opens_the_page_without_showing_the_key(naia
     answers.append(naia.post(api + "start", json={"name": "fromnaia", "dataset": "set", "epochs": 1, "repeats": 1}))
     answers.append(naia.get(api + "job", params={"name": "fromnaia"}))
     answers.append(naia.post(api + "monitor", json={}))
+    until(lambda: not trainer.job_state(home, "fromnaia")["active"])
+    got = naia.get(api + "file", params={"name": "fromnaia"})                # 원격 결과를 이 PC 로 받는다
+    assert got.content == b"lora" and 'filename="fromnaia.safetensors"' in got.headers["content-disposition"], got.text
+    assert naia.get(api + "file", params={"name": "nothing"}).status_code == 404
+    assert naia.post(api + "open-folder", params={"name": "fromnaia"}).json()["code"] == "not_here"
     assert [a.status_code for a in answers] == [200] * len(answers), [a.text for a in answers]
     assert "/?ticket=" in answers[-1].json()["url"]
     assert not any("secret-key" in a.text for a in answers)
-    until(lambda: not trainer.job_state(home, "fromnaia")["active"])
 
 
 def test_naia_training_apis_are_for_this_pc_only(naia):
     api = "/api/lora-train/"
     for headers in ({"Host": "remote.example"}, {"Origin": "http://evil.example"}):
-        for method, path in (("GET", "link"), ("POST", "link"), ("POST", "start"), ("POST", "monitor"), ("PUT", "dataset?dataset=a&name=b.png"), ("GET", "job?name=a")):
+        for method, path in (("GET", "link"), ("POST", "link"), ("POST", "start"), ("POST", "monitor"), ("PUT", "dataset?dataset=a&name=b.png"), ("GET", "job?name=a"),
+                             ("GET", "file?name=a"), ("POST", "open-folder?name=a")):
             assert naia.request(method, api + path, headers=headers).status_code == 403
     assert naia.get(api + "manual", headers={"Host": "remote.example"}).status_code == 403
     assert "trainer.py" in naia.get(api + "manual").text
@@ -644,3 +649,87 @@ def test_broken_progress_numbers_do_not_break_the_job_state(tmp_path):
     (tmp_path / "console.log").write_bytes(b"caching latents...\n" + b"9" * 4301 + b"/8 [00:02]\n 3/8 [00:02]")
     now = trainer.prep_of(tmp_path, {"created": time.time(), "sample": ""})["stages"][1]
     assert (now["done"], now["total"]) == (3, 8)
+
+
+def test_settings_reach_kohya_and_the_defaults_stay_what_was_tried(home, tmp_path):
+    def made(name, **extra):
+        job = begin(home, tmp_path, name, **extra)
+        until(lambda: not trainer.job_state(home, name)["active"])
+        run = home / "runs" / name
+        return job, json.loads((run / "job.json").read_text(encoding="utf-8"))["args"], (run / "dataset.toml").read_text(encoding="utf-8")
+    _, args, toml = made("plain")
+    for arg in ("--network_dim=16", "--network_alpha=8", "--save_every_n_epochs=1", "--seed=42", "--max_train_epochs=12"):
+        assert arg in args
+    assert float(next(a for a in args if a.startswith("--learning_rate=")).split("=")[1]) == 5e-5
+    assert "batch_size = 2\n" in toml and "num_repeats = 5\n" in toml
+    job, args, toml = made("tuned", batch=4, learning_rate=1e-4, dim=32, alpha=16, save_every=2, seed=0, repeats=8)
+    for arg in ("--network_dim=32", "--network_alpha=16", "--save_every_n_epochs=2", "--seed=0", "--learning_rate=0.0001"):
+        assert arg in args
+    assert "batch_size = 4\n" in toml and "num_repeats = 8\n" in toml
+    assert job["settings"] == {"epochs": 12, "repeats": 8, "batch": 4, "learning_rate": 1e-4, "dim": 32, "alpha": 16, "save_every": 2, "seed": 0, "memory": "save"}
+
+
+@pytest.mark.parametrize("change", [{"batch": 0}, {"batch": 9}, {"batch": 2.5}, {"dim": 0}, {"alpha": 129}, {"seed": -1}, {"seed": 2 ** 32}, {"save_every": 0},
+                                    {"learning_rate": 0}, {"learning_rate": 1}, {"learning_rate": "5e-5"}, {"learning_rate": True}, {"learning_rate": float("nan")}])
+def test_settings_out_of_range_are_refused(home, tmp_path, change):
+    with pytest.raises(trainer.TrainerError) as caught:
+        begin(home, tmp_path, "bad", **change)
+    assert caught.value.code == "bad_value" and not (home / "runs" / "bad").exists()
+
+
+def test_a_bigger_batch_never_picks_the_fast_mode_by_itself(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(trainer, "gpu_info", lambda: [{"name": "Fake", "total_mb": 24000, "free_mb": 23900, "driver": "1"}])
+    assert begin(home, tmp_path, "big", batch=3)["memory"] == "save"
+
+
+def test_the_command_line_takes_the_same_settings(home, tmp_path, monkeypatch):
+    sent = {}
+    monkeypatch.setattr(trainer, "refresh_when_off", lambda home: None)
+    monkeypatch.setattr(trainer, "start_job", lambda home, params: sent.update(params))
+    trainer.run(trainer.parser().parse_args(["--home", str(home), "train", "--name", "cli", "--images", str(images(tmp_path / "cli")), "--batch", "3", "--learning-rate", "1e-4", "--save-every", "2"]))
+    assert {**trainer.DEFAULTS, "batch": 3, "learning_rate": 1e-4, "save_every": 2}.items() <= sent.items()
+
+
+def test_the_window_starts_from_the_same_defaults():
+    import re
+    text = (KIT.parent / "app/web/remote/js/features/loraTrainPanel.mjs").read_text(encoding="utf-8")
+    line = re.search(r"const DEFAULTS = (\{.*?\});", text)[1]
+    assert json.loads(re.sub(r"(\w+):", r'"\1":', line).replace("'", '"')) == trainer.DEFAULTS
+    for key, (low, high) in trainer.LIMITS.items():
+        assert re.search(rf'data-{key} type="number" min="{low}" max="{high}" value="{trainer.DEFAULTS[key]}"', text), key
+
+
+def test_the_folder_opens_only_after_a_whole_training_that_asked_for_it(tmp_path, monkeypatch):
+    from lora_training import launch
+    opened = []
+    monkeypatch.setattr(launch, "open_folder", opened.append)
+    run, loras = tmp_path / "run", tmp_path / "loras" / "x"
+    (run / "output").mkdir(parents=True)
+
+    def done(**job):
+        trainer.write_json(run / "job.json", {"name": "x", "publish_dir": str(loras), "open_folder": True, **job})
+        opened.clear()
+        launch.open_when_done(run)
+        return opened
+    (run / "output" / "x-step5.safetensors").write_bytes(b"part")
+    assert done() == []                                  # 중지한 학습
+    (run / "output" / "x.safetensors").write_bytes(b"lora")
+    assert done() == [run / "output"]                    # ComfyUI 에 넣지 못했으면 학습기의 폴더
+    loras.mkdir(parents=True)
+    (loras / "x.safetensors").write_bytes(b"lora")
+    assert done() == [loras]
+    assert done(open_folder=False) == []
+
+
+def test_the_result_folder_opens_from_naia_on_this_pc(home, monkeypatch):
+    from core.lora_trainer import remote
+    opened = []
+    monkeypatch.setenv("NAIA_LORA_HOME", str(home))
+    monkeypatch.setattr(remote.launch, "open_folder", opened.append)
+    (home / "runs" / "x" / "output").mkdir(parents=True)
+    with pytest.raises(remote.Error) as caught:
+        remote.open_result("", "x")
+    assert caught.value.code == "not_found"
+    trainer.write_json(home / "runs" / "x" / "job.json", {"name": "x", "publish_dir": "", "dataset": "x", "images": 1, "epochs": 1, "memory": "save", "created": 0})
+    remote.open_result("", "x")
+    assert opened == [home / "runs" / "x" / "output"]

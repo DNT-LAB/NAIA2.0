@@ -13521,7 +13521,7 @@ function openLoraTrainTool() {
     return;
   }
   if (loraTrainPanelLoading) return;
-  loraTrainPanelLoading = import('./js/features/loraTrainPanel.mjs?v=20261223-tags3')
+  loraTrainPanelLoading = import('./js/features/loraTrainPanel.mjs?v=20261223-settings')
     .then(({createLoraTrainPanel}) => {
       loraTrainPanel = createLoraTrainPanel({
         document,

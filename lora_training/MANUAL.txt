@@ -57,6 +57,8 @@ python trainer.py open
 python trainer.py stop my_style
 ```
 
+그림이 15장 이하면 `--repeats 8`, 61장 이상이면 `--repeats 3`을 권합니다(기본 5). 배치 · 학습률 · 랭크 같은 나머지 값은 `python trainer.py train --help`에 있습니다.
+
 `open`은 NAIA가 있는 PC에서 실행합니다. 진행 화면을 브라우저로 엽니다. 에폭마다 나온 예시 그림도 볼 수 있습니다.
 완성된 LoRA는 ComfyUI의 `models/loras/my_style` 폴더에 들어갑니다.
 

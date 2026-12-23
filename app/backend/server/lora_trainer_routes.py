@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.backend.server.install_manager_routes import _is_local_request
 from core.lora_trainer import contract, remote, sidecar
@@ -209,6 +209,29 @@ def register_lora_trainer_routes(app, context, *, run_in_thread):
     @app.post("/api/lora-train/start")
     async def start(request: Request, link: str = ""):
         return await trainer(request, lambda raw: {"job": remote.start(link, _json(raw))})
+
+    @app.post("/api/lora-train/open-folder")
+    async def open_folder(request: Request, name: str, link: str = ""):
+        return await trainer(request, lambda _raw: remote.open_result(link, name))
+
+    @app.get("/api/lora-train/file")
+    async def file(request: Request, name: str, link: str = ""):
+        """원격 학습기의 마지막 LoRA 를 브라우저로 내려받는다."""
+        if not _is_local_request(request) or not _same_origin(request):
+            return _error(403, "LOCAL_ONLY", "NAIA를 실행한 PC에서 같은 주소로 열어 주세요.")
+        try:
+            filename, size, source = await run_in_thread(remote.open_file, link, name)
+        except remote.Error as exc:
+            return _error(exc.status if 400 <= exc.status < 600 else 502, exc.code, exc.message)
+
+        def chunks():
+            with source:
+                while chunk := source.read(1 << 20):
+                    yield chunk
+
+        return StreamingResponse(chunks(), media_type="application/octet-stream", headers={
+            **_NO_STORE, "Content-Disposition": f'attachment; filename="{filename}"', **({"Content-Length": size} if size else {}),
+        })
 
     @app.post("/api/lora-train/monitor")
     async def monitor(request: Request, link: str = ""):

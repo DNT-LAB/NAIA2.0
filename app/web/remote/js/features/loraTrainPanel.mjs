@@ -5,7 +5,11 @@ import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
 
 const API = '/api/lora-train/';
 const TYPES = {png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp'};
-const MAX_ROWS = 500, MAX_IMAGE = 32 * 1024 * 1024, BATCH = 2;
+const MAX_ROWS = 500, MAX_IMAGE = 32 * 1024 * 1024;
+// 학습 설정. 기본값은 학습기(trainer.py)의 DEFAULTS 와 같다. 프리셋은 반복만 다르다 - 그림이 적을수록 더 되풀이한다
+const DEFAULTS = {epochs: 12, repeats: 5, batch: 2, learning_rate: 5e-5, dim: 16, alpha: 8, save_every: 1, seed: 42, memory: 'auto'};
+const ADVANCED = ['dim', 'alpha', 'save_every', 'seed', 'memory'];
+const PRESETS = {few: {label: '소량', until: 15, repeats: 8}, normal: {label: '보통', until: 60, repeats: 5}, many: {label: '대량', until: Infinity, repeats: 3}};
 const CHIPS = 40;                                         // 겹치는 태그를 한 번에 보여 주는 수
 const PERSON = /^(\d\+?(boy|girl|other)s?|solo)$/;         // [모든 그림에 있는 태그 빼기] 가 건드리지 않는 것
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -47,6 +51,11 @@ const STYLE = `
 .ltr-win .ltr-form {display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
 .ltr-win .ltr-form label,.ltr-win .ltr-card label,.ltr-win .ltr-wide {display:flex;flex-direction:column;gap:3px;color:var(--text-muted)}
 .ltr-win label.ltr-check {display:flex;flex-direction:row;align-items:center;gap:6px;color:var(--text-primary)}
+.ltr-win .ltr-form select.tagsearch-input {padding:0 6px}
+.ltr-win .tagsearch-act[aria-pressed=true] {border-color:var(--accent-blue,#819dff);background:rgba(96,120,255,.2)}
+.ltr-win .ltr-form :disabled {opacity:.5}
+.ltr-win .ltr-form .is-edited {outline:1px solid var(--accent-blue,#819dff)}
+.ltr-win .ltr-tags details .ltr-form {margin-top:8px}
 .ltr-win summary {cursor:pointer;color:var(--text-muted)}
 .ltr-win details textarea.tagsearch-input {width:100%;height:64px;resize:none;margin:6px 0}
 .ltr-win .ltr-tags {display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--border-dim);border-radius:8px}
@@ -117,7 +126,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     <div class="ltr-row ltr-strip" data-prep><span class="ltr-dot" data-dot></span><span data-where></span><span class="ltr-note" data-gpu></span>
       <span class="ltr-grow"></span><button type="button" class="tagsearch-act" data-monitor>진행 화면 열기</button>
       <button type="button" class="tagsearch-act" data-relink>연결 바꾸기</button></div>
-    <div class="ltr-row ltr-strip" data-prep data-running hidden><span data-jobtext role="status"></span><div class="ltr-bar" data-jobbar><div></div></div></div>
+    <div class="ltr-row ltr-strip" data-prep data-running hidden><span data-jobtext role="status"></span><span class="ltr-grow"></span><button type="button" class="tagsearch-act" data-result hidden></button><div class="ltr-bar" data-jobbar><div></div></div></div>
     <input type="file" accept=".png,.webp,.jpg,.jpeg,.txt" multiple data-files hidden>
     <div class="ltr-row" data-prep><button type="button" class="tagsearch-act" data-pick>그림 추가</button>
       <button type="button" class="tagsearch-act" data-history hidden>히스토리에서 고르기</button>
@@ -139,13 +148,29 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
       <textarea class="tagsearch-input" data-input spellcheck="false" maxlength="65536" aria-label="긍정 프롬프트" placeholder="쉼표로 구분한 태그를 붙여 넣으세요."></textarea>
       <div class="ltr-row"><button type="button" class="tagsearch-act" data-refine>태그 정제</button>
         <button type="button" class="tagsearch-act" data-latest>최근 생성 결과</button></div></details>
-    <div class="ltr-form" data-prep data-form>
-      <label>LoRA 이름<input class="tagsearch-input" data-name maxlength="64" spellcheck="false" placeholder="my_style_v1"></label>
-      <label>에폭<input class="tagsearch-input" data-epochs type="number" min="1" max="30" value="12"></label>
-      <label>반복<input class="tagsearch-input" data-repeats type="number" min="1" max="20" value="5"></label>
+    <label class="ltr-wide" data-prep data-form>LoRA 이름<input class="tagsearch-input" data-name maxlength="64" spellcheck="false" placeholder="my_style_v1"></label>
+    <div class="ltr-tags" data-prep data-form>
+      <div class="ltr-row"><span>학습 설정</span>
+        <button type="button" class="tagsearch-act" data-few>소량 · 15장까지</button>
+        <button type="button" class="tagsearch-act" data-normal>보통 · 16~60장</button>
+        <button type="button" class="tagsearch-act" data-many>대량 · 61장부터</button>
+        <span class="ltr-grow"></span><button type="button" class="tagsearch-act" data-reset title="모든 칸을 보통 프리셋의 값으로 되돌립니다">기본값으로</button></div>
+      <div class="ltr-note" data-fit role="status"></div>
+      <div class="ltr-form">
+        <label title="모든 그림을 한 바퀴 도는 횟수입니다. 16부터는 과하게 배우기 쉽습니다">에폭<input class="tagsearch-input" data-epochs type="number" min="1" max="30" value="12"></label>
+        <label title="한 에폭에 그림 한 장을 되풀이하는 횟수입니다">반복<input class="tagsearch-input" data-repeats type="number" min="1" max="20" value="5"></label>
+        <label title="한 번에 함께 배우는 그림 수입니다. 올리면 스텝이 줄고 GPU 메모리를 더 씁니다">배치<input class="tagsearch-input" data-batch type="number" min="1" max="8" value="2"></label>
+        <label title="한 스텝에 얼마나 크게 배우는지입니다. 0.000001 ~ 0.001">학습률<input class="tagsearch-input" data-learning_rate min="0.000001" max="0.001" value="5e-5" spellcheck="false" autocomplete="off"></label></div>
+      <details><summary data-more>고급 설정</summary><div class="ltr-form">
+        <label title="LoRA의 크기입니다. 올리면 더 많이 담지만 파일이 커집니다">랭크 (dim)<input class="tagsearch-input" data-dim type="number" min="1" max="128" value="16"></label>
+        <label title="LoRA가 걸리는 세기를 정합니다. 보통 랭크의 절반이나 같은 값을 씁니다">알파<input class="tagsearch-input" data-alpha type="number" min="1" max="128" value="8"></label>
+        <label title="몇 에폭마다 LoRA 파일을 남길지입니다. 마지막 에폭은 늘 남깁니다">저장 간격 (에폭)<input class="tagsearch-input" data-save_every type="number" min="1" max="30" value="1"></label>
+        <label>시드<input class="tagsearch-input" data-seed type="number" min="0" max="4294967295" value="42"></label>
+        <label title="빠름은 GPU 메모리가 약 23GB 비어 있어야 합니다">메모리<select class="tagsearch-input" data-memory data-native-select><option value="auto">자동</option><option value="save">절약</option><option value="fast">빠름</option></select></label></div></details>
     </div>
     <label class="ltr-wide" data-prep data-form>중간 그림 프롬프트<input class="tagsearch-input" data-sample maxlength="4000" spellcheck="false"></label>
     <div class="ltr-row" data-prep data-form><label class="ltr-check"><input type="checkbox" data-sampleon checked>에폭마다 그림을 1장씩 뽑습니다</label>
+      <label class="ltr-check" data-openbox><input type="checkbox" data-openfolder checked>완성되면 결과 폴더를 엽니다</label>
       <span class="ltr-grow"></span><span class="ltr-note" data-steps></span>
       <button type="button" class="tagsearch-act is-main" data-start>학습 시작</button></div>
     <div class="ltr-note" data-prep data-status role="status"></div>`;
@@ -200,6 +225,8 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     get('monitor').hidden = !on;
     get('relink').textContent = link?.linked ? '연결 바꾸기' : '연결하기';
     get('local').hidden = !link?.local;
+    get('result').hidden = !job || job.active || !job.files?.length || !on || job.link !== link.id;
+    get('result').textContent = link?.kind === 'local' ? '결과 폴더 열기' : '이 PC로 받기';
     for (const key of ['link', 'again', 'local', 'relink']) get(key).disabled = busy || !!sending;
 
     const all = images(), wait = rows.filter(row => row.wait).length, bad = all.filter(lacks).length;
@@ -210,7 +237,8 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     get('pick').disabled = get('history').disabled = !!sending;
     get('refine').disabled = !get('input').value.trim();
     drawTags(all);
-    const steps = Math.ceil(all.length * number('repeats') / BATCH) * number('epochs');
+    drawSettings(all.length);
+    const steps = Math.ceil(all.length * setting('repeats') / setting('batch')) * setting('epochs');
     get('steps').textContent = all.length ? '약 ' + steps.toLocaleString() + ' 스텝' : '';
     get('start').textContent = sending ? '보내기 중단' : '학습 시작';
     get('start').disabled = sending ? sending.starting : (!all.length || !!wait || bad > 0 || !!job?.active);
@@ -220,7 +248,42 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     say('say', (link?.guide || 'lora_training/GUIDE.txt') + ' 파일을 읽고, '
       + (where === 'here' ? '이 PC에 Anima LoRA 학습 환경을 설치해서 NAIA와 연결해 주세요.' : 'SSH로 접속하는 내 서버(user@server)에 Anima LoRA 학습 환경을 설치해서 이 PC의 NAIA와 연결해 주세요.'));
   }
-  const number = key => Math.min(Number(get(key).max), Math.max(1, Math.round(Number(get(key).value)) || 1));
+  // ── 학습 설정 ──
+  // 예전 학습기는 새 항목을 모르고 거절한다 - 그때는 보내지 않고, 칸도 그 학습기가 쓰는 기본값으로 둔다
+  const knows = key => !linked() || Object.hasOwn(link.status.defaults || {}, key);
+  function setting(key) {
+    const node = get(key), text = String(node.value).trim(), value = Number(text);
+    if (!knows(key)) return DEFAULTS[key];
+    if (key === 'memory') return text || DEFAULTS.memory;
+    if (!text || !Number.isFinite(value)) return DEFAULTS[key];
+    return Math.min(Number(node.max), Math.max(Number(node.min), key === 'learning_rate' ? value : Math.round(value)));
+  }
+  const show = (key, value) => { get(key).value = key === 'learning_rate' ? value.toExponential() : value; };
+  function preset(name) {
+    for (const key in DEFAULTS) show(key, key === 'repeats' ? PRESETS[name].repeats : DEFAULTS[key]);
+    refresh();
+  }
+  function drawSettings(count) {
+    const names = Object.keys(PRESETS), is = (key, name) => setting(key) === (key === 'repeats' ? PRESETS[name].repeats : DEFAULTS[key]);
+    const now = names.find(name => Object.keys(DEFAULTS).every(key => is(key, name)));
+    const edited = Object.keys(DEFAULTS).filter(key => key === 'repeats' ? !names.some(name => is(key, name)) : !is(key, 'normal'));
+    for (const name of names) get(name).setAttribute('aria-pressed', name === now);
+    for (const key in DEFAULTS) {
+      get(key).classList.toggle('is-edited', edited.includes(key));
+      get(key).disabled = !knows(key);
+      if (!knows(key)) show(key, DEFAULTS[key]);
+    }
+    const hidden = edited.filter(key => ADVANCED.includes(key)).length, fit = names.find(name => count <= PRESETS[name].until);
+    get('more').textContent = '고급 설정' + (hidden ? ' · 바꾼 값 ' + hidden + '개' : '');
+    get('openbox').hidden = link?.kind !== 'local' || !knows('batch');
+    get('fit').textContent = [
+      !count ? '그림을 넣으면 장수에 맞는 프리셋을 알려 드립니다.' : '그림이 ' + count + '장이면 ' + PRESETS[fit].label + ' 프리셋이 알맞습니다.',
+      !now && '지금은 직접 고친 값입니다.',
+      setting('batch') > 2 && '배치를 3 이상으로 하면 GPU 메모리를 더 씁니다. 모자라면 학습이 도중에 멈춥니다.',
+      !knows('batch') && '연결된 학습기가 이전 판이라 배치와 학습률, 고급 설정은 기본값으로 학습합니다. ' + (link.kind === 'local' ? '학습 서버가 꺼진 뒤(쓰지 않으면 10분) 다시 연결하면 새 판으로 바뀝니다.' : '그 컴퓨터의 학습기를 새 판으로 다시 설치하면 조정할 수 있습니다.'),
+      linked() && link.status.publishes === false && '이 학습기에는 ComfyUI의 LoRA 폴더가 지정되어 있지 않아 결과가 학습기 폴더에만 남습니다.',
+    ].filter(Boolean).join(' ');
+  }
 
   // ── 겹치는 태그 ──
   let more = {kept: false, removed: false};
@@ -493,7 +556,8 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     if (sending) { sending.abort(); return; }
     const name = get('name').value.trim(), picked = images();
     if (!NAME.test(name)) { say('status', 'LoRA 이름은 영문 · 숫자 · _ - 로 적어 주세요.', true); get('name').focus(); return; }
-    const params = {name, dataset: name.slice(0, 40) + '-' + Date.now().toString(36), epochs: number('epochs'), repeats: number('repeats')};
+    const params = {name, dataset: name.slice(0, 40) + '-' + Date.now().toString(36), ...Object.fromEntries(Object.keys(DEFAULTS).filter(knows).map(key => [key, setting(key)]))};
+    if (!get('openbox').hidden) params.open_folder = get('openfolder').checked;
     if (!get('sampleon').checked) params.sample = '';
     else if (get('sample').value.trim()) params.sample = get('sample').value.trim();
     const controller = sending = new AbortController(), to = link.id;
@@ -548,6 +612,21 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
       if (!openUrl(url)) say('status', blocked || '브라우저를 열지 못했습니다. 팝업 차단을 확인해 주세요.', !blocked);
     } catch (error) { say('status', error.message, true); }
   }
+  async function takeResult() {
+    const at = new URLSearchParams({name: job.name, link: job.link}), button = get('result');
+    button.disabled = true;
+    try {
+      if (link.kind === 'local') await ask('open-folder?' + at, {method: 'POST', body: {}});
+      else {
+        await ask('job?' + at);                      // 학습기를 깨워 닿는지 먼저 본다 - 내려받기가 시작된 뒤에는 까닭을 보여 줄 수 없다
+        const node = document.createElement('a');
+        node.href = API + 'file?' + at; node.download = '';
+        node.click();
+        showToast('LoRA를 받습니다. NAIA 앱은 user-data의 downloads 폴더에, 브라우저는 다운로드 폴더에 저장합니다.', 'success');
+      }
+    } catch (error) { say('status', error.message, true); }
+    button.disabled = false;
+  }
   // 학습 중일 때만 묻는다 - 끝난 뒤에도 물으면 학습 서버가 스스로 꺼지지 못한다
   let misses = 0;
   async function watch() {
@@ -583,7 +662,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     get('jobtext').textContent = job.name + ' · ' + (misses > 1 ? '학습기와 연결이 끊겨 다시 연결하는 중입니다. 학습은 계속되고 있을 수 있습니다.' : {
       preparing: preparing(job.prep), stopping: '멈추고 저장하는 중입니다.',
       training: job.epoch + ' / ' + job.epochs + ' 에폭 · ' + Math.floor(percent) + '%' + left,
-      finished: '학습이 끝났습니다.' + (job.error ? ' ' + job.error + ' 결과는 학습기 폴더의 runs/' + job.name + '/output에 있습니다.' : job.published ? ' ComfyUI의 loras/' + job.name + ' 폴더에 넣었습니다.' : ''),
+      finished: '학습이 끝났습니다.' + (job.error ? ' ' + job.error + ' 결과는 학습기 폴더의 runs/' + job.name + '/output에 있습니다.' : job.published ? ' ComfyUI의 loras/' + job.name + ' 폴더에 넣었습니다. LoRA 목록에서 바로 쓸 수 있습니다.' : ' 결과는 학습기 폴더의 runs/' + job.name + '/output에 있습니다.'),
       stopped: '중지했습니다.' + (job.published ? ' 지금까지의 LoRA를 ComfyUI의 loras/' + job.name + ' 폴더에 넣었습니다.' : ''),
     }[job.state] || '학습에 실패했습니다. ' + (job.error || ''));
     get('jobtext').toggleAttribute('data-error', !!job.error || misses > 1);
@@ -610,7 +689,14 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
   get('clear').onclick = () => { for (const row of [...rows]) remove(row); say('status', ''); };
   get('refine').onclick = () => { drawEmpty(); put({name: '직접 입력.txt', data: {prompt: get('input').value}}); work(); };
   get('latest').onclick = () => { put({name: '최근 생성 결과.txt', data: {latest: true}}); work(); };
-  for (const key of ['input', 'epochs', 'repeats']) get(key).oninput = refresh;
+  get('input').oninput = refresh;
+  for (const key in DEFAULTS) {
+    get(key).oninput = refresh;
+    get(key).onchange = () => { show(key, setting(key)); refresh(); };      // 범위를 벗어난 값은 실제로 쓸 값으로 바꿔 보여 준다
+  }
+  for (const name in PRESETS) get(name).onclick = () => preset(name);
+  get('reset').onclick = () => preset('normal');
+  get('result').onclick = takeResult;
   get('sampleon').onchange = refresh;
   for (const node of shell.body.querySelectorAll('[name=ltr-where]')) node.onchange = refresh;
   get('address').oninput = () => { get('keybox').hidden = !/^https?:/i.test(get('address').value.trim()); };

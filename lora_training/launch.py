@@ -7,11 +7,13 @@
 - run 폴더의 alive 를 2초마다 갱신하고, kill 파일이 생기면 곧바로 끝낸다. 끝나면 exit.json 을 남긴다.
   다른 프로세스가 PID 를 추측해 끄는 일이 없게 하려는 것이다.
 - 정상으로 끝나면 만든 LoRA 를 job.json 의 publish_dir(ComfyUI 의 loras/<이름>)에 넣는다. 있는 파일은 덮어쓰지 않는다.
+- job.json 의 open_folder 가 참이면(NAIA 와 같은 PC 에서 학습할 때만) 끝까지 간 뒤 결과 폴더를 연다. NAIA 가 꺼져 있어도 열린다.
 """
 import json
 import os
 import runpy
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -73,6 +75,27 @@ def publish(run):
     return done
 
 
+def result_dir(run):
+    """결과가 있는 폴더 - ComfyUI 에 넣었으면 그 폴더, 아니면 학습기의 output."""
+    job = json.loads((run / "job.json").read_text(encoding="utf-8"))
+    target = Path(job["publish_dir"]) if job.get("publish_dir") else None
+    return target if target and any(target.glob("*.safetensors")) else run / "output"
+
+
+def open_folder(folder):
+    if os.name == "nt":
+        os.startfile(folder)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def open_when_done(run):
+    """중지한 학습은 열지 않는다 - 번호 없는 파일은 끝까지 갔을 때만 생긴다."""
+    job = json.loads((run / "job.json").read_text(encoding="utf-8"))
+    if job.get("open_folder") and (run / "output" / (job["name"] + ".safetensors")).is_file():
+        open_folder(result_dir(run))
+
+
 def main(argv):
     verify = argv[0] == "--verify"
     run = None if verify else Path(argv[0])
@@ -107,6 +130,11 @@ def main(argv):
         raise
     finally:
         write_json(run / "exit.json", {"code": code, "error": error, "published": published, "time": time.time()})
+    if code == 0:
+        try:
+            open_when_done(run)
+        except (OSError, ValueError) as exc:
+            print("결과 폴더를 열지 못했습니다: %s" % exc, flush=True)
 
 
 if __name__ == "__main__":

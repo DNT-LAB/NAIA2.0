@@ -1439,7 +1439,9 @@
         {"method": "PUT", "path": "/api/lora-train/dataset", "smoke": "external_live"},
         {"method": "DELETE", "path": "/api/lora-train/dataset", "smoke": "external_live"},
         {"method": "POST", "path": "/api/lora-train/start", "smoke": "external_live"},
-        {"method": "POST", "path": "/api/lora-train/monitor", "smoke": "external_live"}
+        {"method": "POST", "path": "/api/lora-train/monitor", "smoke": "external_live"},
+        {"method": "POST", "path": "/api/lora-train/open-folder", "smoke": "external_live"},
+        {"method": "GET", "path": "/api/lora-train/file", "smoke": "external_live"}
       ]
     }
   ],

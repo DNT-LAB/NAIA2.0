@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.2.1"                                   # NAIA 가 이 번호를 보고 설치된 학습기를 새 판으로 바꾼다(refresh)
+VERSION = "0.3.0"                                   # NAIA 가 이 번호를 보고 설치된 학습기를 새 판으로 바꾼다(refresh)
 SERVICE = "naia-lora-trainer"
 PORT = 7299
 KIT = ("trainer.py", "launch.py", "monitor.html", "requirements_lock.txt", "GUIDE.txt", "MANUAL.txt")
@@ -65,8 +65,10 @@ FILE = re.compile(r"[^\\/:*?\"<>|\x00-\x1f]{1,180}\.(png|jpg|jpeg|webp|txt)", re
 IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_FILE = 64 * 1024 * 1024
 MAX_IMAGES = 500
-DEFAULTS = {"epochs": 12, "repeats": 5, "memory": "auto"}
-# 잰 값(RTX 4090 · Linux · 1024 · 묶음 2): 절약 약 8.4GB, 빠름 20.2~22.7GB
+DEFAULTS = {"epochs": 12, "repeats": 5, "batch": 2, "learning_rate": 5e-5, "dim": 16, "alpha": 8, "save_every": 1, "seed": 42, "memory": "auto"}
+LIMITS = {"epochs": (1, 30), "repeats": (1, 20), "batch": (1, 8), "dim": (1, 128), "alpha": (1, 128), "save_every": (1, 30), "seed": (0, 2 ** 32 - 1)}
+LEARNING_RATE = (1e-6, 1e-3)
+# 잰 값(RTX 4090 · Linux · 1024 · 배치 2): 절약 약 8.4GB, 빠름 20.2~22.7GB. 배치 3 이상은 재지 않았다 - 시작은 막지 않고 자동이면 절약으로 돈다
 NEED_MB = {"save": 9500, "fast": 23000}
 QUIET_SEC = 120
 # 에폭마다 뽑는 예시 그림(학습 바탕인 Base 로 그린다). 씨앗과 크기를 고정해야 에폭끼리 견줄 수 있다
@@ -563,12 +565,20 @@ def number(params, key, low, high):
     return value
 
 
+def settings_of(params):
+    """학습 인자. 안 준 것은 기본값."""
+    rate = params.get("learning_rate", DEFAULTS["learning_rate"])
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not LEARNING_RATE[0] <= rate <= LEARNING_RATE[1]:
+        raise TrainerError("bad_value", "learning_rate 는 1e-6 ~ 1e-3 이어야 합니다.")
+    return {**{key: number(params, key, *limits) for key, limits in LIMITS.items()}, "learning_rate": rate}
+
+
 def train_args(config, name, run, params, memory):
     out = [f"--pretrained_model_name_or_path={config['models']['unet']}", f"--qwen3={config['models']['text_encoder']}", f"--vae={config['models']['vae']}",
            f"--dataset_config={run / 'dataset.toml'}", f"--output_dir={run / 'output'}", f"--output_name={name}", "--save_model_as=safetensors",
-           "--network_module=networks.lora_anima", "--network_dim=16", "--network_alpha=8", "--network_train_unet_only",
-           "--learning_rate=5e-5", "--optimizer_type=AdamW8bit", "--lr_scheduler=constant_with_warmup", "--lr_warmup_steps=40",
-           "--timestep_sampling=sigmoid", "--discrete_flow_shift=1.0", "--save_every_n_epochs=1", "--seed=42", "--mixed_precision=bf16",
+           "--network_module=networks.lora_anima", f"--network_dim={params['dim']}", f"--network_alpha={params['alpha']}", "--network_train_unet_only",
+           f"--learning_rate={params['learning_rate']}", "--optimizer_type=AdamW8bit", "--lr_scheduler=constant_with_warmup", "--lr_warmup_steps=40",
+           "--timestep_sampling=sigmoid", "--discrete_flow_shift=1.0", f"--save_every_n_epochs={params['save_every']}", f"--seed={params['seed']}", "--mixed_precision=bf16",
            "--gradient_checkpointing", "--cache_latents", "--cache_latents_to_disk", "--qwen_image_vae_2d",
            "--cache_text_encoder_outputs", "--cache_text_encoder_outputs_to_disk", "--run_control", "--console_log_simple"]
     out.append(f"--max_train_steps={params['max_steps']}" if params.get("max_steps") else f"--max_train_epochs={params['epochs']}")
@@ -581,11 +591,11 @@ def train_args(config, name, run, params, memory):
 
 def start_job(home, params):
     config = load(home)
-    if not isinstance(params, dict) or set(params) - {"name", "dataset", "images", "epochs", "repeats", "memory", "max_steps", "publish", "sample"}:
+    if not isinstance(params, dict) or set(params) - {"name", "dataset", "images", "max_steps", "publish", "sample", "open_folder", *DEFAULTS}:
         raise TrainerError("bad_request", "모르는 항목이 있습니다.")
     name = valid_name(params.get("name"))
     dataset = valid_name(params.get("dataset") or name)
-    chosen = {"epochs": number(params, "epochs", 1, 30), "repeats": number(params, "repeats", 1, 20)}
+    chosen = settings_of(params)
     if params.get("max_steps") is not None:
         chosen["max_steps"] = number(params, "max_steps", 1, 100000)
     sample = params.get("sample")                      # None = 첫 그림의 캡션 · "" = 뽑지 않는다
@@ -594,6 +604,9 @@ def start_job(home, params):
     memory = params.get("memory", DEFAULTS["memory"])
     if memory not in ("auto", "save", "fast"):
         raise TrainerError("bad_value", "memory 는 auto · save · fast 중 하나입니다.")
+    # 윈도는 auto = 절약: 빠름(컴파일)은 그림 크기마다 처음에 1~2분씩 더 걸리고 메모리도 더 쓴다
+    if memory == "auto" and (os.name == "nt" or chosen["batch"] > 2):
+        memory = "save"
     with starting(home):
         busy = next((job["name"] for job in jobs(home) if job["active"]), None)
         if busy:
@@ -612,15 +625,14 @@ def start_job(home, params):
         # /free 도, 방금 끝난 학습 프로세스도 메모리를 바로 돌려주지 않는다
         ended = max((p.stat().st_mtime for p in (home / "runs").glob("*/exit.json")), default=0)
         for _ in range(10 if config["comfy_urls"] or time.time() - ended < 30 else 0):
-            if gpu and gpu["free_mb"] >= NEED_MB["save" if memory == "save" or os.name == "nt" and memory == "auto" else "fast"]:
+            if gpu and gpu["free_mb"] >= NEED_MB["save" if memory == "save" else "fast"]:
                 break
             time.sleep(1)
             gpu = next(iter(gpu_info()), None)
         if not gpu:
             raise TrainerError("no_gpu", "GPU 를 찾지 못했습니다(nvidia-smi).", 409)
-        # 윈도는 auto = 절약: 빠름(컴파일)은 그림 크기마다 처음에 1~2분씩 더 걸리고 메모리도 더 쓴다
         if memory == "auto":
-            memory = "fast" if os.name != "nt" and gpu["free_mb"] >= NEED_MB["fast"] else "save"
+            memory = "fast" if gpu["free_mb"] >= NEED_MB["fast"] else "save"
         if gpu["free_mb"] < NEED_MB[memory]:
             raise TrainerError("vram", f"GPU 메모리가 부족합니다. 비어 있는 것 {gpu['free_mb'] / 1024:.1f}GB, 필요한 것 약 {NEED_MB[memory] / 1024:.1f}GB. "
                                "ComfyUI 등 GPU 를 쓰는 프로그램을 끄고 다시 시도하세요.", 409)
@@ -633,7 +645,7 @@ keep_tokens = 0
 
 [[datasets]]
 resolution = 1024
-batch_size = 2
+batch_size = {chosen['batch']}
 enable_bucket = true
 min_bucket_reso = 640
 max_bucket_reso = 1536
@@ -650,7 +662,7 @@ bucket_reso_steps = 64
         if sample:
             args += [f"--sample_prompts={run.resolve() / 'sample_prompts.json'}", "--sample_every_n_epochs=1", "--sample_at_first"]
         write_json(run / "job.json", {"name": name, "dataset": dataset, "images": len(rows), **chosen, "memory": memory, "sample": sample, "created": time.time(),
-                                      "publish_dir": str(publish) if publish else "", "args": args})
+                                      "publish_dir": str(publish) if publish else "", "open_folder": params.get("open_folder") is True, "args": args})
         with open(run / "console.log", "wb") as log:
             subprocess.Popen([config["python"], "-X", "utf8", str(home.resolve() / "launch.py"), str(run.resolve()), config["sd_scripts"], config["deps"] or "-", SCRIPT, *args],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=clean_env(), cwd=str(run),
@@ -733,6 +745,8 @@ def job_state(home, name):
         error = ended.get("error") or ""
         if state == "failed":
             error = (status.get("error") or {}).get("message") or error or log_tail(run, 1200)
+            if "out of memory" in error.lower():
+                error = "GPU 메모리가 부족해 멈췄습니다. 배치를 낮추거나 메모리를 절약으로 바꿔 새 이름으로 다시 시작해 주세요.\n" + error
     elif time.time() - beat > QUIET_SEC:
         state, error = "lost", "학습 프로세스가 사라졌습니다(재부팅 · 강제 종료 등). 기록을 확인하세요."
     else:
@@ -744,7 +758,7 @@ def job_state(home, name):
             "step": progress.get("global_step") or 0, "steps": progress.get("max_train_steps") or 0, "epoch": progress.get("epoch") or 0,
             "eta_sec": time_left(run, status, progress) or speed.get("eta_sec"), "loss": (status.get("loss") or {}).get("average"),
             "files": [{"name": p.name, "size": p.stat().st_size} for p in sorted((run / "output").glob("*.safetensors"))],
-            "sample": job.get("sample", ""), "samples": samples_of(run),
+            "settings": {key: job.get(key, value) for key, value in DEFAULTS.items()}, "sample": job.get("sample", ""), "samples": samples_of(run),
             "published": bool((ended or {}).get("published"))}
 
 
@@ -1235,8 +1249,9 @@ def parser():
     p = sub.add_parser("train")
     p.add_argument("--name", required=True)
     p.add_argument("--images", required=True, help="그림과 같은 이름의 .txt 가 있는 폴더(읽기만 한다)")
-    p.add_argument("--epochs", type=int, default=DEFAULTS["epochs"])
-    p.add_argument("--repeats", type=int, default=DEFAULTS["repeats"])
+    for key, (low, high) in LIMITS.items():
+        p.add_argument("--" + key.replace("_", "-"), type=int, default=DEFAULTS[key], help=f"{low}~{high}, 기본 {DEFAULTS[key]}")
+    p.add_argument("--learning-rate", type=float, default=DEFAULTS["learning_rate"], help="1e-6~1e-3, 기본 5e-5")
     p.add_argument("--memory", choices=("auto", "save", "fast"), default="auto")
     p.add_argument("--sample", help="에폭마다 뽑을 예시 그림의 프롬프트(기본: 첫 그림의 캡션, 빈 글이면 뽑지 않는다)")
     p.add_argument("--wait", action="store_true")
@@ -1268,8 +1283,7 @@ def run(options):
         return selftest(home, options.steps)
     if command == "train":
         count = import_images(home, options.name, options.images)
-        job = start_job(home, {"name": options.name, "images": count, "epochs": options.epochs, "repeats": options.repeats, "memory": options.memory,
-                               "sample": options.sample})
+        job = start_job(home, {"name": options.name, "images": count, **{key: getattr(options, key) for key in DEFAULTS}, "sample": options.sample})
         return {"ok": True, "job": wait_job(home, options.name) if options.wait else job}
     if command == "jobs":
         return {"ok": True, "jobs": jobs(home)}

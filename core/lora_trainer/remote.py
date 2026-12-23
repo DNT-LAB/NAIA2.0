@@ -9,10 +9,12 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import quote
 
-from lora_training import trainer
+from lora_training import launch, trainer
 
 Error = trainer.TrainerError
 SCRIPT = Path(trainer.__file__).resolve()
@@ -113,6 +115,38 @@ def drop(expect: str, dataset: str) -> dict:
 
 def start(expect: str, params: dict) -> dict:
     return _ask(expect, "/jobs", "POST", json.dumps(params).encode(), 120)[0]["job"]
+
+
+def open_result(expect: str, name: str) -> dict:
+    """결과 폴더를 연다 - 학습기가 이 PC 에 있을 때만."""
+    if _current(expect)["kind"] != "local":
+        raise Error("not_here", "원격에서 만든 결과는 폴더를 열 수 없습니다.", 409)
+    run = home() / "runs" / trainer.valid_name(name)
+    if not (run / "job.json").is_file():
+        raise Error("not_found", "그 이름의 학습이 없습니다.", 404)
+    try:
+        launch.open_folder(launch.result_dir(run))
+    except (OSError, ValueError) as exc:
+        raise Error("not_opened", f"결과 폴더를 열지 못했습니다: {exc}", 500) from exc
+    return {}
+
+
+def open_file(expect: str, name: str):
+    """(파일 이름, 크기, 읽을 것) - 마지막 LoRA. 이름순의 끝이 번호 없는 완성 파일이고, 중지했으면 그때 저장한 것이다."""
+    answer, url = _ask(expect, f"/jobs/{quote(name, safe='')}", timeout=10)
+    files = answer["job"]["files"]
+    if not files:
+        raise Error("not_found", "받을 LoRA 가 없습니다.", 404)
+    filename = files[-1]["name"]
+    request = urllib.request.Request(f"{url.rstrip('/')}/jobs/{quote(name, safe='')}/files/{quote(filename, safe='')}",
+                                     headers={"Authorization": f"Bearer {_current(expect)['token']}"})
+    try:
+        source = urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60)
+    except urllib.error.HTTPError as exc:
+        raise Error("refused", f"학습 서버가 {exc.code} 로 답했습니다.", 502) from exc
+    except OSError as exc:
+        raise Error("unreachable", f"학습 서버에 닿지 않습니다: {exc}", 503) from exc
+    return filename, source.headers.get("Content-Length", ""), source
 
 
 def monitor(expect: str = "") -> str:

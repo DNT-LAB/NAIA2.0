@@ -6,6 +6,7 @@ import {createResultHistoryController} from '../app/web/remote/js/features/resul
 class Element {
   children = []; value = ''; max = '20'; style = {}; dataset = {}; attributes = {};
   classList = {toggle() {}, contains: name => name === 'show'};
+  get firstElementChild() { return this.children[0] ??= new Element(); }
   addEventListener() {} contains() { return false; } setAttribute() {} toggleAttribute() {}
   remove() { this.parent?.children.splice(this.parent.children.indexOf(this), 1); }
   append(...items) { this.children.push(...items); for (const item of items) item.parent = this; }
@@ -118,6 +119,33 @@ const slowText = () => { const wait = Promise.withResolvers(); return {file: {na
   assert.equal(box.disabled, true);
   wait.resolve({on: true}); await tick();
   assert.deepEqual([box.checked, box.disabled], [true, false]);
+}
+for (const defaults of [{epochs: 12, repeats: 5, memory: 'auto'}, {epochs: 12, repeats: 5, batch: 2, learning_rate: 5e-5, dim: 16, alpha: 8, save_every: 1, seed: 42, memory: 'auto'}]) {
+  // 프리셋 · 고친 값 · 기본값으로. 예전 학습기에는 모르는 항목을 보내지 않는다
+  let sent;
+  const modern = 'batch' in defaults;
+  const {panel, field, add} = open((url, options) => {
+    if (url.includes('start')) { sent = JSON.parse(options.body); return {job: {name: 'test', state: 'finished', active: false, files: [{name: 'test.safetensors'}], published: true, epochs: 1}}; }
+    return url.includes('/link') ? {linked: true, kind: 'local', status: {defaults}, id: 'x'} : url.includes('monitor') ? {url: ''} : made('hat');
+  });
+  for (const [key, min, max] of [['epochs', 1, 30], ['repeats', 1, 20], ['batch', 1, 8], ['learning_rate', 1e-6, 1e-3], ['dim', 1, 128], ['alpha', 1, 128], ['save_every', 1, 30], ['seed', 0, 4294967295]]) Object.assign(field(key), {min: String(min), max: String(max)});
+  panel.open(); await tick();
+  add('a.png', 'b.png', 'c.png'); await tick();
+  assert.match(field('fit').textContent, /3장이면 소량/);
+  field('few').onclick();
+  assert.equal(field('repeats').value, 8);
+  assert.equal(field('steps').textContent, '약 144 스텝');
+  field('batch').value = '99'; field('batch').onchange();
+  assert.equal(field('batch').value, modern ? 8 : 2);
+  field('learning_rate').value = '1e-4'; field('learning_rate').onchange();
+  field('openfolder').checked = true;
+  await field('start').onclick();
+  const {name, dataset, images, sample, ...rest} = sent;
+  assert.deepEqual(rest, modern ? {...defaults, repeats: 8, batch: 8, learning_rate: 1e-4, open_folder: true} : {...defaults, repeats: 8});
+  assert.equal(field('result').hidden, false);
+  assert.equal(field('result').textContent, '결과 폴더 열기');
+  field('reset').onclick();
+  assert.deepEqual([field('repeats').value, field('batch').value, field('learning_rate').value], [5, 2, '5e-5']);
 }
 console.log('ok');
 process.exit(0);

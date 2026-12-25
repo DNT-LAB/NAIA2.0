@@ -1033,6 +1033,9 @@ class HeadlessGenerationService:
         # 요청 사본에만 쓴다(`remote_params` 는 그대로) - 다른 모델로 돌아가면 사용자 값이 되살아난다.
         if api_mode == "NAI":
             apply_nai_fixed_params(self.context, params)
+        if api_mode == "COMFYUI":
+            from core.comfyui_workflow_slots import repair_request_params
+            repair_request_params(params, self.context.remote_params)
         if api_mode == "COMFYUI" and "workflow_type" not in overrides:
             # 프리셋이 남긴 workflow_type 은 화면에서 ANIMA <-> EPS 를 바꿔도 그대로다(화면은 sampling_mode 만 저장한다).
             # 화면을 거치지 않는 요청(Auto Gen · Automation)이 앞 모드의 그래프로 나갔다 - 지금 모드로 다시 정한다.

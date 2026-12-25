@@ -7131,6 +7131,8 @@ function applyComfyUiFreeParamLock(mode = currentMode || modeSelect?.value || ''
   [paramEls.model, paramEls.sampler, paramEls.scheduler].forEach(el => {
     if (!el) return;
     if (locked) setSelectToBypass(el);
+    // 풀렸는데 표시 문구가 남아 있으면 비운다 - 곧 오는 params 가 선택지를 채운다. 그 전에 생성해도 서버의 저장값으로 나간다.
+    else if (el.value === COMFYUI_FREE_BYPASS_TEXT) el.textContent = '';
     el.disabled = locked;
     el.classList.toggle('param-bypass-lock', locked);
     el.dataset.customSelectLabel = locked ? COMFYUI_FREE_BYPASS_TEXT : '';
@@ -15475,7 +15477,11 @@ function flushMainPromptAndParams() {
     _negativeUserDirty = false;
     _promptUserDirty = false;
     const params = _collectCurrentParams();
+    // 이 길은 `setParam` 을 지나지 않는다 - Bypass 잠금을 여기서도 본다. 안 그러면 표시 문구("Ignore and bypass")가
+    // 사용자의 Sampler · Scheduler · Model 로 저장된다(사용자 제보 2026-12-22).
+    const bypassLocked = isComfyUiFreeWorkflowActive();
     Object.entries(params).forEach(([key, value]) => {
+      if (bypassLocked && COMFYUI_FREE_LOCKED_PARAM_KEYS.has(key)) return;
       ws.send(JSON.stringify({type: 'set_param', key, value}));
     });
   }

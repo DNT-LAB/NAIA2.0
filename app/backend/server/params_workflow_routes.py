@@ -270,6 +270,7 @@ def _save_remote_ui_state(context: WebSessionContext) -> None:
 
 
 def _comfyui_workflow_changed_response(context: WebSessionContext, *, saved: bool = False) -> dict[str, Any]:
+    comfyui_workflow_slots.drop_stale_bypass_kind(context.remote_params)
     if not saved:
         _save_remote_ui_state(context)
     context.publish("comfyui_workflow_changed", _comfyui_workflow_state_payload(context))

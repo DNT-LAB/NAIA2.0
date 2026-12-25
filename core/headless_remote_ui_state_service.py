@@ -244,6 +244,9 @@ def apply_remote_ui_state(context: Any) -> dict[str, Any]:
     planes[mode] = active
     context.remote_param_planes = planes
     _heal_nai_model_key(context, planes)
+    if isinstance(planes.get("COMFYUI"), dict):
+        from core.comfyui_workflow_slots import repair_stored_params
+        repair_stored_params(planes["COMFYUI"])
     _restore_webui_hiresfix_assist_state(context, planes)
     context.auto_save_state.update(state["auto_save_state"])
     context.save_directory_state.update(state["save_directory_state"])

@@ -47,6 +47,59 @@ def _is_bypass_type(value: Any) -> bool:
     return str(value or "").strip().lower() in {"bypass", "free"}
 
 
+# Bypass 잠금 동안 화면이 Model · Sampler · Scheduler 칸에 보여 주는 문구(app.js `COMFYUI_FREE_BYPASS_TEXT`).
+# 값이 아니라 표시다 - 저장되거나 KSampler 로 나가면 ComfyUI 가 요청을 거절한다(사용자 제보 2026-12-22).
+BYPASS_DISPLAY_TEXT = "Ignore and bypass"
+_DISPLAY_TEXT_KEYS = ("model", "sampler", "scheduler")
+# 원래 고른 값을 되찾을 수 없을 때 쓸 값 - 어느 ComfyUI 에나 있다. 모델은 지어낼 수 없어 두지 않는다.
+_DISPLAY_TEXT_DEFAULTS = {"sampler": "euler", "scheduler": "simple"}
+_WORKFLOW_KIND_KEYS = ("workflow_type", "sampling_mode", "comfyui_sampling_mode")
+
+
+def is_bypass_display_text(key: Any, value: Any) -> bool:
+    return key in _DISPLAY_TEXT_KEYS and str(value or "").strip().casefold() == BYPASS_DISPLAY_TEXT.casefold()
+
+
+def drop_stale_bypass_kind(params: dict[str, Any]) -> None:
+    """지금 워크플로가 Bypass 가 아닌데 남은 'bypass' 종류 글자를 걷는다.
+
+    남겨 두면 서버가 시작하는 생성(Automation · Auto Gen)이 ANIMA 모델을 체크포인트 그래프에 넣고, 랜덤 프롬프트는
+    ANIMA 가 아니라고 본다. 걷으면 기본 규칙(`_normalize_comfyui_workflow_type`)이 다시 정한다."""
+    from core.anima_artist_tags import is_bypass_request
+    if params.get("comfyui_workflow_has_custom") and is_bypass_request(params):
+        return
+    for key in _WORKFLOW_KIND_KEYS:
+        if _is_bypass_type(params.get(key)):
+            params.pop(key)
+
+
+def repair_stored_params(params: dict[str, Any]) -> None:
+    """이미 저장된 COMFYUI 판에서 표시 문구와 옛 Bypass 글자를 걷는다(켤 때 한 번)."""
+    for key in _DISPLAY_TEXT_KEYS:
+        if is_bypass_display_text(key, params.get(key)):
+            params.pop(key)
+            if key in _DISPLAY_TEXT_DEFAULTS:
+                params[key] = _DISPLAY_TEXT_DEFAULTS[key]
+            print(f"[warn] stored ComfyUI {key} was the Bypass display text - reset", flush=True)
+    drop_stale_bypass_kind(params)
+
+
+def repair_request_params(params: dict[str, Any], stored: dict[str, Any]) -> None:
+    """생성 요청 사본을 고친다. Bypass 요청은 그대로 둔다 - 그 값들은 쓰이지 않고 생성 정보에 그렇게 남는 것이 맞다."""
+    from core.anima_artist_tags import is_bypass_request
+    if params.get("comfyui_workflow_has_custom") and is_bypass_request(params):
+        return
+    for key in _DISPLAY_TEXT_KEYS:
+        if not is_bypass_display_text(key, params.get(key)):
+            continue
+        value = stored.get(key)
+        if not value or is_bypass_display_text(key, value):
+            value = _DISPLAY_TEXT_DEFAULTS.get(key)
+        if value:
+            params[key] = value
+    drop_stale_bypass_kind(params)
+
+
 def _slots_path(context: Any):
     return context._save_path(SLOTS_FILE_NAME)
 

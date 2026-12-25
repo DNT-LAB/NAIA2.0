@@ -1397,6 +1397,8 @@ class HeadlessPromptEngineeringService:
                     context.set_param(str(key), target)
                 else:
                     context.set_param(str(key), value)
+            # 예전에 Bypass 에서 저장한 프리셋은 워크플로 없이 'bypass' 글자만 들고 있을 수 있다.
+            comfyui_workflow_slots.drop_stale_bypass_kind(context.remote_params)
             from core.event_map.draft import active
             if persist and active(context):
                 context.event_map_draft.rebuild(saved=draft_saved)

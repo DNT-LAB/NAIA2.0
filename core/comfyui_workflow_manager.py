@@ -8,6 +8,7 @@ from pathlib import Path
 
 from core.comfyui_loras import describe_in_ui, insert_in_ui, insert_loras
 from core.comfyui_return_format import apply_to_basic_workflow
+from core.comfyui_workflow_slots import is_bypass_display_text
 
 class ComfyUIWorkflowManager:
     """ComfyUI 워크플로우를 관리하고 파라미터를 치환하는 클래스"""
@@ -1002,6 +1003,8 @@ class ComfyUIWorkflowManager:
             "scheduler": params["scheduler"],
         }
         for key, value in updates.items():
+            if is_bypass_display_text({"sampler_name": "sampler"}.get(key, key), value):
+                continue    # 화면의 Bypass 표시 문구 - 그래프에 있던 값을 그대로 쓴다
             if force or key in sampler_inputs:
                 sampler_inputs[key] = value
 

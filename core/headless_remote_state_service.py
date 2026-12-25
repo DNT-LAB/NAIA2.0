@@ -285,6 +285,9 @@ class HeadlessRemoteStateService:
         clean_key = str(key or "").strip()
         if not clean_key:
             return
+        from core.comfyui_workflow_slots import is_bypass_display_text
+        if is_bypass_display_text(clean_key, value):
+            return      # Bypass 잠금의 표시 문구다 - 저장하면 사용자가 고른 값을 덮는다(화면 · 프리셋 모두 이 목을 지난다)
         coerced = self.coerce_remote_param(clean_key, value)
         if clean_key == "model" and self.get_api_mode() == "NAI":
             coerced = self.guarded_nai_model_key(coerced)

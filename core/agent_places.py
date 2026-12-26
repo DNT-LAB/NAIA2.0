@@ -2,7 +2,7 @@
 
 The agent says a place in words and NAIA makes the coordinates (0 to 1 from the top left, whatever the size of the image): free ones for
 NovelAI V5, one of 5x5 cells for V4 and V4.5. An entry is one appearance, not one person: the same character can stand in every panel of a
-comic (`C1, smile @ panel 2` has the looks and clothes of the first entry), and a thing or a speech bubble has a place as well.
+comic (core/agent_comic.py; `C1, smile @ panel 2` has the looks and clothes of the first person), and a thing or a speech bubble has a place as well.
 `@ more left` changes the last image: the same prompt and seed, only the place is new.
 """
 from __future__ import annotations
@@ -24,7 +24,6 @@ _MOVE = r"\b(move[ds]?|shift(ed)?)\b|옮\w*|이동\w*"
 _PANEL = r"\b(?:panel|koma)\s*(\d)(?:\s*(?:of|/)\s*(\d))?|\b(\d)(?:st|nd|rd|th)\s*(?:panel|koma)|(\d)\s*번?째?\s*(?:컷|칸)|(첫|두|세|네)\s*번째\s*(?:컷|칸)"
 _FILLERS = r"\b(of|the|at|in|on|to|a|and|side|hand|part|area|image|picture|canvas|screen|frame)\b|쪽|편|화면|으로|에서|에|로|[-_/.\s]"
 _SPEECH = re.compile(r",?\s*(?:\b(?:says?|saying|speech|speech bubble)\b|대사|말풍선)?\s*:?\s*[\"“”「]([^\"“”「」]+)[\"“”」]", re.IGNORECASE)
-_KOMA = re.compile(r"(\d)\s*-?(?:koma|컷|panels?)\b.*|comic|만화", re.IGNORECASE)
 
 
 class PlaceError(PictureError):
@@ -63,15 +62,14 @@ def place(text: str) -> dict[str, Any]:
         total = int(panel[2] or 0)
         if not 0 < number <= (total or number):
             raise PlaceError("invalid_arguments", f"There is no panel {number}")
-        return {"said": said, "panel": (number, total), "x": x, "y": None}
+        return {"said": said, "panel": (number, total), "x": x, "y": None, "down": down}
     return {"said": said, "x": x, "y": y, **({"again": True} if move else {})}
 
 
 def read(text: str) -> dict[str, Any]:
     """An entry without its place and speech: {prompt, place?, says?, tail (both, as they were written)}."""
-    says = None
-    if found := _SPEECH.search(text):
-        says, text = found[1].strip(), text[:found.start()] + text[found.end():]
+    says = " ".join(found[1].strip() for found in _SPEECH.finditer(text)) or None   # two bubbles of one person do not work: one line
+    text = _SPEECH.sub("", text)
     out: dict[str, Any] = {"prompt": text.strip().strip(",").strip(), "tail": f', "{says}"' if says else ""}
     if says:
         out["says"] = says
@@ -84,30 +82,6 @@ def read(text: str) -> dict[str, Any]:
     if says and not out["prompt"]:   # a bubble with a place of its own, not that of the speaker
         out.update(prompt="object, speech bubble", tail=out["tail"].removeprefix(", "), alone=True)
     return out
-
-
-def comic(args: Any, people: list[dict[str, Any]]) -> None:
-    """Panels: how many there are, and `args.layout` for the prompt. The post that is drawn need not be a comic."""
-    panels = [row["place"]["panel"] for row in people if (row.get("place") or {}).get("panel")]
-    if not panels:
-        return
-    scene = getattr(args, "scene", None)
-    terms = [term.strip() for term in (scene if scene is not None else args.prompt or "").split(",")]
-    told = next((int(found[1]) for term in terms if (found := _KOMA.fullmatch(term)) and found[1]), 0)
-    highest = max(max(pair) for pair in panels)
-    # "4koma" with panels 1, 2 left, 2 right and 3: three rows, one of them with two panels. Without the number, left and right are two people in one panel.
-    placed = [(row["place"]["panel"][0], row["place"]["x"], row.get("alone")) for row in people if (row.get("place") or {}).get("panel")]
-    spots = {(row, side) for row, side, bubble in placed if not bubble or side and any(row == other and there and there != side for other, there, _ in placed)}
-    total = highest if highest < told <= len(spots) else max(2, told, highest)
-    for row in people:
-        if panel := (row.get("place") or {}).get("panel"):
-            side = row["place"]["x"]
-            row["place"] = {**row["place"], "y": round((panel[0] - .5) / total, 3)}
-            if side and side != .5 and any(at == panel[0] and other and (other > .5) != (side > .5) for at, other, _ in placed):
-                row["place"]["half"] = [.6, .9] if side > .5 else [.1, .4]   # on the line between two panels it would be in the wrong one
-    if scene is not None:
-        args.scene = ", ".join(term for term in terms if term and not _KOMA.fullmatch(term))
-        args.layout = f"{max(total, told)}koma, comic"
 
 
 def _spread(points: list[dict[str, float] | None], loose: list[bool], halves: list[Any]) -> None:
@@ -195,8 +169,11 @@ def arrange(context: Any, people: list[dict[str, Any]], model: Any, *, apart: bo
             for row, point in zip(people, coordinates([row.get("place") for row in people], _family(context, model),
                                                           [row.get("gender") == "object" for row in people])):
                 row.update(position=point, at=f"x {point['x']:g}, y {point['y']:g}" + ("" if row.get("place") else " (free place, not said)"))
-            if any((row.get("place") or {}).get("panel") for row in people):   # as one reads, so that the texts meet their panels
-                people.sort(key=lambda row: (row["position"]["y"], row["position"]["x"]))
+            if any((row.get("place") or {}).get("order") for row in people):   # as one reads, so that the texts meet their panels
+                for row in people:
+                    if named := (row.get("place") or {}).get("named"):
+                        row["at"] = f"{named} ({row['at']})"
+                people.sort(key=lambda row: ((row.get("place") or {}).get("order") or (99, 0), row["position"]["x"], row["position"]["y"]))
         else:
             warnings.append("Places (@) work only with NovelAI V4 and later and with characters_in auto: these were not used. Tell the user")
     return list(dict.fromkeys(warnings))

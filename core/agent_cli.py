@@ -147,6 +147,8 @@ def parser() -> argparse.ArgumentParser:
     page = commands.add_parser("page", help="Address of a page on this PC that shows this session's images")
     page.add_argument("--open", action="store_true", help="Also open it in the user's browser")
     commands.add_parser("serve", help="(internal) run as the resident server")
+    guide = commands.add_parser("guide", help="Read before the first of its kind: comic (several panels, speech bubbles), places (who stands where)")
+    guide.add_argument("topic", nargs="?", default="comic", help="comic or places")
     mcp = commands.add_parser("mcp", help="The same as a few permanent tools for an agent (MCP over stdio)")
     mcp.add_argument("--config", action="store_true", help="Print the entry for the agent's MCP configuration instead of starting")
     connections = commands.add_parser("connections", help="Which engines (NAI, WEBUI, ComfyUI) are set up, which was used last, "
@@ -276,6 +278,7 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--character", action="append", default=[], help="A character: just the name as in `characters`, or its number in the last "
                          "list; its looks are added from the character data. Or a description \"girl, black hair, red eyes\", or asset:ID[:VARIATION] "
                          "for one saved in Assets (see library). Repeatable, one per character")
+        sub.add_argument("--rows", help="Comic (see `guide comic`): panels in each row from the top, \"1 2 1\", with --character \"... @ panel 2 left\"")
         if name == "generate":
             sub.add_argument("--reference", action="append", default=[], help="NovelAI V4.5 and V5: draw it after this picture (Character Reference). "
                              "\"PICTURE[, AS][, same outfit][, STRENGTH][, fidelity N]\": PICTURE = a file, a name or number from library list --kind "
@@ -323,7 +326,7 @@ def parser() -> argparse.ArgumentParser:
 # Commands whose positional words come after the options in a JSON request.
 _POSITIONALS = {"tags": ("query",), "explore": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
                 "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "options": ("action", "name", "value"), "jobs": ("job",),
-                "server": ("action",), "page": (), "inspect": ("image",), "image": ("words",), "wildcards": ("name",),
+                "server": ("action",), "page": (), "guide": ("topic",), "inspect": ("image",), "image": ("words",), "wildcards": ("name",),
                 "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",), "characters": ("query",),
                 "thumbs": ("action", "query"), "library": ("action", "item")}
 # Options that may be given several times; a JSON request writes them as a list.
@@ -958,7 +961,7 @@ def new_output(args):
 
 # What decides which posts are drawn and what the prompt is made of them.
 _DRAWN_BY = ("mode", "preset", "scene", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
-             "no_permanent_exclude", "phrases", "count", "model", "reference")
+             "no_permanent_exclude", "phrases", "count", "model", "reference", "rows")
 PREVIEW_HOURS = 6
 
 
@@ -1131,9 +1134,10 @@ def execute(context, source, args, secrets=(), session=None):
     model = args.model or context.remote_params.get("model")
     apart = args.mode == "NAI" and chosen_options["characters_in"] == "auto" and str(model or "") != "NAID3"
     warnings = []
-    from core import agent_places
+    from core import agent_comic, agent_places
+    if args.character:
+        agent_comic.lay_out(args, people)
     if people:
-        agent_places.comic(args, people)
         warnings += agent_places.arrange(context, people, model, apart=apart)
     args.characters = [{key: row[key] for key in ("prompt", "negative", "name", "asset", "position") if key in row} for row in people] if apart else []
     if people and not apart and any(row["negative"] for row in people):
@@ -1495,6 +1499,9 @@ def dispatch(args, secrets, record):
         return (agent_profile.status(args) if args.action == "status"
                 else agent_profile.share_data(args.path) if args.action == "share"
                 else agent_profile.save_choice(args.path if args.action == "use" else None))
+    if args.command == "guide":
+        from core.agent_comic import guide
+        return guide(args.topic)
     if args.command == "mcp":
         from core.agent_mcp import config
         return config(args)

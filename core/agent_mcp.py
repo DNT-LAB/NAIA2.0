@@ -88,9 +88,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "characters": {"type": "array", "items": _TEXT, "description": "One entry per character: only the name (\"shiroko (blue archive)\") or its number "
                         "in the last character list (\"3\"). Add a look only if the user wants it different: \"rumia, black hair\". An own "
                         "character: \"girl, black hair\". A place, ONLY if the user says where: \"rumia @ left\" (far left, center, top right, "
-                        "bottom...). Comic (ONE call, one image): \"rumia, smile @ panel 1\", the same one again \"C1, crying @ panel 2\"; the number is the row: two in one row are \"@ panel 2 left\", \"@ panel 2 right\", with 4koma in scene, which has only what ALL share. "
+                        "bottom...). COMIC or panels (만화, 컷): FIRST read more [\"guide\", \"comic\"], then ONE call with rows; \"rumia, smile @ panel 1\", the same one again \"C1, crying @ panel 2 left\". "
                         "Speech: \"rumia, \\\"Hi!\\\"\"; a bubble at a place of its own is an entry: \"\\\"Hi!\\\" @ top left\". "
                         "A thing is ONE entry: \"object, hand with a mug @ bottom\". To shift somebody in the LAST image: only \"rumia @ more left\", no scene"},
+         "rows": _described(_TEXT, "Comic: panels per row from the top, \"1 2 1\""),
          "references": {"type": "array", "items": _TEXT, "description": "Pictures to draw after (캐릭터 레퍼런스), NovelAI V4.5 and V5: a file, a saved one's "
                         "name, or g1 (made here); then what to take: character (default), character+style, style, outfit (V5); "
                         "\"C:/a.png, same outfit\" keeps the clothes (V5); strength 0-1 if asked: \"g1, style, 0.5\". 5 Anlas each per image, always: say so. "
@@ -128,7 +129,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
 READS: dict[str, tuple[str, ...] | None] = {
     "combos": None, "artists": None, "viewpoint": None, "e621": None, "event-map": None, "preset-sets": None, "presets": None, "models": None,
     "library": None, "inspect": None, "wildcards": None, "tags": None, "search": None, "thumbs": ("kinds", "categories", "search"),
-    "workflow": ("status", "models"), "profile": ("status",), "assets": ("list",), "connections": ("status",), "session": ("show",)}
+    "workflow": ("status", "models"), "profile": ("status",), "assets": ("list",), "connections": ("status",), "session": ("show",), "guide": None}
 ANSWERS = {"connections": ("status", "use"), "profile": ("use", "share"), "assets": ("install", "list"), "setup": None, "workflow": ("status", "models"),
            "options": ("show", "set", "reset"), "server": ("status", "stop")}
 
@@ -210,7 +211,7 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
         if not any(given.get(name) for name in ("exact_prompt", "scene", "characters", "from", "references")) and given.get("scene") is None:
             raise Refused("generate needs scene, characters or both")
         what = [f"--prompt={given['exact_prompt']}"] if given.get("exact_prompt") else [
-            f"--scene={_query(given, 'scene')}", *_options(given, "ratings", "exclude", "from")]
+            f"--scene={_query(given, 'scene')}", *_options(given, "ratings", "exclude", "from", "rows")]
         if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
             raise Refused("characters must be a list of names")
         pictures = given.get("references") or []

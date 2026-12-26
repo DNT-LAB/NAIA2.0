@@ -8,6 +8,7 @@ character data, and the preset's pipeline does the rest. The user's standing cho
 from __future__ import annotations
 
 import difflib
+import itertools
 import random
 import re
 import unicodedata
@@ -35,7 +36,14 @@ ENOUGH = 12       # posts a condition has to leave, so that repeated calls do no
 _HEADS = {"girl": "girl", "1girl": "girl", "boy": "boy", "1boy": "boy", "other": "other", "1other": "other", "woman": "girl", "man": "boy",
           "소녀": "girl", "여자": "girl", "여자아이": "girl", "여성": "girl", "소년": "boy", "남자": "boy", "남자아이": "boy", "남성": "boy"}
 _THINGS = {"object", "물건", "소품"}
-_BODY = re.compile(r"(?!closed|half-closed|narrowed|rolling|wide|wet|messy|floating).*\b(hair|eyes|skin|ears|tail|horns|wings)$")   # "short black hair" is no tag
+# What somebody has or wears, in words that are no tag: "short black hair", "red hair in a bun", "navy suit"; not "holding a red tie" or "sleepy eyes".
+_BODY = re.compile(r"(?!closed|half-closed|narrowed|rolling|wide|wet|messy hair|floating|sparkling|tired|sleepy|empty|teary|\w+ing (?!to )(?!.*\bhair\b)(?<!wearing )|hands? |no )"
+                   r"(?:wearing )?.*\b(hair|eyes|skin|ears|tail|horns|wings|beard|mustache|freckles|ponytail|bun|bob|braids?|twintails|glasses|hat|cap|beanie|scarf|tie|necktie|"
+                   r"suit|coat|jacket|hoodie|sweater|sweatshirt|cardigan|shirt|t-shirt|blouse|vest|dress|skirt|jeans|pants|trousers|shorts|pajamas|apron|uniform|kimono|"
+                   r"shoes|boots|sneakers|gloves|backpack|bag|lanyard|earrings|necklace)( (in|with|over) .*)?$")
+_DOING = re.compile(r"(hands?|arms?|holding|adjusting|removing|tying|fixing|covering|carrying|taking off|putting on) ")   # "hand on hat" is no hat
+_ANIMAL = re.compile(r"(?:.*\s)?(cat|kitten|dog|puppy|rabbit|bunny|bird|parrot|hamster|fish|horse|cow|pig|fox|bear|duck|chicken|고양이|강아지|개|토끼|새)$")
+_SOMEBODY = re.compile(r"(?:.*\s)?(?:(man|boy|guy|male|father|grandfather|dad|brother|할아버지|아저씨|아버지|아빠)|(woman|girl|lady|female|mother|grandmother|mom|sister|할머니|아주머니|어머니|엄마))$")
 _COUNTED = re.compile(r"(solo|\d\+?(girls?|boys?|others?)|multiple (girls|boys|others))$")
 _ONE_OF = {"hair_color", "eye_color", "hair_length", "breast_size", "skin_color"}   # a person has one of each
 # In the looks dictionaries, but a matter of the moment, not of the person.
@@ -139,6 +147,12 @@ class Cast:
         """{prompt, gender, name?} for one entry: a name, a number of the last list, a name with wishes, or a description."""
         if _plain(text.split(",")[0]) in _THINGS:   # a thing with a place of its own
             return {"prompt": ", ".join(["object", *_split(text)[1:]]), "gender": "object", "from": "as written"}
+        first = _plain(text.split(",")[0])
+        if first not in self.rows and first not in _HEADS:   # "orange cat", "old man": no names
+            if _ANIMAL.match(first):
+                return {"prompt": ", ".join(["object", *_split(text)]), "gender": "object", "from": "as written"}
+            if somebody := _SOMEBODY.match(first):
+                text = f"{'boy' if somebody[1] else 'girl'}, {text}"
         terms = [self.english_work(term) for term in _split(name_and_work(text)) if _plain(term)]
         if number := re.fullmatch(r"#?(\d+)(번|\.)?", terms[0] if terms else ""):
             row = next((row for row in self.listed if row.get("number") == int(number[1])), None)
@@ -192,10 +206,16 @@ def _with(tags: list[str], wishes: list[str]) -> tuple[list[str], list[str]]:
     return tags, changed
 
 
+def _lasting(tag: str) -> bool:
+    """Whether words of a character prompt tell what somebody looks like or wears."""
+    word = _plain(tag)
+    return not _DOING.match(word) and bool(is_look(tag) or is_garment(tag) or _BODY.match(word))
+
+
 def same_person(first: dict[str, Any], wishes: list[str], usual: str, number: int) -> dict[str, Any]:
     """The app's Connect: who the first one is and what it wears, not what it does there."""
     own = {_plain(tag) for tag in _split(usual)}
-    tags = [tag for tag in _split(first["prompt"]) if (word := _plain(tag)) in own or word in _HEADS or word in _THINGS or is_look(tag) or is_garment(tag) or _BODY.match(word)]
+    tags = [tag for tag in _split(first["prompt"]) if (word := _plain(tag)) in own or word in _HEADS or word in _THINGS or _lasting(tag)]
     tags, changed = _with(tags, [_plain(term) for term in wishes])
     row = {**{key: first[key] for key in ("gender", "name", "work", "asset") if key in first}, "prompt": ", ".join(tags), "same_as": f"C{number}",
            "from": f"looks and clothes of C{number}"}
@@ -208,7 +228,7 @@ def distinct(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for row in people:
         who = (row.get("work"), row["name"]) if row.get("name") else None
         if who is None and (panel := (row.get("place") or {}).get("panel")):   # the same girl written out again for the next panel
-            looks = frozenset(word for tag in _split(row["prompt"]) if (word := _plain(tag)) and (is_look(tag) or is_garment(tag) or _BODY.match(word)))
+            looks = frozenset(word for tag in _split(row["prompt"]) if (word := _plain(tag)) and _lasting(tag))
             before = drawn.setdefault((row["gender"], looks), set())
             if looks and before and panel[0] not in before:
                 before.add(panel[0])
@@ -240,8 +260,11 @@ def cast(context: Any, source: Any, args: Any, session: Any) -> list[dict[str, A
             number = int(first[1])
             if not 0 < number <= index:
                 raise ComposeError("invalid_arguments", f"{terms[0]} means an earlier entry of the same call, and there is none")
-            if number - 1 in made:   # else its name is asked for first
-                source_row = made[number - 1]
+            # The second person, not the second entry: bubbles, things and repeats lie between. Beyond the persons it is the entry.
+            persons = [at for at in range(index) if at not in made or made[at]["gender"] != "object" and "same_as" not in made[at]]
+            at = persons[number - 1] if number <= len(persons) else number - 1
+            if at in made:   # else its name is asked for first
+                source_row = made[at]
                 usual = source_row["prompt"] if source_row.get("asset") else who.store._prompt(source_row["work"], source_row["name"]) if source_row.get("name") else ""
                 made[index] = {**same_person(source_row, terms[1:], usual, number), "negative": row["negative"] or source_row["negative"], **placed}
                 out.append(made[index])
@@ -423,6 +446,9 @@ def read_words(context: Any, source: Any, text: str, knows: Any) -> list[dict[st
                 continue
             word, *others = tags
             row["or"] = others[:3]
+        elif not knows(word) and 1 < len(parts := word.split()) < 6:   # "back to back", "one piece swimsuit": tags with hyphens
+            spelled = (parts[0] + "".join(map("".join, zip(gaps, parts[1:]))) for gaps in itertools.product(" -", repeat=len(parts) - 1))
+            word = next(filter(knows, spelled), word)
         if knows(word):
             row["tag"] = word
             continue

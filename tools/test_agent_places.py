@@ -126,7 +126,7 @@ class Placed(scenes.Scene):
         self.assertNotIn("at", result["cast"][0])
 
     def test_a_comic_of_one_person(self):
-        result, request = self.make("rumia, school uniform, smile @ panel 1", "C1, crying @ panel 2 left", "object, coffee mug @ panel 2 right", "C1 @ panel 3", scene="library, comic")
+        result, request = self.make("rumia, school uniform, smile @ panel 1", "C1, crying @ panel 2 left", "object, coffee mug @ panel 2 right", "C1 @ panel 3", scene="library, comic", more=("--rows", "1 2 1"))
         self.assertEqual(self.centers(request), [(.5, .167), (.3, .5), (.7, .5), (.5, .833)])
         for foreign in ("book", "reading", "open mouth", "black hair"):
             self.assertNotIn(foreign, request["v4_prompt"]["caption"]["base_caption"].split(", "), "what a post shows would be in every panel")
@@ -139,7 +139,7 @@ class Placed(scenes.Scene):
         self.assertIn("crying", second)
         self.assertEqual(mug, "object, coffee mug")
         base = request["v4_prompt"]["caption"]["base_caption"]
-        for tag in ("3koma", "comic", "1girl"):
+        for tag in ("4koma", "comic", "1girl"):
             self.assertEqual(base.split(", ").count(tag), 1, base)
         self.assertNotIn("3girls", base)
         self.assertEqual(result["cast"][1]["same_as"], "C1")
@@ -169,12 +169,21 @@ class Placed(scenes.Scene):
         _, request = self.make("girl, red hair @ panel 1", "girl, red hair @ panel 1", "girl, black hair @ panel 2", scene="2koma")
         self.assertIn("3girls", request["v4_prompt"]["caption"]["base_caption"].split(", "))
 
-    def test_two_panels_in_one_row(self):
-        people = [agent_places.read(text) for text in ("a @ panel 1", "b @ panel 2 left", "C1 @ panel 3", "c @ panel 2 right", '"Hi" @ panel 3 left')]
-        for scene, layout, last in (("4koma", "4koma, comic", .833), ("", "3koma, comic", .833), ("5koma", "5koma, comic", .5)):
-            args, rows = SimpleNamespace(scene=scene), [dict(row) for row in people]
-            agent_places.comic(args, rows)
-            self.assertEqual((args.layout, rows[2]["place"]["y"], rows[1]["place"]["y"] == rows[3]["place"]["y"]), (layout, last, True), scene)
+    def test_the_second_person_is_c2(self):
+        result, request = self.make("girl, red hair in a bun @ panel 1", '"Hello?" @ panel 1 right', "C1, smile @ panel 2 left", "old man, short beard @ panel 2 right", "orange cat @ panel 3 left",
+                                    "C2, laughing @ panel 3", scene="rain", more=("--rows", "1 2 1"))
+        texts = [row["char_caption"] for row in request["v4_prompt"]["caption"]["char_captions"]]
+        self.assertEqual(texts, ["girl, red hair in a bun", "object, speech bubble at the edge of the panel, tail pointing out of the panel, nobody there, handwritten text: Hello?",
+                                 "girl, red hair in a bun, smile", "boy, old man, short beard", "object, orange cat", "boy, old man, short beard, laughing"])
+        self.assertEqual(self.centers(request)[2:4], [(.3, .5), (.7, .5)])
+        base = request["v4_prompt"]["caption"]["base_caption"]
+        for part in ("1girl", "1boy", "4koma", "the middle row is split into two panels side by side"):
+            self.assertEqual(base.split(", ").count(part), 1, base)
+        self.assertEqual(result["cast"][3]["at"], "panel 2 right (x 0.7, y 0.5)")
+
+    def test_an_unclear_row_costs_nothing(self):
+        error, _ = self.make("rumia @ panel 1 left", "flandre scarlet @ panel 1 right", "C1 @ panel 2", scene="comic", code=1)
+        self.assertEqual((error["code"], error["details"]["rows"]["two panels"]), ("rows_needed", "2 1"))
 
     def test_speech(self):
         result, request = self.make('rumia, "안녕, 반가워" @ left', 'object, sign, "OPEN" @ right')

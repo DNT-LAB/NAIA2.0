@@ -188,6 +188,8 @@ def model_catalog(paths, mode="NAI"):
         if spec.inpainting_is_substitute:
             notes.append("Inpainting uses the Full variant rather than this Curated model.")
         row["selection_notes"] = notes
+        from core.agent_references import supported
+        row["references"] = supported(spec)   # what `generate --reference` can do with it; None = nothing
         row["id"] = "nai:" + spec.key
         row["select"] = {"model": row["id"]}
         items.append(row)

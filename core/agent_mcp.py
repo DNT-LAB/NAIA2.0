@@ -29,7 +29,8 @@ ABOUT = "NAIA image app on this PC: character looks, tags, prompt ideas, image g
 INSTRUCTIONS = ("Tools of the NAIA image app on this PC. Characters (looks, who has these looks, who is in this work): `character`. "
                 "How to picture something, which tags, how many posts, which scenes there are: `explore`, with the user's own words. "
                 "An image: `generate` with scene and characters, or from a result of explore; it writes the prompt from real posts, so do not "
-                "write one from memory. Generate only when the user asks for an image. The user only chats and sees none of this: answer in their "
+                "write one from memory. NAIA also draws after the user's picture (character reference, 캐릭터 레퍼런스; also of style and outfit) with "
+                "NovelAI V4.5 and V5: `generate` with references. Generate only when the user asks for an image. The user only chats and sees none of this: answer in their "
                 "language, without tool names, commands, options or ids. Tags and prompt text may be named.")
 
 _TEXT, _NUMBER, _YES = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
@@ -87,6 +88,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "characters": {"type": "array", "items": _TEXT, "description": "One entry per character: only the name (\"shiroko (blue archive)\") or its number "
                         "in the last character list (\"3\"). Add a look only if the user wants it different: \"rumia, black hair\". An own "
                         "character: \"girl, black hair, red eyes\""},
+         "references": {"type": "array", "items": _TEXT, "description": "Pictures to draw after (캐릭터 레퍼런스), NovelAI V4.5 and V5: a file, a saved one's "
+                        "name, or g1 (made here); then what to take: character (default), character+style, style, outfit (V5); "
+                        "\"C:/a.png, same outfit\" keeps the clothes (V5); strength 0-1 if asked: \"g1, style, 0.5\". 5 Anlas each per image, always: say so. "
+                        "A person still needs 1girl or 1boy in scene"},
          "exact_prompt": _described(_TEXT, "Only when the user dictated the whole prompt word for word; replaces scene and leaves the preset's tags out"),
          "ratings": _RATINGS, "exclude": _described(_TEXT, "Comma list of tags the source post must not have"),
          "negative": _described(_TEXT, "Replaces the preset's negative prompt; normally omit it"),
@@ -107,7 +112,8 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
     "more": (
         "Other read-only commands of NAIA, as a list of words. [\"search\", \"tag, tag\"] posts of the whole archive; [\"artists\", \"tag\"] who draws it; "
         "[\"viewpoint\", \"--view\", \"rear\"] camera as tags; [\"e621\", \"search\", \"tail\"]; [\"event-map\", \"narrow\", \"--include\", \"library, *solo\"] "
-        "tags that occur together; [\"presets\"]; [\"models\"]; [\"library\", \"list\", \"--kind\", \"character\"] what the user saved; [\"inspect\", \"file.png\"] "
+        "tags that occur together; [\"presets\"]; [\"models\"]; [\"library\", \"list\", \"--kind\", \"character\"] what the user saved "
+        "(kind reference: reference pictures); [\"inspect\", \"file.png\"] "
         "prompt of an image. Add \"--help\" for the options of one.",
         {"words": {"type": "array", "items": _TEXT}}, ["words"], True),
 }
@@ -194,16 +200,21 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
             raise Refused("Give scene or from, or exact_prompt when the user dictated the whole prompt; not both")
         people = given.get("characters") or []
         people = [people] if isinstance(people, str) else people
-        if not any(given.get(name) for name in ("exact_prompt", "scene", "characters", "from")) and given.get("scene") is None:
+        if not any(given.get(name) for name in ("exact_prompt", "scene", "characters", "from", "references")) and given.get("scene") is None:
             raise Refused("generate needs scene, characters or both")
         what = [f"--prompt={given['exact_prompt']}"] if given.get("exact_prompt") else [
             f"--scene={_query(given, 'scene')}", *_options(given, "ratings", "exclude", "from")]
         if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
             raise Refused("characters must be a list of names")
+        pictures = given.get("references") or []
+        pictures = pictures if isinstance(pictures, list) else [pictures]
+        if not all(isinstance(picture, (str, dict)) for picture in pictures):
+            raise Refused("references must be a list of {\"image\": \"C:/file.png\", \"as\": \"character\"}")
         output = given.get("output") or str(folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1000:03d}.png")
         return [*([] if given.get("dry_run") else ["--no-wait"]), "generate", *what,
                 *(["--negative=" + str(given["negative"])] if given.get("negative") is not None else []),
                 *_options(given, "width", "height", "seed", "preset"), *(f"--character={person}" for person in people),
+                *(f"--reference={picture if isinstance(picture, str) else json.dumps(picture, ensure_ascii=False)}" for picture in pictures),
                 f"--count={max(1, _whole(given, 'count', 1, 10))}", f"--output={output}", *(["--dry-run"] if given.get("dry_run") else [])]
     if tool == "job":
         return ["jobs", *(["--cancel"] if given.get("cancel") else []), "--", _query(given, "id")]

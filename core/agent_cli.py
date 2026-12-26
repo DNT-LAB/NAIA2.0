@@ -14,6 +14,8 @@ Which command for which question:
                                                                                    (show its `picture` file in the chat)
   any, random ones of them (again = others)                                        characters "small breasts" --random --limit 8
   let me look through all of them and choose                                       characters "..." --page
+  draw it with this picture as character, style or outfit reference (캐릭터        generate --scene "..." --reference "C:/a.png" (or "NAME, style, 0.6")
+  레퍼런스, Precise Reference; NovelAI V4.5 and V5); what the user saved for that    library list --kind reference
   which characters did I choose there                                              characters --picked
   how do I put this scene, pose or composition into a prompt; what goes with it    explore "비, 우산, 까치발로 서기" (the user's own words)
   more of it, narrower; draw it                                                    explore "밤" --from r1; generate --scene "" --from r1 (or r1.2)
@@ -270,6 +272,11 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--character", action="append", default=[], help="A character: just the name as in `characters`, or its number in the last "
                          "list; its looks are added from the character data. Or a description \"girl, black hair, red eyes\", or asset:ID[:VARIATION] "
                          "for one saved in Assets (see library). Repeatable, one per character")
+        if name == "generate":
+            sub.add_argument("--reference", action="append", default=[], help="NovelAI V4.5 and V5: draw it after this picture (Character Reference). "
+                             "\"PICTURE[, AS][, same outfit][, STRENGTH][, fidelity N]\": PICTURE = a file, a name or number from library list --kind "
+                             "reference, g1 (an image of this session) or asset:ID; AS = character (default), character+style, style, outfit (V5). "
+                             "Strength 0-1, on V5 up to 5 (default 1). Repeatable; each costs 5 Anlas per image, also when the image is free")
         source = sub.add_mutually_exclusive_group(required=name == "generate")
         source.add_argument("--scene", help="What the user wants to see, without the characters' looks: \"library, reading\" (English or Korean; "
                             "empty: anything). The prompt is made from a real post with these tags. The normal way to make an image")
@@ -314,7 +321,7 @@ _POSITIONALS = {"tags": ("query",), "explore": ("query",), "search": ("query",),
                 "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",), "characters": ("query",),
                 "thumbs": ("action", "query"), "library": ("action", "item")}
 # Options that may be given several times; a JSON request writes them as a list.
-_REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative"}
+_REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative", "reference"}
 _DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "options": "show", "server": "status",
                     "e621": "categories", "thumbs": "kinds", "library": "kinds"}
 _FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked"}
@@ -374,6 +381,8 @@ def _parse(argv):
             value = ", ".join(value)
         values = value if isinstance(value, list) and key in _REPEATED else [value]
         for item in values:
+            if key == "reference" and isinstance(item, dict):
+                item = json.dumps(item, ensure_ascii=False)
             if isinstance(item, (dict, list, bool)) or item is None:
                 raise CliError("invalid_request", f"Invalid value for {key}")
             # Equals keeps a prompt starting with '-' from being parsed as a flag.
@@ -819,9 +828,12 @@ def generation_cost(context, params, mode):
         return {"applicable": False, "reason": "Anlas applies only to NAI"}
     from core.nai_anlas_cost import estimate_anlas_cost
     from core.nai_free_usage import is_free_generation
+    from core.agent_references import ANLAS
+    references = ANLAS * len(params.get("director_reference_images") or [])   # charged on top, also when the image is free
     return {"applicable": True, "unit": "Anlas", "estimated": True,
-            "anlas": estimate_anlas_cost(context, params),
-            "anlas_if_paid": estimate_anlas_cost(context, params, ignore_free=True),
+            "anlas": estimate_anlas_cost(context, params) + references,
+            "anlas_if_paid": estimate_anlas_cost(context, params, ignore_free=True) + references,
+            **({"anlas_for_references": references} if references else {}),
             "meets_free_conditions": is_free_generation(context, params),
             "account_access_verified": False, "quota_verified": False,
             "note": "Local estimate only. Zero requires eligible Opus access and available free usage; otherwise anlas_if_paid applies. Actual provider billing may differ."}
@@ -934,7 +946,7 @@ def new_output(args):
 
 # What decides which posts are drawn and what the prompt is made of them.
 _DRAWN_BY = ("mode", "preset", "scene", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
-             "no_permanent_exclude", "phrases", "count", "model")
+             "no_permanent_exclude", "phrases", "count", "model", "reference")
 PREVIEW_HOURS = 6
 
 
@@ -1094,6 +1106,10 @@ def execute(context, source, args, secrets=(), session=None):
             raise SetupRequired("model_selection_required", "Choose a model before generating in a fresh environment.",
                                 {"requires_user_input": True, "needs": [*missing_credential(context, "NAI").get("needs", []), nai_model_need(source)], "catalog": model_catalog(source)})
         args.model = resolve_model(source, chosen)
+    pictures = getattr(args, "pictures", None) or []
+    if pictures:
+        from core import agent_references
+        references = agent_references.attach(context, source, pictures, args.model)
     from core import agent_compose
     chosen_options = agent_compose.options(session)
     people = agent_compose.cast(context, source, args, session) if args.character or args.scene is not None else []
@@ -1132,6 +1148,9 @@ def execute(context, source, args, secrets=(), session=None):
     if people:
         base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "changed", "prompt") if row.get(key)},
                          "in": "its own character prompt, sent beside `prompt`" if apart else "the main prompt"} for row in people]
+    if pictures:
+        args.references = agent_references.record(references)
+        base.update(references=references, references_cost=agent_references.price(references, args.count))
     if args.command == "generate" and args.prompt is not None:
         base["prompt_note"] = "Sent exactly as given, without the preset's artists and quality tags. --scene makes a prompt that has them."
     items = []
@@ -1302,6 +1321,8 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
         record["workflow"] = pipeline["workflow"]
     if rows := getattr(args, "characters", None):
         record["characters"] = rows
+    if rows := getattr(args, "references", None):
+        record["references"] = rows
     for key, value in (("source_id", result.get("source_id")), ("event_map_pins", (info.get("dataset") or {}).get("pins")),
                        ("event_map_include", (info.get("dataset") or {}).get("include")),
                        ("event_map_exclude", (info.get("dataset") or {}).get("exclude")),
@@ -1310,6 +1331,10 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
             record[key] = value
     stored, size, metadata = save_image(service, request, target, record, secrets)
     executed = stored.item.generation_params
+    if getattr(args, "references", None):
+        sent = executed.get("_executed_reference_slots") or []
+        if len(sent) != len(args.references) or any(row.get("blocked") for row in sent):
+            out["references_problem"] = "The image was made, but not all reference pictures were sent with it"
     out["parameters"] = effective({key: executed.get(key, value) for key, value in out["parameters"].items()})
     return {**out, "prompt": executed.get("input", result["prompt"]),
             "negative_prompt": executed.get("negative_prompt", out["negative_prompt"]), "output": str(target), "bytes": size,
@@ -1368,7 +1393,7 @@ def uses_profile(args):
 def session_command(session, args):
     from core.agent_compose import options
     if args.action == "clear":
-        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models", "presets", "options", "listed", "shown")] and data.update(results=[], images=[]))
+        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models", "presets", "options", "listed", "listed_references", "shown")] and data.update(results=[], images=[]))
     return {"session": session.name, "engine": session.data.get("engine"), "models": session.data.get("models") or {},
             "presets": session.data.get("presets") or {}, "options": options(session), "results": session.data["results"], "images": session.data["images"]}
 
@@ -1492,9 +1517,16 @@ def dispatch(args, secrets, record):
     from core import agent_extras, agent_pictures
     for helpers in (agent_extras, agent_pictures):
         if args.command in helpers.COMMANDS:
-            return helpers.run(args, source)
+            result = helpers.run(args, source)
+            if args.command == "library" and args.kind == "reference" and args.action == "list":
+                from core.agent_references import shown
+                result.update(shown(source, session, result["items"], args.offset + 1))
+            return result
     if getattr(args, "character", None) or getattr(args, "character_negative", None):
         args.characters = agent_pictures.prompt_characters(args, source)
+    if getattr(args, "reference", None):
+        from core import agent_references
+        args.pictures = agent_references.prepare(source, session, args)
     if getattr(args, "from_result", ""):
         apply_result(session, args)
     with isolated_session(args, secrets) as (context, source):

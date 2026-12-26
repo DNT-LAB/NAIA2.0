@@ -507,8 +507,9 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
         drawn = _from_archive(context, source, args, people)
     posts, record, extra = drawn
     own = record["source"] == "posts of these characters"
-    dressed = any(is_garment(tag) for tag in extra)   # a swimsuit was wished for, and the post shows a dress
-    clean = chosen["strip_looks"] == "always" or (chosen["strip_looks"] == "auto" and bool(people))
+    shows = getattr(args, "shows", None)   # what the user's reference pictures decide (agent_references)
+    dressed = any(is_garment(tag) for tag in extra) or bool(shows and shows.clothes)   # a swimsuit was wished for, and the post shows a dress
+    clean = chosen["strip_looks"] == "always" or (chosen["strip_looks"] == "auto" and bool(people or shows and shows.person))
     flat = any({"flat chest", "small breasts"} & {_plain(tag) for tag in _split(row["prompt"])} for row in people)
     gone: dict[str, None] = {}
     if not apart:

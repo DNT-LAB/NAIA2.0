@@ -26,7 +26,7 @@ LIBRARY_KINDS = {
     "v5-scene": "V5 scenes: prompt, characters with positions, resolution",
     "scene": "Interactive scenes: background, composition, characters",
     "snapshot": "Interactive character looks",
-    "reference": "Character Reference pictures the user keeps",
+    "reference": "Pictures the user keeps as character, outfit or style references; generate takes them by name or number",
 }
 
 
@@ -496,11 +496,13 @@ def _references(source: Any) -> list[dict[str, Any]]:
     book = book if isinstance(book, dict) else {}
     named = book.get("items") if isinstance(book.get("items"), dict) else {}
     folders = {row.get("id"): row.get("name") for row in book.get("categories") or [] if isinstance(row, dict)}
+    from core.ref_vibe_library import item_group, reference_settings
     rows = []
     for path in sorted((folder / "images").glob("*.png"), key=lambda path: -path.stat().st_mtime):
         row = named.get(path.stem) if isinstance(named.get(path.stem), dict) else {}
-        rows.append({"id": path.stem, "name": str(row.get("name") or ""), "group": str(row.get("group") or ""),
-                     "folder": str(folders.get(row.get("category")) or ""), "image": str(path)})
+        name = row.get("name") or _json(folder / "metadata" / f"{path.stem}.json").get("character_name")
+        rows.append({"id": path.stem, "name": str(name or ""), "group": item_group(row), "folder": str(folders.get(row.get("category")) or ""),
+                     "fidelity": reference_settings(row.get("settings"))["fidelity"], "image": str(path)})
     return rows
 
 

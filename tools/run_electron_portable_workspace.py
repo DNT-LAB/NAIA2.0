@@ -185,6 +185,8 @@ def _workspace_builder_config(
     build["extraResources"] = extra_resources
     build["extraFiles"] = [
         {"from": str((release_root / "README_RELEASE.txt").resolve()), "to": "README_RELEASE.txt"},
+        {"from": str((release_root / "AGENTS.md").resolve()), "to": "AGENTS.md"},
+        {"from": str((release_root / "CLAUDE.md").resolve()), "to": "CLAUDE.md"},
         {"from": str((release_root / "RELEASE_MANIFEST.json").resolve()), "to": "RELEASE_MANIFEST.json"},
         {"from": str((release_root / "CHECKSUMS.sha256").resolve()), "to": "CHECKSUMS.sha256"},
     ]

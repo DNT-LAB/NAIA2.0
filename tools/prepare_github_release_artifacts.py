@@ -110,6 +110,8 @@ def _validate_package_root(package_root: Path) -> list[dict[str, str]]:
     required = [
         "NAIA.exe",
         "README_RELEASE.txt",
+        "AGENTS.md",
+        "CLAUDE.md",
         "RELEASE_MANIFEST.json",
         "CHECKSUMS.sha256",
         "resources/naia-backend",

@@ -15,6 +15,7 @@ that Electron can consume:
       utils/...
   user-data/
   README_RELEASE.txt
+  AGENTS.md, CLAUDE.md
 ```
 """
 
@@ -139,6 +140,41 @@ AGENT_CLI_README = [
 ]
 
 
+# 에이전트가 폴더를 열면 저절로 읽는 안내(2026-12-26 사용자 지시). README_RELEASE.txt 는 스스로 찾아 읽지 않아서,
+# 안내를 못 받은 에이전트가 폴더 전체를 뒤졌다. Codex 등은 AGENTS.md 를, Claude 는 CLAUDE.md 만 읽는다.
+# 매 대화에 실리므로 짧게 둔다. "도움말을 보라" 로는 부족했다 - 자주 하는 부탁은 명령을 그대로 적는다.
+AGENT_GUIDE = """# NAIA: guide for AI agents
+
+This is the folder of the NAIA image app (`NAIA.exe`). When the user asks for something from NAIA (setup, a character, a scene,
+tags, an image), run its command-line tool from this folder. Do not search the files for how it works: they are many gigabytes.
+
+| The user asks | Run |
+|---|---|
+| "NAIA 셋업해 줘", is it ready | `resources/python/python.exe resources/naia-backend/NAIA_cli.py setup` |
+| how a character looks, who looks like this | `... NAIA_cli.py characters "하츠네 미쿠"` |
+| scenes, poses, tags | `... NAIA_cli.py explore "비, 우산"` (the user's own words, any language) |
+| an image | `... NAIA_cli.py generate --scene "library, reading" --character "NAME"` |
+| "NAIA 서버 꺼 줘" | `... NAIA_cli.py server stop` (never kill a process) |
+
+`...` is the same beginning as in the first row. Anything else: `... NAIA_cli.py --help`, then `README_RELEASE.txt`.
+
+- Each command prints one JSON object. `setup`: if `needs` is empty, tell the user `summary` in one line; otherwise ask them the
+  questions in `needs`.
+- The error `runtime_env_missing` means: ask the user to start `NAIA.exe` once.
+- Generate only when the user asks for an image, with their current settings. If it would cost Anlas, ask first (`--dry-run` shows it).
+- The user only chats: answer in their language, without commands, options or result ids. If an answer names a picture file, show it.
+- Start `NAIA.exe` only if the user asks for the app itself.
+- `user-data` holds the user's settings, tokens and images. Do not read through it, change it by hand or print a token.
+- LoRA training: follow `resources/naia-backend/lora_training/GUIDE.txt`.
+"""
+AGENT_GUIDE_FILES = {"AGENTS.md": AGENT_GUIDE, "CLAUDE.md": "@AGENTS.md\n"}
+
+
+def _write_agent_guide(target: Path) -> None:
+    for name, text in AGENT_GUIDE_FILES.items():
+        (target / name).write_text(text, encoding="utf-8", newline="\n")
+
+
 def _write_release_readme(target: Path) -> None:
     (target / "README_RELEASE.txt").write_text(
         "\n".join(
@@ -183,6 +219,7 @@ def stage_electron_release(
         backend_target.mkdir(parents=True, exist_ok=True)
         (target / "user-data").mkdir(parents=True, exist_ok=True)
         _write_release_readme(target)
+        _write_agent_guide(target)
         for relative in files:
             source_file = source / relative
             destination = backend_target / relative

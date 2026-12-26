@@ -404,6 +404,10 @@ def audit_release_paths(
         parts = relative.parts
         if len(parts) >= 2 and parts[0] == "resources" and parts[1] == "progrok-runtime":
             continue
+        # The guide for the user's AI agents, written by stage_electron_release. Only at the top: the development files of
+        # the same names stay out of resources/naia-backend.
+        if relative.as_posix() in {"AGENTS.md", "CLAUDE.md"}:
+            continue
         reason = (
             _has_forbidden_path_pattern(relative)
             or _has_forbidden_part(relative)

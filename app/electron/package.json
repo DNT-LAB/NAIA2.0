@@ -126,6 +126,14 @@
         "to": "README_RELEASE.txt"
       },
       {
+        "from": "dist/NAIA-Web/AGENTS.md",
+        "to": "AGENTS.md"
+      },
+      {
+        "from": "dist/NAIA-Web/CLAUDE.md",
+        "to": "CLAUDE.md"
+      },
+      {
         "from": "dist/NAIA-Web/RELEASE_MANIFEST.json",
         "to": "RELEASE_MANIFEST.json"
       },

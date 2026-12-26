@@ -197,6 +197,7 @@ class Server:
         self.guard = threading.Lock()
         self.setups: dict[str, Any] = {}   # session -> core.agent_setup_page.Setup
         self.grids: dict[str, Any] = {}    # session -> core.agent_character_page.Grid
+        self.albums: dict[str, Any] = {}   # session -> core.agent_album_page.Board
         self.packs: dict[str, Any] = {}    # NAIA folder -> core.agent_character_page.Pack, a download for the page
         self.resident = Resident()
         self.used = time.monotonic()
@@ -256,7 +257,7 @@ class Server:
             if job is None:
                 return
             if job.stop.is_set() or self.stopping.is_set():
-                self._finish(job, _error("cancelled", "The command was cancelled before it started; nothing was done"), 2)
+                self._finish(job, self._pressed(job, _error("cancelled", "The command was cancelled before it started; nothing was done")), 2)
                 continue
             job.state = "running"
             agent_cli.JOB = job
@@ -267,12 +268,29 @@ class Server:
                 payload, code = _error("execution_failed", f"{type(exc).__name__}: {exc}"), 1
             finally:
                 agent_cli.JOB = None
+            payload = self._pressed(job, payload)
+            if job.command == "image" and "board" not in job.request and payload.get("ok"):
+                payload, code = self._show_album(job, payload)
             if job.command == "generate" and payload.get("ok") and payload["result"].get("executed"):
                 payload["result"]["page"] = self.page_url(job.session)
             if job.command == "characters" and payload.get("ok"):
                 payload, code = self._show_characters(job, payload, code)
             self._finish(job, payload, code)
             self.resident.rest()
+
+    def _pressed(self, job: Job, payload: dict[str, Any]) -> dict[str, Any]:
+        """A generation that the user started on the page of their past pictures: the page gets it, the job only the number."""
+        if "board" not in job.request:
+            return payload
+        from core import agent_album_page
+        return agent_album_page.made(job, payload)
+
+    def _show_album(self, job: Job, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        from core import agent_album_page
+        try:
+            return agent_album_page.show(self, job, payload)
+        except Exception as exc:   # without its message, which may name a file
+            return _error("execution_failed", f"The page of pictures could not be made ({type(exc).__name__})"), 1
 
     def _show_characters(self, job: Job, payload: dict[str, Any], code: int) -> tuple[dict[str, Any], int]:
         from core import agent_character_page
@@ -389,22 +407,26 @@ class _Handler(BaseHTTPRequestHandler):
             if self.headers.get("Origin") or not hmac.compare_digest(given.encode(), owner.key.encode()):
                 return self._send(403, {"error": "key"})
             return self._control(owner, path[len("/control/"):])
-        from core import agent_character_page, agent_page, agent_setup_page
-        files = {**agent_page.FILES, **agent_setup_page.FILES, **agent_character_page.FILES}
+        from core import agent_album_page, agent_character_page, agent_page, agent_setup_page
+        files = {**agent_page.FILES, **agent_setup_page.FILES, **agent_character_page.FILES, **agent_album_page.FILES}
         if self.command == "GET" and path in files:
             kind, body = files[path]
             return self._send(200, body.encode("utf-8"), kind)
-        if path.startswith(("/page/", "/setup-page/", "/character-page/")):
+        if path.startswith(("/page/", "/setup-page/", "/character-page/", "/album-page/")):
             session, _, given = (self.headers.get("X-NAIA-Page") or "").partition(":")
             origin, setup = self.headers.get("Origin"), path.startswith("/setup-page/")
             characters = path.startswith("/character-page/")
-            wanted = owner.setup_key(session) if setup else owner.page_key("characters", session) if characters else owner.view_key(session)
+            album = path.startswith("/album-page/")
+            wanted = (owner.setup_key(session) if setup else owner.page_key("characters", session) if characters else
+                      owner.page_key("album", session) if album else owner.view_key(session))
             if origin not in (None, f"http://127.0.0.1:{owner.port}") or not hmac.compare_digest(given.encode(), wanted.encode()):
                 return self._send(403, {"error": "key"})
             if setup:
                 return self._send(*agent_setup_page.answer(owner, session, self.command, path[len("/setup-page/"):], self._body))
             if characters:
                 return self._send(*agent_character_page.answer(owner, session, self.command, path[len("/character-page/"):], self._body))
+            if album:
+                return self._send(*agent_album_page.answer(owner, session, self.command, path[len("/album-page/"):], self._body))
             status, body, kind = agent_page.answer(owner, session, self.command, path[len("/page/"):])
             return self._send(status, body, kind)
         self._send(404, {"error": "not found"})

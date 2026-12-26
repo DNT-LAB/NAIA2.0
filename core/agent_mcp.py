@@ -30,7 +30,7 @@ INSTRUCTIONS = ("Tools of the NAIA image app on this PC. Characters (looks, who 
                 "How to picture something, which tags, how many posts, which scenes there are: `explore`, with the user's own words. "
                 "An image: `generate` with scene and characters, or from a result of explore; it writes the prompt from real posts, so do not "
                 "write one from memory. NAIA also draws after the user's picture (character reference, 캐릭터 레퍼런스; also of style and outfit) with "
-                "NovelAI V4.5 and V5: `generate` with references. Generate only when the user asks for an image. The user only chats and sees none of this: answer in their "
+                "NovelAI V4.5 and V5: `generate` with references. Pictures the user made before: `image`. Generate only when the user asks for an image. The user only chats and sees none of this: answer in their "
                 "language, without tool names, commands, options or ids. Tags and prompt text may be named.")
 
 _TEXT, _NUMBER, _YES = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
@@ -87,7 +87,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "from": _described(_TEXT, "ALWAYS give this when you used explore for the picture: \"r6\", or its second scene \"r6.2\". Its tags are kept; do not repeat them"),
          "characters": {"type": "array", "items": _TEXT, "description": "One entry per character: only the name (\"shiroko (blue archive)\") or its number "
                         "in the last character list (\"3\"). Add a look only if the user wants it different: \"rumia, black hair\". An own "
-                        "character: \"girl, black hair, red eyes\""},
+                        "character: \"girl, black hair\". A place, ONLY if the user says where: \"rumia @ left\" (far left, center, top right, "
+                        "bottom...). Comic (ONE call, one image): \"rumia, smile @ panel 1\", the same one again \"C1, crying @ panel 2\"; the number is the row: two in one row are \"@ panel 2 left\", \"@ panel 2 right\", with 4koma in scene, which has only what ALL share. "
+                        "Speech: \"rumia, \\\"Hi!\\\"\"; a bubble at a place of its own is an entry: \"\\\"Hi!\\\" @ top left\". "
+                        "A thing is ONE entry: \"object, hand with a mug @ bottom\". To shift somebody in the LAST image: only \"rumia @ more left\", no scene"},
          "references": {"type": "array", "items": _TEXT, "description": "Pictures to draw after (캐릭터 레퍼런스), NovelAI V4.5 and V5: a file, a saved one's "
                         "name, or g1 (made here); then what to take: character (default), character+style, style, outfit (V5); "
                         "\"C:/a.png, same outfit\" keeps the clothes (V5); strength 0-1 if asked: \"g1, style, 0.5\". 5 Anlas each per image, always: say so. "
@@ -99,6 +102,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "preset": _described(_TEXT, "A saved preset; omit it to use the current one"),
          "output": _described(_TEXT, "New PNG path; omit it to use NAIA's folder for these images"),
          "dry_run": _described(_YES, "Only check the request and its cost")}, [], False),
+    "image": (
+        "The user's own PAST pictures: find them, or make one again (\"어제 만든 미쿠 그림 찾아줘\", \"방금 그거 다시\", \"3번 다시 만들어줘\"). They open in the user's "
+        "browser; the button that makes one again is there. You are told only how many. New pictures, or moving somebody: generate.",
+        {"words": _described(_TEXT, "The user's WHOLE sentence, unchanged, NOT translated")}, ["words"], True),
     "job": ("State or answer of a generation that was still running. It waits a while by itself.",
             {"id": _TEXT, "cancel": _described(_YES, "Stop before the next image")}, ["id"], False),
     "setup": (
@@ -216,6 +223,11 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
                 *_options(given, "width", "height", "seed", "preset"), *(f"--character={person}" for person in people),
                 *(f"--reference={picture if isinstance(picture, str) else json.dumps(picture, ensure_ascii=False)}" for picture in pictures),
                 f"--count={max(1, _whole(given, 'count', 1, 10))}", f"--output={output}", *(["--dry-run"] if given.get("dry_run") else [])]
+    if tool == "image":
+        if re.search(r"옮[겨기길]|(더|조금|살짝|약간)\s*(왼쪽|오른쪽|위|아래)(으?로)|\b(move|shift)\b", str(given.get("words") or "")):
+            raise Refused("Nothing is searched for that. To shift somebody in the last image call generate with only characters: [\"NAME @ more left\"] "
+                          "(or more right, more up, more down)")
+        return ["image", "--", _query(given, "words")]
     if tool == "job":
         return ["jobs", *(["--cancel"] if given.get("cancel") else []), "--", _query(given, "id")]
     if tool == "setup":

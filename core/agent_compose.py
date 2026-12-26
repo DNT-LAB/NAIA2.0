@@ -34,6 +34,8 @@ OPTIONS: dict[str, tuple[str, dict[str, str]]] = {
 ENOUGH = 12       # posts a condition has to leave, so that repeated calls do not give the same picture
 _HEADS = {"girl": "girl", "1girl": "girl", "boy": "boy", "1boy": "boy", "other": "other", "1other": "other", "woman": "girl", "man": "boy",
           "소녀": "girl", "여자": "girl", "여자아이": "girl", "여성": "girl", "소년": "boy", "남자": "boy", "남자아이": "boy", "남성": "boy"}
+_THINGS = {"object", "물건", "소품"}
+_BODY = re.compile(r"(?!closed|half-closed|narrowed|rolling|wide|wet|messy|floating).*\b(hair|eyes|skin|ears|tail|horns|wings)$")   # "short black hair" is no tag
 _COUNTED = re.compile(r"(solo|\d\+?(girls?|boys?|others?)|multiple (girls|boys|others))$")
 _ONE_OF = {"hair_color", "eye_color", "hair_length", "breast_size", "skin_color"}   # a person has one of each
 # In the looks dictionaries, but a matter of the moment, not of the person.
@@ -135,6 +137,8 @@ class Cast:
 
     def person(self, text: str) -> dict[str, Any]:
         """{prompt, gender, name?} for one entry: a name, a number of the last list, a name with wishes, or a description."""
+        if _plain(text.split(",")[0]) in _THINGS:   # a thing with a place of its own
+            return {"prompt": ", ".join(["object", *_split(text)[1:]]), "gender": "object", "from": "as written"}
         terms = [self.english_work(term) for term in _split(name_and_work(text)) if _plain(term)]
         if number := re.fullmatch(r"#?(\d+)(번|\.)?", terms[0] if terms else ""):
             row = next((row for row in self.listed if row.get("number") == int(number[1])), None)
@@ -169,19 +173,51 @@ class Cast:
 
     def known(self, work: str, name: str, wishes: list[str]) -> dict[str, Any]:
         service = self.store.service
-        tags = _split(self.store._prompt(work, name))
-        changed = []
-        for wish in dict.fromkeys(wishes):
-            if wish in {_plain(tag) for tag in tags}:
-                continue
-            if (part := _part(wish)) in _ONE_OF:   # black hair instead of the usual grey hair, not both
-                gone = [tag for tag in tags if _part(_plain(tag)) == part]
-                changed += [f"{_plain(tag)} -> {wish}" for tag in gone]
-                tags = [tag for tag in tags if tag not in gone]
-            tags.append(wish)
+        tags, changed = _with(_split(self.store._prompt(work, name)), wishes)
         row = {"prompt": ", ".join(tags), "gender": service.prompt_head(service._get_character(work, name)), "name": name, "work": work,
                "from": "character data"}
         return {**row, "changed": changed} if changed else row
+
+
+def _with(tags: list[str], wishes: list[str]) -> tuple[list[str], list[str]]:
+    changed = []
+    for wish in dict.fromkeys(wishes):
+        if wish in {_plain(tag) for tag in tags}:
+            continue
+        if (part := _part(wish)) in _ONE_OF:   # black hair instead of the usual grey hair, not both
+            gone = [tag for tag in tags if _part(_plain(tag)) == part]
+            changed += [f"{_plain(tag)} -> {wish}" for tag in gone]
+            tags = [tag for tag in tags if tag not in gone]
+        tags.append(wish)
+    return tags, changed
+
+
+def same_person(first: dict[str, Any], wishes: list[str], usual: str, number: int) -> dict[str, Any]:
+    """The app's Connect: who the first one is and what it wears, not what it does there."""
+    own = {_plain(tag) for tag in _split(usual)}
+    tags = [tag for tag in _split(first["prompt"]) if (word := _plain(tag)) in own or word in _HEADS or word in _THINGS or is_look(tag) or is_garment(tag) or _BODY.match(word)]
+    tags, changed = _with(tags, [_plain(term) for term in wishes])
+    row = {**{key: first[key] for key in ("gender", "name", "work", "asset") if key in first}, "prompt": ", ".join(tags), "same_as": f"C{number}",
+           "from": f"looks and clothes of C{number}"}
+    return {**row, "changed": changed} if changed else row
+
+
+def distinct(people: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per person: a comic of one girl is 1girl, and a cup is nobody."""
+    seen, out, drawn = set(), [], {}
+    for row in people:
+        who = (row.get("work"), row["name"]) if row.get("name") else None
+        if who is None and (panel := (row.get("place") or {}).get("panel")):   # the same girl written out again for the next panel
+            looks = frozenset(word for tag in _split(row["prompt"]) if (word := _plain(tag)) and (is_look(tag) or is_garment(tag) or _BODY.match(word)))
+            before = drawn.setdefault((row["gender"], looks), set())
+            if looks and before and panel[0] not in before:
+                before.add(panel[0])
+                continue
+            before.add(panel[0])
+        if row["gender"] != "object" and "same_as" not in row and (who is None or who not in seen):
+            seen.add(who)
+            out.append(row)
+    return out
 
 
 def cast(context: Any, source: Any, args: Any, session: Any) -> list[dict[str, Any]]:
@@ -190,21 +226,34 @@ def cast(context: Any, source: Any, args: Any, session: Any) -> list[dict[str, A
     wanted = [] if getattr(args, "scene", None) is None else [term for term in _split(args.scene) if not _COUNTED.match(_plain(term))]
     if not rows and not wanted:
         return []
-    if args.scene is not None and rows and all(_plain(term) in _HEADS or _plain(term) == "solo" for row in rows for term in _split(row["prompt"])):
+    if args.scene is not None and rows and not any(row.get("place") or row.get("says") for row in rows) and all(_plain(term) in _HEADS or _plain(term) == "solo" for row in rows for term in _split(row["prompt"])):
         # "girl" names nobody: the post may bring its own person
         args.scene = ", ".join([*head_count([{"gender": _HEADS.get(_plain(_split(row["prompt"])[0]), "girl")} for row in rows]), args.scene])
         return []
     who = Cast(context, source, args.mode, session)
-    out, unclear, again = [], [], []
-    for row in rows:
+    out, unclear, again, made = [], [], [], {}
+    for index, row in enumerate(rows):
+        terms, tail = _split(row["prompt"]), row.get("tail", "")
+        placed = {key: row[key] for key in ("place", "says", "alone") if key in row}
+        if not row.get("asset") and (first := re.fullmatch(r"c(\d+)", _plain(terms[0]))):
+            again.append(row["prompt"] + tail)
+            number = int(first[1])
+            if not 0 < number <= index:
+                raise ComposeError("invalid_arguments", f"{terms[0]} means an earlier entry of the same call, and there is none")
+            if number - 1 in made:   # else its name is asked for first
+                source_row = made[number - 1]
+                usual = source_row["prompt"] if source_row.get("asset") else who.store._prompt(source_row["work"], source_row["name"]) if source_row.get("name") else ""
+                made[index] = {**same_person(source_row, terms[1:], usual, number), "negative": row["negative"] or source_row["negative"], **placed}
+                out.append(made[index])
+            continue
         try:
-            out.append({**row, "gender": _HEADS.get(_plain(_split(row["prompt"])[0]), "girl")} if row.get("asset")
-                       else {**who.person(row["prompt"]), "negative": row["negative"]})
-            changed = [] if row.get("asset") else [term for term in _split(row["prompt"])[1:]]
-            again.append(f"asset:{row['asset']}" if row.get("asset") else ", ".join([out[-1]["name"], *changed]) if out[-1].get("name") else row["prompt"])
+            made[index] = {**row, "gender": _HEADS.get(_plain(terms[0]), "girl")} if row.get("asset") else {
+                **who.person(row["prompt"]), "negative": row["negative"], **placed}
+            out.append(made[index])
+            again.append((f"asset:{row['asset']}" if row.get("asset") else ", ".join([out[-1]["name"], *terms[1:]]) if out[-1].get("name") else row["prompt"]) + tail if not row.get("alone") else tail)
         except Unclear as exc:
             unclear.append(exc.args)
-            again.append(", ".join(["NUMBER", *(term for term in _split(row["prompt"]) if term != exc.args[0])]))
+            again.append(", ".join(["NUMBER", *(term for term in terms if term != exc.args[0])]) + tail)
     if unclear:   # one question for all of them; the numbers then mean this list
         from core.agent_characters import question
         asked = question(source, who.store, unclear)
@@ -482,7 +531,16 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     """(source rows for the prompt pipeline, what the answer says about them). `apart`: characters have prompts of their own."""
     from core.agent_setup import SetupRequired
     way, asked = chosen["prompt_from"], args.scene
+    everyone, people = people, distinct(people)
     names = [row for row in people if row.get("name") and not row.get("asset")]
+    if getattr(args, "layout", "") and way == "auto":   # what somebody does on a post ("eating", "looking to the side") would be in every panel
+        way = "written"
+        if not (asked or "").isascii():
+            from core.agent_tags import prepare
+            prepare(context, source)
+            counts = agent_explore._tag_posts(source.project_root)
+            search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
+            asked = ", ".join([*search, *_extra([], write, lost, search)])
     drawn = None
     if args.include or args.from_result:   # --from a narrowed result: these posts and no others
         drawn = _from_event_map(context, source, args, people)
@@ -513,7 +571,9 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     flat = any({"flat chest", "small breasts"} & {_plain(tag) for tag in _split(row["prompt"])} for row in people)
     gone: dict[str, None] = {}
     if not apart:
-        extra = [*(in_main(row) for row in people), *extra]
+        extra = [*(in_main(row) for row in everyone), *extra]
+    if layout := getattr(args, "layout", ""):
+        extra = [layout, *extra]
     for post in posts:
         if (clean or dressed) and way != "written":
             wanted = {_plain(tag) for tag in post["draft_protected"]}

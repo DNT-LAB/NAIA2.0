@@ -18,7 +18,7 @@ import uuid
 
 # Commands that gain from a warm process. Everything else answers at once, or drives another server.
 SERVED = {"search", "event-map", "explore", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth", "setup",
-          "characters", "e621", "combos", "artists", "thumbs", "library"}
+          "characters", "image", "e621", "combos", "artists", "thumbs", "library"}
 LOCAL = {"jobs", "server", "page"}
 ROOT = Path(__file__).resolve().parents[1]
 _ENV = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE")
@@ -309,7 +309,7 @@ def picked(args: Any, patience: float = 90) -> tuple[dict[str, Any], int]:
 
 
 def show_page(args: Any, payload: dict[str, Any]) -> None:
-    """`characters --page`: open the page, unless it is open and shows the new question by itself."""
+    """`characters --page` and `image`: open the page, unless it is open and shows the new question by itself."""
     page = (payload.get("result") or {}).get("page") if payload.get("ok") else None
     if isinstance(page, dict) and page.get("address"):
         page["opened"] = page.pop("open_now") or (not args.no_open and open_browser(page["address"]))
@@ -409,7 +409,7 @@ def outcome_of(args: Any, argv: list[str], stdin: str | None, *, started: Callab
             if args.command == "setup":
                 return setup(args, argv, stdin, patience), None
             outcome = run(args, argv, stdin, started)
-            if args.command == "characters" and args.page:
+            if args.command == "characters" and args.page or args.command == "image":
                 show_page(args, outcome[0])
             return outcome, None
         except LinkError as exc:

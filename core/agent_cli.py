@@ -192,6 +192,10 @@ def parser() -> argparse.ArgumentParser:
     event_map.add_argument("--sort", choices=["mix", "lift", "posts"], help="explore (default lift), narrow (default mix)")
     inspect_image = commands.add_parser("inspect", help="Read prompt, seed, model and workflow from an image file")
     inspect_image.add_argument("image")
+    image = commands.add_parser("image", help="The user's own past pictures: opens those that fit their words in their browser, where they can also make "
+                                              "one again. Returns only how many; what is in them stays with the user")
+    image.add_argument("words", nargs="?", default="", help="The user's own words, untranslated: \"어제 만든 미쿠 그림\", \"3번 다시 만들어줘\"")
+    image.add_argument("--no-open", action="store_true", help="Only give the page's address, open no browser")
     wildcards = commands.add_parser("wildcards", help="List wildcards, or the lines of one")
     wildcards.add_argument("name", nargs="?", default="")
     wildcards.add_argument("--query", default="", help="Part of a wildcard name")
@@ -283,6 +287,8 @@ def parser() -> argparse.ArgumentParser:
         if name == "generate":
             source.add_argument("--random", action="store_true", help="Compose a parquet prompt, then generate it")
             source.add_argument("--prompt", help="Exactly this prompt, without the preset's own tags; for a prompt the user dictated")
+            source.add_argument("--like", metavar="FILE", help="NovelAI: with the prompt and all settings written in this NovelAI picture, and a new seed")
+            sub.add_argument("--same-seed", action="store_true", help="--like: also with its seed")
             sub.add_argument("--output", help="New PNG path; existing files are never overwritten. Omit it unless the user named a place: "
                              "the image then goes into the cli_images folder of the NAIA folder")
             sub.add_argument("--workflow", default="current",
@@ -317,14 +323,14 @@ def parser() -> argparse.ArgumentParser:
 # Commands whose positional words come after the options in a JSON request.
 _POSITIONALS = {"tags": ("query",), "explore": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
                 "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "options": ("action", "name", "value"), "jobs": ("job",),
-                "server": ("action",), "page": (), "inspect": ("image",), "wildcards": ("name",),
+                "server": ("action",), "page": (), "inspect": ("image",), "image": ("words",), "wildcards": ("name",),
                 "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",), "characters": ("query",),
                 "thumbs": ("action", "query"), "library": ("action", "item")}
 # Options that may be given several times; a JSON request writes them as a list.
 _REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative", "reference"}
 _DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "options": "show", "server": "status",
                     "e621": "categories", "thumbs": "kinds", "library": "kinds"}
-_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked"}
+_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked", "same_seed"}
 
 
 def parse_args(argv=None):
@@ -462,6 +468,11 @@ def validate(args):
         if value is not None and value <= 0:
             raise CliError("invalid_arguments", f"--{key} must be positive")
     if args.command == "generate":
+        if args.same_seed and not args.like:
+            raise CliError("invalid_arguments", "--same-seed is for --like")
+        if args.like and (given := [key for key in ("query", "exclude", "include", "pins", "persons", "from_result", "parquet", "character", "reference", "preset", "model",
+                                                    "negative", "width", "height", "steps", "cfg", "seed") if getattr(args, key) not in (None, "", [])]):
+            raise CliError("invalid_arguments", f"--like takes everything from the picture; leave out --{given[0].removesuffix('_result')}")
         if args.prompt is not None and not args.prompt.strip():
             raise CliError("invalid_arguments", "--prompt must not be empty")
         if args.prompt is not None and (args.parquet or args.query or args.exclude or args.include or args.pins or args.persons or args.from_result):
@@ -597,8 +608,9 @@ def overrides(args):
     if args.negative is not None:
         values["negative_prompt"] = args.negative
     if rows := getattr(args, "characters", None):
-        values.update(characters=[row["prompt"] for row in rows], uc=[row["negative"] for row in rows])
-    return values
+        values.update(characters=[row["prompt"] for row in rows], uc=[row["negative"] for row in rows],
+                      character_positions=[row["position"] for row in rows if "position" in row])
+    return {**values, **getattr(args, "like_values", {})}
 
 
 def draw_rows(context, source, args):
@@ -1040,6 +1052,9 @@ def execute(context, source, args, secrets=(), session=None):
         return remember(session, args, "event_map", result, "remaining") if args.action == "narrow" else result
     if args.command == "wildcards":
         return agent_explore.wildcards(context, args)
+    if args.command == "image":
+        from core import agent_album
+        return agent_album.ask(context, source, args, session)
     store = get_prompt_engineering_store(context)
     if args.command == "workflow":
         return workflow_command(context, source, args, store)
@@ -1083,7 +1098,7 @@ def execute(context, source, args, secrets=(), session=None):
         random.seed(args.random_seed)
         np.random.seed(args.random_seed % (2**32))
     chosen_model = None
-    if session is not None and not args.preset:
+    if session is not None and not args.preset and not getattr(args, "like", None):
         from core import agent_connections
         chosen_preset, chosen_model = agent_connections.picked(session, args.mode)
         use_chosen_preset(args, store, chosen_preset)
@@ -1115,11 +1130,16 @@ def execute(context, source, args, secrets=(), session=None):
     people = agent_compose.cast(context, source, args, session) if args.character or args.scene is not None else []
     model = args.model or context.remote_params.get("model")
     apart = args.mode == "NAI" and chosen_options["characters_in"] == "auto" and str(model or "") != "NAID3"
-    args.characters = [{key: row[key] for key in ("prompt", "negative", "name", "asset") if key in row} for row in people] if apart else []
+    warnings = []
+    from core import agent_places
+    if people:
+        agent_places.comic(args, people)
+        warnings += agent_places.arrange(context, people, model, apart=apart)
+    args.characters = [{key: row[key] for key in ("prompt", "negative", "name", "asset", "position") if key in row} for row in people] if apart else []
     if people and not apart and any(row["negative"] for row in people):
         raise CliError("invalid_arguments", "--character-negative needs separate character prompts, which this engine, model or option does not have")
+    moves = agent_places.moved(context, source, args, session) if getattr(args, "moves", None) else []
     params = overrides(args)
-    warnings = []
     pipeline = None
     if args.command == "generate" and args.mode == "COMFYUI":
         agent_workflow.select(context, args.workflow if args.workflow in agent_workflow.CHOICES
@@ -1146,12 +1166,14 @@ def execute(context, source, args, secrets=(), session=None):
             args.prompt = ", ".join([args.prompt, *(agent_compose.in_main(row) for row in people)])
     base = {"mode": args.mode, "preset": selected, "settings": settings}
     if people:
-        base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "changed", "prompt") if row.get(key)},
+        base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "same_as", "changed", "at", "prompt") if row.get(key)},
                          "in": "its own character prompt, sent beside `prompt`" if apart else "the main prompt"} for row in people]
     if pictures:
         args.references = agent_references.record(references)
         base.update(references=references, references_cost=agent_references.price(references, args.count))
-    if args.command == "generate" and args.prompt is not None:
+    if moves:
+        base.update(moved=moves, moved_note="The last image again: same prompt and seed, only the place is new. Everything else in this call was left out")
+    elif args.command == "generate" and args.prompt is not None:
         base["prompt_note"] = "Sent exactly as given, without the preset's artists and quality tags. --scene makes a prompt that has them."
     items = []
     service = None
@@ -1267,6 +1289,8 @@ def missing_credential(context, mode):
 
 def describe_request(args):
     """One line for the image page: what this command asked for."""
+    if getattr(args, "moves", None):
+        return " · ".join(["자리 옮기기", *(row["prompt"] for row in args.moves)])[:80]
     if getattr(args, "scene", None) is not None:
         return " · ".join(["장면", *(row["name"] for row in getattr(args, "characters", None) or [] if row.get("name")), args.scene]).rstrip(" ·")[:80]
     if not getattr(args, "random", False):
@@ -1500,6 +1524,14 @@ def dispatch(args, secrets, record):
         if args.action == "use":
             return agent_connections.choose(args, source, session)
         return {"session": session.name, "chosen": session.data.get("engine"), **agent_connections.evidence(source, check=args.check)}
+    if getattr(args, "like", None):
+        from core.agent_album import repeat
+        repeat(source, args)
+        session = None   # nothing of this conversation's settings belongs into it, and the session is read by the agent
+    elif args.command == "generate" and args.character:
+        from core import agent_places
+        if agent_places.again(args.character):
+            agent_places.move(source, args, session)
     args.mode, args.engine_from = agent_connections.settle(args, source, session)
     record.update(engine=args.mode, engine_from=args.engine_from)
     app_mode = record.get("app_mode")

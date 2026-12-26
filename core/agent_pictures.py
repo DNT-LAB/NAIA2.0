@@ -441,9 +441,11 @@ def prompt_characters(args: Any, source: Any) -> list[dict[str, str]]:
     negatives = getattr(args, "character_negative", None) or []
     if len(args.character) > 25 or len(negatives) > len(args.character):
         raise PictureError("invalid_arguments", "At most 25 --character, and not more --character-negative than --character")
+    from core.agent_places import read
     rows = []
     for index, text in enumerate(args.character):
-        row = {"prompt": text.strip(), "negative": ""}
+        said = read(text)
+        row = {"prompt": said.pop("prompt"), "negative": ""}
         if row["prompt"].startswith("asset:"):
             _, item, variation = [*row["prompt"].split(":", 2), ""][:3]
             saved = saved_character(source, item, variation)
@@ -452,7 +454,7 @@ def prompt_characters(args: Any, source: Any) -> list[dict[str, str]]:
             raise PictureError("invalid_arguments", f"--character number {index + 1} has no prompt text")
         if index < len(negatives):
             row["negative"] = negatives[index]
-        rows.append(row)
+        rows.append({**row, **said})
     return rows
 
 

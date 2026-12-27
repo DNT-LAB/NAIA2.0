@@ -222,6 +222,14 @@ def _plane(state: Mapping[str, Any], mode: str) -> dict[str, Any]:
             if key not in _SESSION_KEYS and not key.startswith("web_session_")}
 
 
+def size_switches(paths: RuntimePaths, mode: str) -> dict[str, bool]:
+    """Rnd Res and Auto Res as they stand in the app."""
+    state = app_state(paths)
+    planes = state.get("remote_param_planes") or {str(state.get("api_mode") or "NAI").upper(): state.get("remote_params")}
+    plane = planes.get(mode) or {}
+    return {key: str(plane.get(key, False)).lower() == "true" for key in ("random_resolution", "auto_fit_resolution")}
+
+
 def app_settings(paths: RuntimePaths, mode: str) -> dict[str, Any]:
     """The app's current settings for one mode: {"parameters", "negative_prompt" (None = never saved)}."""
     state = app_state(paths)
@@ -267,7 +275,9 @@ def mirror_settings(source: RuntimePaths, private: RuntimePaths, mode: str) -> N
 
 # What the app reads from its save folder while it makes a prompt, besides the presets: the conditional rules, protected and hidden
 # tags, and the user's values for the automatic weights. Without them the same preset gives another prompt than in the app.
-PROMPT_FILES = ("PromptListModifierModule_*.json", "pp_category_filters.json", "danbooru_auto_weight_user.json", "e621_boost_user.json")
+# resolutions.json: the user's list of sizes, for Rnd Res.
+PROMPT_FILES = ("PromptListModifierModule_*.json", "pp_category_filters.json", "danbooru_auto_weight_user.json", "e621_boost_user.json",
+                "resolutions.json")
 CHUNKS = "instant_wildcard"   # $group:key
 
 

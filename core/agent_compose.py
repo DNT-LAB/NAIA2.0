@@ -548,12 +548,14 @@ def _from_archive(context: Any, source: Any, args: Any, people: list[dict[str, A
     if not matches.total:
         raise ComposeError("no_matches", "No post fits", {"query": query, "ratings": args.ratings})
     rows = []
-    posts = [agent_explore._post(matches.row(position)) for position in matches.pick(random.Random(random.getrandbits(64)), min(matches.total, args.count + 5))]
+    posts = [agent_explore._post(matches.row(position), "image_width", "image_height") for position in matches.pick(random.Random(random.getrandbits(64)), min(matches.total, args.count + 5))]
     posts.sort(key=lambda post: len(_split(post.get("general", ""))) < 12)   # a post with hardly any tags says nothing about a scene
+    if getattr(args, "sized_posts", False):
+        posts.sort(key=lambda post: int(float(post.get("image_width") or 0)) <= 0)   # a few posts of the archive have no size
     posts = (posts * args.count)[:args.count]
     for post in posts:
         rows.append({"general": post.get("general", ""), "event_map_combo": True, "draft_protected": list(trying), "draft_extra": "",
-                     "rating": post.get("rating", "g")[:1]})
+                     "rating": post.get("rating", "g")[:1], **{key: post[key] for key in ("image_width", "image_height") if key in post}})
     missing = _said([tag for tag in dict.fromkeys([*first, *search]) if tag not in trying], write)
     return (rows, _record("posts of these characters" if named else "tag archive", matches.total, trying, missing, dataset.get("permanent_exclude", "")),
             _extra(missing, write, lost, trying))
@@ -600,6 +602,11 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
                 drawn = None
         except (ComposeError, SetupRequired, OSError):
             drawn = None
+    if drawn is None and way == "auto" and getattr(args, "sized_posts", False) and not args.persons:
+        try:   # Auto Res: only the posts of the archive have a size
+            drawn = _from_archive(context, source, args, people)
+        except (ComposeError, SetupRequired):
+            pass
     if drawn is None and way in {"auto", "event-map"}:
         try:
             drawn = _from_event_map(context, source, args, people)

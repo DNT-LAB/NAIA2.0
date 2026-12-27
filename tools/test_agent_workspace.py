@@ -121,7 +121,7 @@ class Workspace(unittest.TestCase):
                  "model_compat": "bypass", "file_name": "first.json", "saved_at": 1}
         plane = {"model": "old.safetensors", "width": 1024, "height": 768, "steps": 20, "cfg_scale": 3.0, "sampler": "euler",
                  "scheduler": "simple", "seed": 77, "seed_fixed": False, "sampling_mode": "anima", "workflow_type": "unet",
-                 "random_resolution": True, "web_session_bind_host": "0.0.0.0",
+                 "random_resolution": False, "web_session_bind_host": "0.0.0.0",
                  "comfyui_workflow": bypass_graph(), "comfyui_workflow_has_custom": True, "comfyui_workflow_type": "bypass",
                  "comfyui_workflow_node_map": node_map, "comfyui_workflow_label": "Bypass Workflow"}
         self.write("app_settings.json", {"other_tool": {"keep": 1}, "remote_web": {
@@ -269,7 +269,7 @@ class Workspace(unittest.TestCase):
         web = settings["remote_web"]
         for plane in (web["remote_params"], web["remote_param_planes"]["COMFYUI"]):
             self.assertEqual((plane["model"], plane["comfyui_workflow"]["1"]["inputs"]["unet_name"]), ("new.safetensors",) * 2)
-            self.assertEqual((plane["random_resolution"], plane["width"]), (True, 1024))
+            self.assertEqual((plane["random_resolution"], plane["width"]), (False, 1024))
         self.assertEqual((settings["other_tool"], web["remote_options"]), ({"keep": 1}, {"auto_generate": True}))
         self.assertEqual(self.read("presets/COMFYUI/mine.json")["main_settings"]["model"], "new.safetensors")
         self.assertTrue(self.ok("workflow", "status")["consistent"])

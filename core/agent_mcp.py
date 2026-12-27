@@ -102,7 +102,9 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "exact_prompt": _described(_TEXT, "Only when the user dictated the whole prompt word for word; replaces scene and leaves the preset's tags out"),
          "ratings": _RATINGS, "exclude": _described(_TEXT, "Comma list of tags the source post must not have"),
          "negative": _described(_TEXT, "Replaces the preset's negative prompt; normally omit it"),
-         "count": _described(_NUMBER, "Images (default 1, up to 10)"), "width": _NUMBER, "height": _NUMBER, "seed": _NUMBER,
+         "count": _described(_NUMBER, "Images (default 1, up to 10)"), "width": _NUMBER, "height": _NUMBER,
+         "size": _described(_TEXT, "Normally omit it, the user's app settings decide. random = 랜덤 해상도; post = the source post's shape", enum=["random", "post", "preset"]),
+         "seed": _NUMBER,
          "preset": _described(_TEXT, "A saved art style or preset, by name; omit it for the current one"),
          "output": _described(_TEXT, "New PNG path; normally omit it"),
          "dry_run": _described(_YES, "Only check the request and its cost")}, [], False),
@@ -258,7 +260,7 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
         output = given.get("output") or str(folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1000:03d}.png")
         return [*([] if given.get("dry_run") else ["--no-wait"]), "generate", *what,
                 *(["--negative=" + str(given["negative"])] if given.get("negative") is not None else []),
-                *_options(given, "width", "height", "seed", "preset"), *(f"--character={person}" for person in people),
+                *_options(given, "width", "height", "size", "seed", "preset"), *(f"--character={person}" for person in people),
                 *(f"--reference={picture if isinstance(picture, str) else json.dumps(picture, ensure_ascii=False)}" for picture in pictures),
                 f"--count={1 if mixes else max(1, _whole(given, 'count', 1, 10))}", f"--output={output}", *(["--dry-run"] if given.get("dry_run") else [])]
     if tool == "image":

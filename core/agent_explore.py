@@ -107,9 +107,9 @@ def explain_empty(source: Any, args: Any, dataset: dict[str, Any]) -> dict[str, 
     return details
 
 
-def _post(frame: Any) -> dict[str, Any]:
+def _post(frame: Any, *also: str) -> dict[str, Any]:
     row = frame.iloc[0]
-    present = {key: row[key] for key in ("id", "rating", *_TAG_COLUMNS) if key in frame.columns}
+    present = {key: row[key] for key in ("id", "rating", *also, *_TAG_COLUMNS) if key in frame.columns}
     return {key: str(value) for key, value in present.items() if value is not None and value == value and str(value)}
 
 

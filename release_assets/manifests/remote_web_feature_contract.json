@@ -113,7 +113,7 @@
         "core/agent_protocol.py", "core/agent_local_session.py", "core/agent_setup.py", "app/backend/server/agent_discovery_routes.py",
         "core/agent_profile.py", "core/agent_workflow.py", "core/agent_explore.py", "core/agent_pool.py", "core/agent_tags.py", "core/agent_image.py",
         "core/agent_connections.py", "core/agent_session.py", "core/agent_link.py", "core/agent_server.py", "core/agent_page.py", "core/agent_presets.py", "core/agent_runtime.py", "core/agent_setup_page.py",
-        "core/agent_character_page.py", "core/agent_album.py", "core/agent_album_page.py", "core/agent_places.py", "core/agent_comic.py", "core/agent_guides.py", "core/agent_look.py", "core/agent_inpaint.py", "core/agent_enlarge.py", "core/agent_style.py", "core/agent_characters.py", "core/agent_compose.py", "core/agent_scenes.py", "core/agent_mcp.py", "core/agent_sheet.py", "core/agent_extras.py", "core/agent_pictures.py", "core/agent_references.py", "core/viewpoint.py",
+        "core/agent_character_page.py", "core/agent_album.py", "core/agent_album_page.py", "core/agent_places.py", "core/agent_comic.py", "core/agent_guides.py", "core/agent_look.py", "core/agent_inpaint.py", "core/agent_enlarge.py", "core/agent_style.py", "core/agent_characters.py", "core/agent_compose.py", "core/agent_size.py", "core/agent_scenes.py", "core/agent_mcp.py", "core/agent_sheet.py", "core/agent_extras.py", "core/agent_pictures.py", "core/agent_references.py", "core/viewpoint.py",
         "app/backend/server/websocket_session.py"
       ],
       "routes": [

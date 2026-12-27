@@ -228,6 +228,8 @@ def keep_round(session: Any, args: Any, base: dict[str, Any], items: list[dict[s
                               for text, row in zip(asked["character"] or [], base.get("cast") or [])]
     asked["reference"] = [re.sub(r"^(clipboard|클립보드)", lambda _: str(row["file"]), text.strip(), flags=re.I) if row.get("file") else text
                           for text, row in zip(asked["reference"] or [], base.get("references") or [])]
+    if not asked["width"] and not asked["height"]:   # Rnd Res may have chosen it
+        asked.update({key: (items[0].get("parameters") or {}).get(key) for key in ("width", "height")})
     session.update(lambda data: data.__setitem__("samples", {
         "asked": asked, "random_seed": args.random_seed, "seed": args.seed, "images": [item.get("image") for item in items]}))
 

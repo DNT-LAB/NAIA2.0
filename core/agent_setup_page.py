@@ -216,6 +216,10 @@ function dataText(row) {
   if (row.from) return '프로그램 폴더의 것을 씁니다. 내려받지 않습니다.';
   return '이 PC에서 찾지 못했습니다. 이 기능이 필요할 때 에이전트가 내려받을지 여쭤봅니다.' + (row.approx_mb ? ' (약 ' + row.approx_mb.toLocaleString() + 'MB)' : '');
 }
+function sizeText(s) {
+  const own = s.width + ' x ' + s.height;
+  return s.size_from === 'Rnd Res' ? '앱의 해상도 목록에서 무작위로 고릅니다 (Rnd Res)' : s.size_from === 'Auto Res' ? '원본 그림의 비율에 맞춥니다 (Auto Res) · 비율을 모르면 ' + own : own;
+}
 function anlasText(s) {
   if (s.anlas == null) return '';
   return s.anlas === 0 ? '무료 생성 조건에 맞는 설정입니다. 계정이 조건에 맞지 않으면 장당 약 ' + s.anlas_if_paid + ' Anlas가 듭니다.' : '장당 약 ' + s.anlas + ' Anlas가 듭니다.';
@@ -242,8 +246,8 @@ function drawCard() {
   const sampling = [s.steps != null ? s.steps + '스텝' : '', s.cfg_scale != null ? 'CFG ' + s.cfg_scale : '', [s.sampler, s.scheduler].filter(Boolean).join(' / ')].filter(Boolean).join(' · ');
   rows('settings', [['프리셋', presetName(s.preset)], ['워크플로우', workflowText(flow)],
     ['모델', s.model || (need ? '' : engine === 'WEBUI' ? 'WebUI에서 지금 선택된 모델' : '정해지지 않음')],
-    ['크기', flow && flow.workflow === 'bypass' && !flow.filled_by_naia.includes('width') ? '워크플로우 고정값' : s.width + ' x ' + s.height], ['샘플링', sampling + (own ? ' (워크플로우 고정값)' : '')],
-    ['저장 형식', flow ? flow.saves_as : ''], ['비용', anlasText(s)]]);
+    ['크기', flow && flow.workflow === 'bypass' && !flow.filled_by_naia.includes('width') ? '워크플로우 고정값' : sizeText(s)], ['샘플링', sampling + (own ? ' (워크플로우 고정값)' : '')],
+    ['저장 형식', flow ? flow.saves_as : ''], ['비용', anlasText(s) + (s.anlas != null && s.size_from ? ' 뽑힌 크기에 따라 달라질 수 있습니다.' : '')]]);
   rows('data', card.data.map(row => [{tag_archive: '태그 검색', event_map: '이벤트 맵'}[row.id], dataText(row)]));
 }
 function wayText(name) { el(name + '-does').textContent = WAYS[name][1][el(name).value][1]; }

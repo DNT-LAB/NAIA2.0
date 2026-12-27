@@ -300,6 +300,9 @@ def parser() -> argparse.ArgumentParser:
             source.add_argument("--again", action="store_true", help="With --artists: the picture of the last samples once more, same post and seed")
             sub.add_argument("--artists", action="append", default=[], help="NovelAI: a sample with these artists instead of the preset's, \"wlop:0.85, ask (askzy):0.5\" "
                              "(also: none, preset). Repeat it, up to 12, to get one image per mix, all of the same picture, for the user to compare. Read `guide style` first")
+            sub.add_argument("--size", choices=("app", "random", "post", "preset"), default="app",
+                             help="Without --width/--height. app (default): as the user's Rnd Res and Auto Res switches in the app say; random: one of "
+                                  "the user's sizes by chance (Rnd Res); post: the shape of the source post (Auto Res); preset: the preset's size")
             sub.add_argument("--same-seed", action="store_true", help="--like: also with its seed")
             sub.add_argument("--fix", action="store_true", help=argparse.SUPPRESS)   # --like, from the page where a part was painted
             sub.add_argument("--output", help="New PNG path; existing files are never overwritten. Omit it unless the user named a place: "
@@ -481,6 +484,8 @@ def validate(args):
         if value is not None and value <= 0:
             raise CliError("invalid_arguments", f"--{key} must be positive")
     if args.command == "generate":
+        if args.size != "app" and (args.width or args.height):
+            raise CliError("invalid_arguments", "Use --size or --width/--height, not both")
         if args.same_seed and not args.like:
             raise CliError("invalid_arguments", "--same-seed is for --like")
         if args.like and (given := [key for key in ("query", "exclude", "include", "pins", "persons", "from_result", "parquet", "character", "reference", "preset", "model",
@@ -662,7 +667,8 @@ def compose_row(context, args, params, row):
     from core.headless_random_prompt_service import HeadlessRandomPromptService
     from core.search_result_model import SearchResultModel
     service = HeadlessRandomPromptService(context)
-    options = {**params, "auto_generate": False, "prompt_fixed": False, "wildcard_standalone": False}
+    options = {**params, "auto_generate": False, "prompt_fixed": False, "wildcard_standalone": False,
+               "auto_fit_resolution": getattr(args, "size_way", "") == "post"}
     if isinstance(row, dict):
         result = service.generate_from_source_row(row, active_ratings=set(args.ratings), overrides=options, source="event_map")
     else:
@@ -679,7 +685,8 @@ def compose_row(context, args, params, row):
         from core.headless_generation_service import HeadlessGenerationService
         negative = HeadlessGenerationService(context).merge_conditional_negative(negative, result.prompt_run_id)
     return {"prompt": result.prompt, "negative_prompt": negative, "prompt_run_id": result.prompt_run_id,
-            "source_id": str(row_id) if row_id is not None else None, **ruled_characters(context, args)}
+            "source_id": str(row_id) if row_id is not None else None, **({"detected": size} if (size := result.detected_resolution) else {}),
+            **ruled_characters(context, args)}
 
 
 def ruled_characters(context, args):
@@ -1007,7 +1014,7 @@ def new_output(args):
 
 # What decides which posts are drawn and what the prompt is made of them.
 _DRAWN_BY = ("mode", "preset", "scene", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
-             "no_permanent_exclude", "phrases", "count", "model", "reference", "rows")
+             "no_permanent_exclude", "phrases", "count", "model", "reference", "rows", "sized_posts", "prompt")
 PREVIEW_HOURS = 6
 
 
@@ -1149,8 +1156,10 @@ def execute(context, source, args, secrets=(), session=None):
                                  "request": {"command": "tags", "query": args.query}, "submitted": False})
         rows = [{"query": word, "tags": rows, **({} if rows else near_tags(context, word))} for word, rows in zip(words if len(words) > 1 else [args.query], found)]
         return {"queries": rows} if len(words) > 1 else rows[0]
+    from core import agent_size
     drawn = None
-    if args.random_seed is None and (args.command == "random" or args.random or args.scene is not None):
+    agent_size.settle(source, args)
+    if args.random_seed is None and (args.command == "random" or args.random or args.scene is not None or args.size_way == "random"):
         args.random_seed, *drawn = draw_seed(session, args)
     if args.random_seed is not None:
         import numpy as np
@@ -1262,8 +1271,12 @@ def execute(context, source, args, secrets=(), session=None):
             result = compose_row(context, args, params, row) if composed else {
                 "prompt": args.prompt, "negative_prompt": (
                     args.negative if args.negative is not None else context.negative_prompt_text)}
+            detected = result.pop("detected", None)
             if service is not None:
-                result.update(generate_one(context, service, args, {**result, **base}, params, pipeline, index, info, secrets))
+                size, told = agent_size.pick(context, args, 0 if samples else index, detected)
+                result.update(generate_one(context, service, args, {**result, **base}, {**params, **size}, pipeline, index, info, secrets))
+                if not (pipeline or {}).get("fixed_by_workflow", {}).get("width"):
+                    result.update(told)
                 if not args.dry_run and session is not None:
                     result.update(keep_image(session, args, {**result, **base}, {**group, **({"style": samples.about(index)} if samples else {})}))
         except Exception as exc:
@@ -1308,7 +1321,8 @@ def execute(context, source, args, secrets=(), session=None):
             base["show"] = base.get("picture") or base["show"]
             base.pop("picture", None)
         first = items[0]
-        return {**info, **base, "count": len(items), "prompt": first["prompt"], "negative_prompt": first["negative_prompt"], "parameters": first.get("parameters")}
+        return {**info, **base, "count": len(items), "prompt": first["prompt"], "negative_prompt": first["negative_prompt"], "parameters": first.get("parameters"),
+                **({"size_from": first["size_from"]} if "size_from" in first else {})}
     if args.count == 1:
         return {**items[0], **info, **base}
     return {**info, **base, "count": len(items), "items": items}
@@ -1575,6 +1589,9 @@ def request_settings(args, chosen, model):
                 pipeline["model"] = None
         settings = {"preset": preset, "from": origin["from"],
                     **{key: params.get(key) for key in ("model", "width", "height", "steps", "cfg_scale", "sampler", "scheduler")}}
+        from core.agent_size import in_app
+        if (sized := in_app(source, args.mode)) != "preset":
+            settings["size_from"] = {"random": "Rnd Res", "post": "Auto Res"}[sized]
         if args.mode == "NAI":
             cost = generation_cost(context, params, "NAI")
             settings.update(anlas=cost["anlas"], anlas_if_paid=cost["anlas_if_paid"])
@@ -1636,6 +1653,8 @@ def dispatch(args, secrets, record):
         from core import agent_style
         if args.again:
             agent_style.again(args, session)
+            if args.size != "app":
+                args.width = args.height = None
         args.asked = agent_style.remember(args)
     if getattr(args, "like", None):
         from core.agent_album import repeat

@@ -570,7 +570,8 @@ def _show_fix(owner: Any, job: Any, payload: dict[str, Any], plan: dict[str, Any
     try:
         if plan["unknown"] and not plan["conditions"] and not plan["number"]:
             raise AlbumError("not_understood", "These words did not say which picture: " + ", ".join(plan["unknown"]) + ". Ask the user when it was made or what is on it")
-        if old is not None and old.plan["words"] == plan["words"] and old.making["state"] != "none" and old.fix and (old.fix["kind"], old.fix["change"]) == (wish["kind"], wish["change"]):
+        if old is not None and old.plan["words"] == plan["words"] and old.making["state"] != "none" and old.fix and (old.fix["kind"], old.fix["change"]) == (wish["kind"], wish["change"]) \
+                and wish.get("file") in (None, old.fix.get("file")):   # the same words may be about another picture
             board = old   # asked again to hear what became of it
         elif old is not None and (plan["number"] and not plan["conditions"] or not (plan["conditions"] or wish.get("file")) and old.looking and time.monotonic() - old.seen < SEEN):
             board = old   # number 3 of the list, or the one that is open

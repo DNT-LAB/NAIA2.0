@@ -17,6 +17,8 @@ Which command for which question:
   draw it with this picture as character, style or outfit reference (캐릭터        generate --scene "..." --reference "C:/a.png" (or "NAME, style, 0.6")
   레퍼런스, Precise Reference; NovelAI V4.5 and V5); what the user saved for that    library list --kind reference
   which characters did I choose there                                              characters --picked
+  open the remote (리모컨 띄워줘), the small window beside the chat                remote
+  draw it with what I picked (고른 걸로 그려줘)                                    generate --picked (what was it: picked)
   how do I put this scene, pose or composition into a prompt; what goes with it    explore "비, 우산, 까치발로 서기" (the user's own words)
   more of it, narrower; draw it                                                    explore "밤" --from r1; generate --scene "" --from r1 (or r1.2)
   what is the tag for this (Korean or English) word                                tags "도서관, 책"
@@ -261,12 +263,13 @@ def parser() -> argparse.ArgumentParser:
     tags = commands.add_parser("tags", help="Search the existing English/Korean tag index")
     tags.add_argument("query")
     tags.add_argument("--limit", type=int, default=20)
-    from core import agent_characters, agent_extras, agent_look, agent_pictures, agent_style
+    from core import agent_characters, agent_extras, agent_look, agent_pictures, agent_remote, agent_style
     agent_characters.add_command(commands)
     agent_look.add_command(commands)
     agent_extras.add_commands(commands)
     agent_pictures.add_commands(commands)
     agent_style.add_command(commands)
+    agent_remote.add_command(commands)
     composing = []
     for name in ("random", "generate"):
         sub = commands.add_parser(name, help="Compose a parquet prompt" if name == "random" else "Generate and save one image")
@@ -290,7 +293,9 @@ def parser() -> argparse.ArgumentParser:
                              "reference, g1 (an image of this session) or asset:ID; AS = character (default; with the clothes, \"character, clothes off\" when they change), style, outfit (V5), "
                              "character+style. Read `guide reference` for which one the user means. "
                              "Strength 0-1, on V5 up to 5 (default 1). Repeatable; each costs 5 Anlas per image, also when the image is free")
-        source = sub.add_mutually_exclusive_group(required=name == "generate")
+        sub.add_argument("--picked", action="store_true", help="With what the user handed over in the remote (\"고른 걸로 그려줘\"); --scene adds what they say "
+                         "besides. `picked` shows it")
+        source = sub.add_mutually_exclusive_group()
         source.add_argument("--scene", help="What the user wants to see, without the characters' looks: \"library, reading\" (English or Korean; "
                             "empty: anything). The prompt is made from a real post with these tags. The normal way to make an image")
         if name == "generate":
@@ -339,13 +344,13 @@ def parser() -> argparse.ArgumentParser:
 # Commands whose positional words come after the options in a JSON request.
 _POSITIONALS = {"tags": ("query",), "explore": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
                 "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "options": ("action", "name", "value"), "jobs": ("job",),
-                "server": ("action",), "page": (), "guide": ("topic",), "look": ("image",), "inspect": ("image",), "image": ("words",), "wildcards": ("name",),
+                "server": ("action",), "page": (), "guide": ("topic",), "look": ("image",), "inspect": ("image",), "image": ("words",), "wildcards": ("name",), "picked": (), "remote": ("action", "query"),
                 "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",), "characters": ("query",),
                 "thumbs": ("action", "query"), "library": ("action", "item"), "save": ("what", "name")}
 # Options that may be given several times; a JSON request writes them as a list.
 _REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative", "reference", "artists"}
 _DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "options": "show", "server": "status",
-                    "e621": "categories", "thumbs": "kinds", "library": "kinds"}
+                    "e621": "categories", "thumbs": "kinds", "library": "kinds", "remote": "open"}
 _FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked", "same_seed", "again", "replace"}
 
 
@@ -464,6 +469,12 @@ def validate(args):
         raise CliError("invalid_arguments", "--ratings must contain only g, s, q, e")
     if args.command in {"search", "event-map", "explore"}:
         return
+    if args.picked:
+        if other := [key for key in ("prompt", "random", "like", "again") if getattr(args, key, None) not in (None, False)]:
+            raise CliError("invalid_arguments", f"--picked goes with --scene, not with --{other[0]}")
+        args.scene = args.scene or ""
+    if args.command == "generate" and args.scene is None and args.prompt is None and not (args.random or args.like or args.again):
+        raise CliError("invalid_arguments", "generate needs one of --scene --random --prompt --like --again --picked")
     if args.scene is not None:
         if given := [key for key in ("parquet", "query", "include", "pins") if getattr(args, key)]:
             raise CliError("invalid_arguments", f"--scene finds its posts itself; leave out --{given[0]} (--from continues a result of explore)")
@@ -1014,7 +1025,8 @@ def new_output(args):
 
 # What decides which posts are drawn and what the prompt is made of them.
 _DRAWN_BY = ("mode", "preset", "scene", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
-             "no_permanent_exclude", "phrases", "count", "model", "reference", "rows", "sized_posts", "prompt")
+             "no_permanent_exclude", "phrases", "count", "model", "reference", "rows", "sized_posts", "prompt",
+             "picked_people", "picked_post", "picked_tags", "picked_artists")
 PREVIEW_HOURS = 6
 
 
@@ -1101,6 +1113,9 @@ def execute(context, source, args, secrets=(), session=None):
             session.update(lambda data: data.__setitem__("listed", rows if not args.offset else [
                 row for row in data.get("listed") or [] if row["number"] <= args.offset] + rows))
         return result
+    if args.command == "remote":
+        from core import agent_remote
+        return agent_remote.answer(context, source, args)
     if args.command == "search":
         return remember(session, args, "archive", agent_explore.search(source, args), "total")
     if args.command == "explore":
@@ -1171,6 +1186,9 @@ def execute(context, source, args, secrets=(), session=None):
         chosen_preset, chosen_model = agent_connections.picked(session, args.mode)
         use_chosen_preset(args, store, chosen_preset)
     selected, saved, settings = app_or_preset_settings(context, source, args, store)
+    if picked := getattr(args, "picked_as", None):
+        from core import agent_remote
+        agent_remote.put_artists(store, selected, args)
     samples = None
     if getattr(args, "artists", None):
         from core import agent_style
@@ -1242,6 +1260,8 @@ def execute(context, source, args, secrets=(), session=None):
     if samples:
         rows, args.count = rows * len(samples.mixes), len(samples.mixes)
     base = {"mode": args.mode, "preset": selected, "settings": settings}
+    if picked:
+        base["picked"] = picked
     if people:
         base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "same_as", "changed", "at", "prompt") if row.get(key)},
                          "in": "its own character prompt, sent beside `prompt`" if apart else "the main prompt"} for row in people]
@@ -1635,6 +1655,12 @@ def dispatch(args, secrets, record):
     if args.command == "look":
         from core.agent_look import look
         return look(source, session, args)
+    if args.command == "picked":
+        from core.agent_remote import picked_command
+        return picked_command(source)
+    if getattr(args, "picked", False) and args.command in {"random", "generate"}:
+        from core.agent_remote import use
+        args.picked_as = use(source, session, args)
     if args.command == "options":
         from core.agent_compose import options_command
         return options_command(session, args)

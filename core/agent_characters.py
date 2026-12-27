@@ -210,7 +210,7 @@ def find(context: Any, source: Any, args: Any, session: Any = None) -> dict[str,
     end = args.offset + args.limit
     people = [{"number": number, **row_of(store, row)} for number, row in enumerate(found["items"], args.offset + 1)]
     clear = chance or sure and all(ranked(rows)[1] for rows in found.get("ranked", ()))
-    out = {**picture_of(source, store, people), **({"which": {"ask": ASK, "note": "Several characters fit this name. If the user means one of them, do not "
+    out = {**({} if getattr(args, "no_picture", False) else picture_of(source, store, people)), **({"which": {"ask": ASK, "note": "Several characters fit this name. If the user means one of them, do not "
                                                               "choose yourself: show the picture in the chat and ask for the number"}}
                                                    if names and people and not clear else {}), "query": args.query, "read_as": [{"word": word, kind: tag, **({"or": others} if others else {})} for word, (kind, tag, others) in zip(asked, read)],
            **({"exclude": [tag for _, tag, _ in without]} if without else {}),

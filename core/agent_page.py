@@ -62,7 +62,8 @@ dt{color:var(--dim)}dd{margin:0;overflow-wrap:anywhere}
 """
 
 JS = """'use strict';
-const key = decodeURIComponent(location.hash.slice(1));
+const [session, code, first] = decodeURIComponent(location.hash.slice(1)).split(':');   // first: the image that the remote opened
+const key = session + ':' + code;
 const el = id => document.getElementById(id);
 const thumbs = new Map();
 let shown = '', chosen = null, picked = false, images = new Map(), largeUrl = '', failures = 0;
@@ -121,6 +122,7 @@ function draw(state) {
   el('groups').replaceChildren(...nodes);
   if (focused) { const again = document.querySelector('button.tile[data-id="' + focused + '"]'); if (again) again.focus(); }
   // Until the user picks one, the newest image is shown (the last of the newest group).
+  if (first && !chosen && images.has(first)) { picked = true; choose(first); }
   const newest = state.groups.length ? state.groups[0].images.at(-1).id : null;
   if (!picked && newest && newest !== chosen) choose(newest);
 }

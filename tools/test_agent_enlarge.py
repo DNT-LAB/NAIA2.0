@@ -213,6 +213,10 @@ class Server(unittest.TestCase):
         kept = self.server.session("default").get("images", found["made"]["images"][0])
         self.assertEqual(kept["title"], "크게")
         self.assertTrue(Path(kept["file"]).is_file())
+        other = album.place(self.root / "elsewhere", "other.png", self.file_bytes, datetime.now())
+        found = self.ask("이거 크게 해줘", "--picture", other)
+        self.assertNotIn("made", found, "the same words about another picture are another wish")
+        self.assertEqual(self.page("state")[1]["making"]["state"], "none")
 
     def test_a_transparent_picture(self):
         file = album.place(self.root / "elsewhere", "clear.png", self.file_bytes, datetime.now())

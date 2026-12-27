@@ -18,8 +18,8 @@ import uuid
 
 # Commands that gain from a warm process. Everything else answers at once, or drives another server.
 SERVED = {"search", "event-map", "explore", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth", "setup",
-          "characters", "image", "look", "e621", "combos", "artists", "thumbs", "library", "save"}
-LOCAL = {"jobs", "server", "page"}
+          "characters", "image", "look", "e621", "combos", "artists", "thumbs", "library", "save", "remote"}
+LOCAL = {"jobs", "server", "page"}   # and `remote open`
 ROOT = Path(__file__).resolve().parents[1]
 _ENV = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE")
 
@@ -73,9 +73,13 @@ def folder_of(args: Any) -> Path:
 def _spawn(folder: Path, args: Any) -> subprocess.Popen:
     from core import agent_profile
     root = str(agent_profile.resolve(args)[0].user_root)
-    command = [sys.executable, "-X", "utf8", str(ROOT / "NAIA_cli.py"), "--user-data", root, "serve"]
+    return detached([sys.executable, "-X", "utf8", str(ROOT / "NAIA_cli.py"), "--user-data", root, "serve"], folder, folder / "server.log")
+
+
+def detached(command: list[str], folder: Path, log_file: Path) -> subprocess.Popen:
+    """A process that outlives this one, without a console window."""
     options: dict[str, Any] = {"stdin": subprocess.DEVNULL, "close_fds": True, "cwd": str(folder)}
-    with (folder / "server.log").open("wb") as log:
+    with log_file.open("wb") as log:
         options.update(stdout=log, stderr=log)
         if os.name != "nt":
             return subprocess.Popen(command, start_new_session=True, **options)
@@ -292,12 +296,15 @@ def setup(args: Any, argv: list[str], stdin: str | None, patience: float = 90) -
 
 def picked(args: Any, patience: float = 90) -> tuple[dict[str, Any], int]:
     """`characters --picked`: read from the session file, so it needs no server."""
-    from core import agent_profile
+    from core import agent_profile, agent_remote
     from core.agent_session import Session, name_of
     source, _ = agent_profile.resolve(args)
     end = time.monotonic() + patience
     while True:
-        found = Session(source, name_of(args)).data.get("picked")
+        data = Session(source, name_of(args)).data
+        found = data.get("picked")
+        if not found and (given := agent_remote.kept(source).get("characters")) and given["at"] >= float(data.get("picking") or 0):
+            found = {"characters": given["value"], "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(given["at"]))}   # chosen in the remote
         if found:
             return {"ok": True, "schema_version": 1, "result": {"picked": found["characters"], "time": found["time"],
                     "note": "The characters the user chose. prompt = the tags that draw the character; put it into the prompt of generate."}}, 0
@@ -358,6 +365,18 @@ def local(args: Any) -> tuple[dict[str, Any], int]:
         return problem("server_unavailable", type(exc).__name__)
 
 
+def remote(args: Any) -> tuple[dict[str, Any], int]:
+    """`remote`: the small window. It is a process of its own and asks the server like any other caller."""
+    from core import agent_profile, agent_remote
+    from core.agent_session import name_of
+    try:
+        return {"ok": True, "schema_version": 1, "result": agent_remote.open_window(agent_profile.resolve(args)[0], name_of(args))}, 0
+    except ValueError as exc:
+        if not hasattr(exc, "code"):
+            raise
+        return {"ok": False, "schema_version": 1, "error": {"code": exc.code, "message": str(exc)}}, 2
+
+
 def release_files(args: Any) -> tuple[dict[str, Any], int] | None:
     link = Link.read(folder_of(args))
     try:
@@ -400,6 +419,8 @@ def outcome_of(args: Any, argv: list[str], stdin: str | None, *, started: Callab
         return local(args), None
     if args.command == "characters" and args.picked:
         return picked(args, patience), None
+    if args.command == "remote" and args.action in {"open", "window"}:
+        return remote(args), None
     if args.command in SERVED:
         if args.no_server or os.environ.get("NAIA_CLI_NO_SERVER") == "1":
             return None, "turned off for this call"
@@ -435,6 +456,9 @@ def main(argv: list[str] | None = None) -> int:
     if args is not None and args.command == "serve":
         from core.agent_server import serve
         return serve(args)
+    if args is not None and args.command == "remote" and args.action == "window":
+        from core.agent_remote_window import main as show_window
+        return show_window(args)
     if args is not None and args.command == "mcp" and not args.config:
         from core.agent_mcp import serve as serve_tools
         return serve_tools(args)

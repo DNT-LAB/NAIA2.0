@@ -36,7 +36,7 @@ HTML = """<!DOCTYPE html>
 <dl id="settings"></dl><p id="graph" class="dim" hidden></p><p id="working" class="dim" role="status">설정을 읽고 있습니다.</p></section>
 <section><h2>이미지 요청을 처리하는 방식</h2><div id="ways"></div></section>
 <section><h2>큰 데이터</h2><dl id="data"></dl></section>
-<footer><button id="go" type="button">이 설정으로 시작</button><span id="said" class="dim" role="status">앱에 저장된 설정은 바뀌지 않습니다.</span></footer>
+<footer><button id="go" type="button">이 설정으로 시작</button><span id="said" class="dim" role="status">앱에 저장된 설정은 바뀌지 않습니다.</span><button id="remote" type="button">리모컨 띄우기</button></footer>
 </main><script src="/setup.js"></script></body></html>
 """
 
@@ -93,6 +93,8 @@ footer{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:16
 #said{flex:1;min-width:220px}
 #go{padding:9px 18px;border:0;border-radius:7px;background:var(--text);color:#16181c;font:inherit;font-weight:600;cursor:pointer}
 #go:hover{background:#fff}
+#remote{padding:8px 14px;border:1px solid var(--line);border-radius:7px;background:none;color:var(--text);font:inherit;cursor:pointer}
+#remote:hover{background:var(--panel)}
 button:focus-visible,select:focus-visible,input[type=search]:focus-visible{outline:2px solid var(--on);outline-offset:2px}
 @media(max-width:700px){.two{grid-template-columns:minmax(0,1fr)}#find{margin-left:0;width:100%}}
 @media(max-width:520px){dl,#pick,.way{grid-template-columns:84px minmax(0,1fr)}.choice .badge{grid-column:2;justify-self:start}}
@@ -340,6 +342,11 @@ el('go').addEventListener('click', async () => {
   } catch { say('CLI 서버에 연결하지 못했습니다. 에이전트에게 셋업을 다시 요청해 주세요.'); }
   sending = false; refresh();
 });
+el('remote').addEventListener('click', async () => {
+  say('리모컨을 띄우고 있습니다.');
+  const answer = await ask('remote', {method: 'POST', body: '{}'}).catch(() => null);
+  say(answer && answer.ok ? '리모컨을 띄웠습니다.' : '리모컨을 띄우지 못했습니다.' + (answer && answer.status === 409 ? ' 이 PC의 파이썬에 Tk가 없거나 화면을 열 수 없습니다.' : ''));
+});
 window.addEventListener('hashchange', () => location.reload());
 buildWays();
 refresh();
@@ -535,6 +542,12 @@ def answer(owner: Any, session: str, method: str, path: str, read_body: Any) -> 
         return 200, {"card": _card(owner, setup, row, mode, preset)}
     if method == "POST" and what == ["choose"]:
         return _choose(owner, setup, read_body())
+    if method == "POST" and what == ["remote"]:
+        from core import agent_remote
+        try:
+            return 200, {"opened": agent_remote.open_window(owner.source, session)["opened"]}
+        except agent_remote.RemoteError as exc:
+            return 409, {"error": exc.code}
     return 404, {"error": "not found"}
 
 

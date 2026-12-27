@@ -245,7 +245,8 @@ def cast(context: Any, source: Any, args: Any, session: Any) -> list[dict[str, A
     """The people of this request; `asset:` ones are ready already (agent_pictures.prompt_characters)."""
     rows = list(getattr(args, "characters", None) or [])
     wanted = [] if getattr(args, "scene", None) is None else [term for term in _split(args.scene) if not _COUNTED.match(_plain(term))]
-    if not rows and not wanted:
+    picked = [] if rows else getattr(args, "picked_people", None) or []   # agent_remote: work and name, nothing to look up
+    if not rows and not wanted and not picked:
         return []
     if args.scene is not None and rows and not any(row.get("place") or row.get("says") for row in rows) and all(_plain(term) in _HEADS or _plain(term) == "solo" for row in rows for term in _split(row["prompt"])):
         # "girl" names nobody: the post may bring its own person
@@ -288,8 +289,8 @@ def cast(context: Any, source: Any, args: Any, session: Any) -> list[dict[str, A
                            {**asked, "then": "Repeat the same command with these characters, the user's number in place of NUMBER", "characters_then": again})
     if not rows:   # an agent that puts the name into the scene
         named = [(term, found) for term in wanted if (found := who.by_name(term, exact=True))]
-        out = [{**who.known(*found, []), "negative": ""} for _, found in named]
-        if out:
+        out = [{**who.known(*found, []), "negative": ""} for found in dict.fromkeys([*map(tuple, picked), *(found for _, found in named)])]
+        if named:
             args.scene = ", ".join(term for term in _split(args.scene) if term not in {name for name, _ in named})
     if out and getattr(args, "scene", None) is not None:   # what the character prompts say already
         said = {_plain(tag) for row in out for tag in _split(row["prompt"])} | set(_HEADS) | who.words.works.keys()
@@ -589,7 +590,14 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
             search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
             asked = ", ".join([*search, *_extra([], write, lost, search)])
     drawn = None
-    if args.include or args.from_result:   # --from a narrowed result: these posts and no others
+    if post := getattr(args, "picked_post", None):   # the user saw it in the remote; only what they say besides is looked up
+        from core.agent_tags import prepare
+        prepare(context, source)
+        counts = agent_explore._tag_posts(source.project_root)
+        search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
+        drawn = ([{"general": ", ".join(post["tags"]), "event_map_combo": True, "draft_protected": [], "draft_extra": "", "rating": post["rating"]}
+                  for _ in range(args.count)], {"source": "the scene the user picked"}, _extra([], [*search, *write], lost, []))
+    elif args.include or args.from_result:   # --from a narrowed result: these posts and no others
         drawn = _from_event_map(context, source, args, people)
     elif way == "written":
         tags = list(dict.fromkeys([*head_count(people), *(_plain(term) for term in _split(asked))]))
@@ -616,6 +624,7 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     if drawn is None:
         drawn = _from_archive(context, source, args, people)
     posts, record, extra = drawn
+    extra = list(dict.fromkeys([*extra, *(getattr(args, "picked_tags", None) or [])]))
     own = record["source"] == "posts of these characters"
     shows = getattr(args, "shows", None)   # what the user's reference pictures decide (agent_references)
     dressed = any(is_garment(tag) for tag in extra) or bool(shows and shows.clothes)   # a swimsuit was wished for, and the post shows a dress

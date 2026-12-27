@@ -198,6 +198,7 @@ class Server:
         self.setups: dict[str, Any] = {}   # session -> core.agent_setup_page.Setup
         self.grids: dict[str, Any] = {}    # session -> core.agent_character_page.Grid
         self.albums: dict[str, Any] = {}   # session -> core.agent_album_page.Board
+        self.samples: dict[str, Any] = {}  # session -> core.agent_sample_page.Samples
         self.packs: dict[str, Any] = {}    # NAIA folder -> core.agent_character_page.Pack, a download for the page
         self.resident = Resident()
         self.used = time.monotonic()
@@ -407,18 +408,18 @@ class _Handler(BaseHTTPRequestHandler):
             if self.headers.get("Origin") or not hmac.compare_digest(given.encode(), owner.key.encode()):
                 return self._send(403, {"error": "key"})
             return self._control(owner, path[len("/control/"):])
-        from core import agent_album_page, agent_character_page, agent_page, agent_setup_page
-        files = {**agent_page.FILES, **agent_setup_page.FILES, **agent_character_page.FILES, **agent_album_page.FILES}
+        from core import agent_album_page, agent_character_page, agent_page, agent_sample_page, agent_setup_page
+        files = {**agent_page.FILES, **agent_setup_page.FILES, **agent_character_page.FILES, **agent_album_page.FILES, **agent_sample_page.FILES}
         if self.command == "GET" and path in files:
             kind, body = files[path]
             return self._send(200, body.encode("utf-8"), kind)
-        if path.startswith(("/page/", "/setup-page/", "/character-page/", "/album-page/")):
+        if path.startswith(("/page/", "/setup-page/", "/character-page/", "/album-page/", "/sample-page/")):
             session, _, given = (self.headers.get("X-NAIA-Page") or "").partition(":")
             origin, setup = self.headers.get("Origin"), path.startswith("/setup-page/")
             characters = path.startswith("/character-page/")
-            album = path.startswith("/album-page/")
+            album, samples = path.startswith("/album-page/"), path.startswith("/sample-page/")
             wanted = (owner.setup_key(session) if setup else owner.page_key("characters", session) if characters else
-                      owner.page_key("album", session) if album else owner.view_key(session))
+                      owner.page_key("album", session) if album else owner.page_key("samples", session) if samples else owner.view_key(session))
             if origin not in (None, f"http://127.0.0.1:{owner.port}") or not hmac.compare_digest(given.encode(), wanted.encode()):
                 return self._send(403, {"error": "key"})
             if setup:
@@ -427,6 +428,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(*agent_character_page.answer(owner, session, self.command, path[len("/character-page/"):], self._body))
             if album:
                 return self._send(*agent_album_page.answer(owner, session, self.command, path[len("/album-page/"):], self._body))
+            if samples:
+                return self._send(*agent_sample_page.answer(owner, session, self.command, path[len("/sample-page/"):], self._body))
             status, body, kind = agent_page.answer(owner, session, self.command, path[len("/page/"):])
             return self._send(status, body, kind)
         self._send(404, {"error": "not found"})
@@ -450,6 +453,9 @@ class _Handler(BaseHTTPRequestHandler):
         if what == ("POST", "page"):
             owner.used = time.monotonic()
             return self._send(200, {"page": owner.page_url(str(self._body().get("session") or "default"))})
+        if what == ("POST", "samples"):
+            from core import agent_sample_page
+            return self._send(*agent_sample_page.control(owner, self._body()))
         if what in {("POST", "setup"), ("POST", "setup", "wait")}:
             from core import agent_setup_page
             return self._send(*agent_setup_page.control(owner, what[1:], self._body()))

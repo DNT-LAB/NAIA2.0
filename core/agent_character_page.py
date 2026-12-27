@@ -287,7 +287,7 @@ def show(owner: Any, session: str, plan: dict[str, Any]) -> dict[str, Any]:
         grid.seen = old.seen if old else grid.seen
         with _change:
             owner.grids[session] = grid
-            owner.session(session).choose(picked=None)
+            owner.session(session).choose(picked=None, picking=time.time())
     grid = owner.grids[session]
     out = {"address": owner.page_key_url("characters", session), "open_now": time.monotonic() - grid.seen < SEEN, "next": ["characters", "--picked"],
            "note": "The user sees all of them as pictures there and can choose some. Say so in your answer, with the address; no long table is "
@@ -339,6 +339,8 @@ def _pick(owner: Any, session: str, grid: Grid, body: dict[str, Any]) -> tuple[i
         if grid is not owner.grids.get(session):
             return 409, {"error": "asked"}
         owner.session(session).choose(picked={"time": time.strftime("%Y-%m-%d %H:%M:%S"), "characters": chosen})
+    from core import agent_remote   # so that "고른 걸로 그려줘" means these too
+    agent_remote.hand_over(owner.source, "characters", chosen, ", ".join(row["name"] for row in chosen[:3]))
     return 200, {"kept": len(known)}
 
 

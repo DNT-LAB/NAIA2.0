@@ -20,6 +20,10 @@ LEAST = 8                # painted points that NovelAI's mask needs (utils.inpai
 GAIN = 1.15              # focus is only used when the place really gets larger
 _SIZES = [(wide, high) for wide in range(512, 2049, 64) for high in range(512, 2049, 64) if .85 * PIXELS <= wide * high <= PIXELS and .5 <= wide / high <= 2]
 
+# What somebody says, as core.agent_places.arrange writes it: `text:` goes to the end of its prompt, other models have it in quotes.
+_SAID = re.compile(r"(?is)(?:,?\s*(?:speech|thought) bubble)?(?:,?\s*(?:korean|japanese|chinese))?,?\s*(?:handwritten )?\btext:.*$"
+                   r"|(?:,?\s*(?:speech|thought) bubble)?,?\s*[\"“][^\"“”]*[\"”]")
+
 
 class Frame(NamedTuple):
     box: tuple[int, int, int, int]   # the part of the picture that is sent
@@ -85,7 +89,9 @@ def _people(rows: list[dict[str, Any]], size: tuple[int, int], shot: Frame, poli
     left, top, right, bottom = shot.box
     out = []
     for row in rows:
-        entry = {"prompt": row["prompt"], "uc": row["uc"]}
+        entry = {"prompt": silent(row["prompt"]), "uc": row["uc"]}
+        if not silent(entry["prompt"].removeprefix("object").strip(" ,").removeprefix("speech bubble")):
+            continue   # it was nothing but the words
         if where := row.get("position"):
             x = (where["x"] * size[0] - left) / (right - left)
             y = (where["y"] * size[1] - top) / (bottom - top)
@@ -119,9 +125,15 @@ def possible(source: Any, row: Any, embedded: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "prompt": found["prompt"], "why": "레퍼런스 그림은 파일에 남지 않아 빼고 고칩니다. 캐릭터 태그와 주변 그림으로 모습을 맞춥니다." if found["references"] else ""}
 
 
+def silent(prompt: str) -> str:
+    """Without what is said in the picture: its bubble is there already, and NovelAI wrote the words a second time into the painted place."""
+    return _SAID.sub("", prompt).strip(" ,") if _SAID.search(prompt) else prompt
+
+
 def joined(change: str, prompt: str) -> str:
-    """What is new comes first: at the end it could land behind the picture's own `text:`."""
-    return ", ".join(part for part in (" ".join(change.split()).strip(" ,"), prompt.strip()) if part)
+    """What is new comes first; new words to write (`text:`) come last, because all behind them would be written too."""
+    parts = [" ".join(change.split()).strip(" ,"), prompt.strip()]
+    return ", ".join(part for part in (reversed(parts) if re.search(r"(?i)\btext:", change) else parts) if part)
 
 
 def wish(given: dict[str, Any]) -> dict[str, Any]:
@@ -153,7 +165,8 @@ def request(source: Any, row: Any, given: dict[str, Any]) -> dict[str, Any]:
     people = _people(people, size, shot, inpaint_position_policy(values["model"], {values["model"]: family}))
     values.update(width=shot.size[0], height=shot.size[1], type="inpaint", strength=given["strength"], noise=0.0, mask_bytes=small_mask(mask, size, shot),
                   _inpaint_session_characters=True, **({"sketchbook_character_prompts": people} if people else {}))
-    return {"prompt": joined(given["change"], before), "values": values, "shot": shot, "mask": mask, "size": size, "before": before,
+    # What the user typed into the page's own prompt field is sent as it is.
+    return {"prompt": joined(given["change"], silent(before) if before == found["prompt"] else before), "values": values, "shot": shot, "mask": mask, "size": size, "before": before,
             "characters": everybody}
 
 

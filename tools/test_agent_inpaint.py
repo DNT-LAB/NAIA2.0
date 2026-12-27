@@ -108,6 +108,17 @@ class Place(unittest.TestCase):
                 picture.paste("black", (376, 576, 504, 704))
             self.assertEqual(before.tobytes(), after.tobytes(), "everything else is the same to the pixel")
 
+    def test_words_are_not_written_twice(self):
+        # Seen with NovelAI V5 (2026-12-27): the mug that was painted over got the words of the bubble.
+        said = {"girl, happy, speech bubble, korean, handwritten text: 하핫": "girl, happy", "girl, smile, speech bubble, \"Hi, you\"": "girl, smile",
+                "object, paper note, text: Sorry": "object, paper note", "girl, speech bubble, smile": "girl, speech bubble, smile", "girl, texture": "girl, texture"}
+        self.assertEqual({prompt: agent_inpaint.silent(prompt) for prompt in said}, said)
+        rows = [{"prompt": prompt, "uc": ""} for prompt in (list(said)[0], "object, speech bubble, korean, handwritten text: 하핫")]
+        people = agent_inpaint._people(rows, (832, 1216), agent_inpaint.Frame((0, 0, 832, 1216), (832, 1216), False), "free")
+        self.assertEqual([row["prompt"] for row in people], ["girl, happy"])
+        self.assertEqual(rows[0]["prompt"], list(said)[0], "the record keeps what the picture was made from")
+        self.assertEqual(agent_inpaint.joined("speech bubble, text: 안녕", "1girl, cafe"), "1girl, cafe, speech bubble, text: 안녕")
+
     def test_the_change_comes_first(self):
         self.assertEqual(agent_inpaint.joined("a mug, ", "1girl, text: hi"), "a mug, 1girl, text: hi")
         self.assertEqual(agent_inpaint.joined("", "1girl"), "1girl")

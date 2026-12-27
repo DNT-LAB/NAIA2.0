@@ -19,6 +19,7 @@ GUIDES = {
 1. The tool is image, not generate: {"words": "the user's whole sentence", "change": "what shall be there, as English tags"}.
    change says what is SEEN afterwards, short: "hand holding a mug, five fingers", "red ribbon in the hair", "empty table". Not "fix the hand".
    To take something away write what is there instead: "bare wall", "plain shirt".
+   What people say in the picture is not written again. To change the words of a bubble or a sign: "speech bubble, korean, handwritten text: 안녕".
 2. A page opens in the user's browser with the picture. The user paints the place with a brush and presses the button with the cost.
    Nothing is made before that, and you cannot press it for them. Do not use generate instead.
 3. For an image of this conversation add picture "g2". You do not say where the place is: only the user marks it.

@@ -70,6 +70,29 @@ class Scene(tiny.Narrow):
         self.assertIn("black hair", self.body(self.scene("library, reading")))
         self.assertIn("black hair", self.body(self.scene("library, reading", "girl")), "\"girl\" names nobody")
 
+    def test_a_named_character_wins_over_looks_protected_in_the_app(self):
+        rows = {"remove_character_features": {"exclude": ["Black_Hair"], "include": [], "hide": []}}
+        with patch("core.prompt_engineering_settings.load_category_filter_overrides", return_value=rows):
+            result = self.scene("library, reading", "Flandre Scarlet")
+        self.assertNotIn("black hair", self.body(result))
+        self.assertIn("black hair", result["made_from"]["looks_taken_out"])
+
+    def test_the_colours_of_the_clothes_go_with_the_looks(self):
+        for tag in ("red bow", "white gloves", "blue dress", "black thighhighs"):
+            self.assertTrue(agent_compose.is_worn_colour(tag), tag)
+        for tag in ("dress", "gloves", "collared shirt", "armored dress", "striped shirt", "blue sky", "white background", "red flower", "greyscale"):
+            self.assertFalse(agent_compose.is_worn_colour(tag), tag)
+        names, body = [*NAMES, "blue dress", "blue sky"], ("1girl", "solo", "beach", "dress", "smile", "blue dress", "blue sky")
+        with patch.object(tiny, "NAMES", names), patch.object(tiny, "POSTS", [(0, sorted(map(names.index, body)))]):
+            super().setUp()
+            named, nobody = self.body(self.scene("beach", "rumia")), self.body(self.scene("beach"))
+            wished = self.body(self.scene("beach, blue dress", "rumia"))
+        self.assertNotIn("blue dress", named)
+        for tag in ("dress", "blue sky"):
+            self.assertIn(tag, named)
+        self.assertIn("blue dress", nobody)
+        self.assertIn("blue dress", wished)
+
     def test_a_look_the_user_asked_for_is_kept(self):
         result = self.scene("library, glasses", "rumia")
         self.assertIn("glasses", self.body(result))

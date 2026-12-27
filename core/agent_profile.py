@@ -265,6 +265,22 @@ def mirror_settings(source: RuntimePaths, private: RuntimePaths, mode: str) -> N
         (private.save_dir / keywords.name).write_bytes(keywords.read_bytes())
 
 
+# What the app reads from its save folder while it makes a prompt, besides the presets: the conditional rules, protected and hidden
+# tags, and the user's values for the automatic weights. Without them the same preset gives another prompt than in the app.
+PROMPT_FILES = ("PromptListModifierModule_*.json", "pp_category_filters.json", "danbooru_auto_weight_user.json", "e621_boost_user.json")
+CHUNKS = "instant_wildcard"   # $group:key
+
+
+def prompt_files(save_roots: list[Path]) -> list[tuple[Path, Path]]:
+    """(file, place below the save folder) of these settings. A later folder wins: file by file, but the chunks as one folder, as in the app."""
+    found = {}
+    for root in save_roots:
+        found.update({file.name: file for pattern in PROMPT_FILES for file in root.glob(pattern) if file.is_file()})
+    chunks = next((root / CHUNKS for root in reversed(save_roots) if (root / CHUNKS).is_dir()), None)
+    return [*((file, Path(name)) for name, file in found.items()),
+            *((file, Path(CHUNKS) / file.name) for file in (chunks.glob("*.json") if chunks else ()) if file.is_file())]
+
+
 def tag_archive(paths: RuntimePaths) -> tuple[Path, list[Path], str]:
     """(folder, files, where) of the one tag archive that is read: the profile's own, else the fullest other copy."""
     found = [(folder / "tags", sorted((folder / "tags").glob("tags_*.parquet")), where) for folder, where in data_folders(paths)]

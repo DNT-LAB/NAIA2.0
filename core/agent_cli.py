@@ -560,6 +560,9 @@ def isolated_session(args, secrets: list[str]):
                 dest = paths.save_dir / file.relative_to(save_root)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(file, dest)
+        for file, place in agent_profile.prompt_files(roots):
+            (paths.save_dir / place).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, paths.save_dir / place)
         agent_profile.mirror_settings(source, paths, args.mode)
         env_keys = {"NAIA_USER_DATA_DIR": str(root), "NAIA_DISABLE_LEGACY_SAVE_FALLBACK": "1"}
         before = {key: os.environ.get(key) for key in env_keys}
@@ -632,8 +635,7 @@ def overrides(args):
     if args.negative is not None:
         values["negative_prompt"] = args.negative
     if rows := getattr(args, "characters", None):
-        values.update(characters=[row["prompt"] for row in rows], uc=[row["negative"] for row in rows],
-                      character_positions=[row["position"] for row in rows if "position" in row])
+        values.update(character_values(rows))
     return {**values, **getattr(args, "like_values", {})}
 
 
@@ -672,8 +674,31 @@ def compose_row(context, args, params, row):
         raise CliError("composition_failed", result.error)
     picked = context.current_source_row
     row_id = picked.get("id") if picked is not None and not isinstance(row, dict) else None
-    return {"prompt": result.prompt, "negative_prompt": context.negative_prompt_text, "prompt_run_id": result.prompt_run_id,
-            "source_id": str(row_id) if row_id is not None else None}
+    negative = context.negative_prompt_text
+    if args.command == "random":   # generate gets this from the prompt run
+        from core.headless_generation_service import HeadlessGenerationService
+        negative = HeadlessGenerationService(context).merge_conditional_negative(negative, result.prompt_run_id)
+    return {"prompt": result.prompt, "negative_prompt": negative, "prompt_run_id": result.prompt_run_id,
+            "source_id": str(row_id) if row_id is not None else None, **ruled_characters(context, args)}
+
+
+def ruled_characters(context, args):
+    """The user's conditional rules may write into the character prompts (char:1+=...) or switch one off: {characters: the rows to send}."""
+    rows = getattr(args, "characters", None)
+    metadata = getattr(context.current_prompt_context, "metadata", None) or {}
+    if not rows or "conditional_character_overrides" not in metadata:
+        return {}
+    from core.character_settings import character_text_is_blank
+    slots = metadata["_conditional_character_slots"]
+    changed = [{**row, "prompt": slot["prompt"], "negative": slot["uc"]} for row, slot in zip(rows, slots)
+               if slot["active"] and not character_text_is_blank(slot["prompt"])]
+    return {"characters": changed, "rules_note": "The user's conditional rules in the app changed the character prompts: these are sent, not those in `cast`"
+            } if changed != rows else {}
+
+
+def character_values(rows):
+    return {"characters": [row["prompt"] for row in rows], "uc": [row["negative"] for row in rows],
+            "character_positions": [row["position"] for row in rows if "position" in row]}
 
 
 def preset_summary(store, name, current):
@@ -1376,6 +1401,11 @@ def keep_image(session, args, result, group):
 
 def generate_one(context, service, args, result, params, pipeline, index, info, secrets):
     seed = pick_seed(context, args, 0 if getattr(args, "artists", None) else index)
+    rows = result.get("characters", getattr(args, "characters", None))
+    if "characters" in result:
+        params = {**params, **character_values(rows)}
+    if getattr(args, "like_values", None):   # what the picture says, not what the app's rules would add to it
+        context.session_cond_override = {"enabled": False}
     dispatch = service.enqueue_remote_request({"prompt": result["prompt"],
         "negative_prompt": result["negative_prompt"], "prompt_run_id": result.get("prompt_run_id", ""),
         "overrides": {**params, "seed": seed, **({"_comfyui_bypass_seed": seed} if pipeline else {})}}, enqueue=False)
@@ -1394,7 +1424,7 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
     request = dispatch.request
     out = {"request_id": dispatch.request_id, "parameters": effective(dispatch.websocket_payload()["params"]),
            "negative_prompt": request.params.get("negative_prompt", "")}
-    if rows := getattr(args, "characters", None):
+    if rows:
         out["characters"] = rows
     if args.dry_run:
         return {**out, "cost": generation_cost(context, request.params, args.mode)}
@@ -1408,7 +1438,7 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
         record["refined"] = refined
     if pipeline:
         record["workflow"] = pipeline["workflow"]
-    if rows := getattr(args, "characters", None):
+    if rows:
         record["characters"] = rows
     if rows := getattr(args, "references", None):
         record["references"] = rows

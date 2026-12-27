@@ -8,6 +8,7 @@ character data, and the preset's pipeline does the rest. The user's standing cho
 from __future__ import annotations
 
 import difflib
+from functools import lru_cache
 import itertools
 import random
 import re
@@ -29,7 +30,7 @@ OPTIONS: dict[str, tuple[str, dict[str, str]]] = {
     "characters_in": ("Where a named character goes", {
         "auto": "a character prompt of its own where the model has them (NovelAI V4 and later), else the main prompt",
         "main": "always the main prompt"}),
-    "strip_looks": ("Taking the looks of the person on the source post out (hair, eyes, body, species, headwear)", {
+    "strip_looks": ("Taking the looks of the person on the source post out (hair, eyes, body, species, headwear, colours of the clothes)", {
         "auto": "when a character was named", "always": "for every scene", "preset": "never here; only what the preset removes"}),
 }
 ENOUGH = 12       # posts a condition has to leave, so that repeated calls do not give the same picture
@@ -339,6 +340,24 @@ def is_garment(tag: str) -> bool:
     return entry[0] == "outfit" if entry else text in vocabulary["clothes"]
 
 
+@lru_cache(maxsize=1)
+def _colours() -> re.Pattern[str]:
+    from core import character_outfit_filter as outfit
+    return re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(outfit._lines(outfit._data_dir() / "color.txt")))) + r")\b")
+
+
+def is_worn_colour(tag: str) -> bool:
+    """"red bow", "white gloves": the app's colour words, as whole words (not "collared shirt"), on something that is worn. The post nearly
+    always has the plain word too, so the clothes stay. "blue sky" and "white background" belong to the scene."""
+    from core import character_outfit_filter as outfit
+    from core.tag_filter_helpers import _is_color_exception
+    text = _plain(tag)
+    if _is_color_exception(text) or not _colours().search(text):
+        return False
+    entry = outfit._catalog_entry(text, outfit._vocabulary()["catalog"])
+    return is_garment(text) or bool(entry and entry[0] == "accessory")
+
+
 # -- the post --
 
 _PARTICLES = ("에서", "으로", "로", "을", "를", "이", "가", "은", "는", "에", "의", "과", "와", "도")
@@ -604,7 +623,8 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
         if (clean or dressed) and way != "written":
             wanted = {_plain(tag) for tag in post["draft_protected"]}
             tags = [tag for tag in _split(post["general"])]
-            looks = [tag for tag in tags if clean and _plain(tag) not in wanted and is_look(tag, flat=flat, own=own)]
+            looks = [tag for tag in tags if clean and _plain(tag) not in wanted and (
+                is_look(tag, flat=flat, own=own) or not own and is_worn_colour(tag))]
             clothes = [tag for tag in tags if dressed and _plain(tag) not in wanted and tag not in looks and is_garment(tag)]
             gone.update(dict.fromkeys(looks))
             post["general"] = ", ".join(tag for tag in tags if tag not in looks and tag not in clothes)

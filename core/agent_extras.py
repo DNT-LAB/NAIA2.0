@@ -207,7 +207,8 @@ def artists(args: Any, source: Any) -> dict[str, Any]:
     except ArtistSearchError as exc:
         raise ExtrasError("invalid_arguments", str(exc)) from exc
     if found["state"] == "unknown_tag":
-        raise ExtrasError("tag_not_found", f"The artist data has no tag \"{found['tag']}\"", {"tag": found["tag"], "find": ["tags", found["tag"]]})
+        near = [row["tag"] for row in pack.suggest(found["tag"], "general", 8)]
+        raise ExtrasError("tag_not_found", f"The artist data has no tag \"{found['tag']}\"", {"tag": found["tag"], "similar": near, "find": ["tags", found["tag"]]})
     return {"query": words, **_page(args, found["total"]), "order": args.order,
             "artists": [{"artist": row["artist"], "posts": row["total"], "with_tag": dict(zip(words, row["hits"])), "share": row["share"]}
                         for row in found["rows"]],

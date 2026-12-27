@@ -166,7 +166,17 @@ _COUNT = {"한": 1, "하나": 1, "두": 2, "둘": 2, "세": 3, "셋": 3, "네": 
           "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _N = r"(\d{1,4}|" + "|".join(sorted((word for word in _COUNT if not word.isascii()), key=len, reverse=True)) + ")"
 _EN = r"(\d{1,4}|an?|one|two|three|four|five)"
-_REFUSED = re.compile(r"(?i)지워|지우|삭제|업스케일|크게\s*(해|만들|뽑|키)|키워|고쳐|고치|수정|인페인|\b(delete|remove|erase|upscal\w*|enlarge|enhance|inpaint\w*|edit|fix)\b")
+_REFUSED = re.compile(r"(?i)지워|지우|삭제|\b(delete|remove|erase)\b")
+_WIDEN = re.compile(r"(?i)아웃\s*페인\w*|(그림|이미지|사진|캔버스|배경|화면|바깥|[왼오른]+쪽|양옆|위|아래|옆)(을|를|만|으로|로|쪽|쪽으로)?\s*(그림을\s*|이미지를\s*|배경을\s*)?(좀\s*|더\s*|조금\s*)*(넓혀|넓히|확장\s*(해|시켜|하))\w*|\b(outpaint\w*|(widen|extend) (it|this|that|the \w+))\b")
+_BIG = re.compile(r"(?i)업스케일(?!한|된|했)\w*|(더\s*)?크게\s*(좀\s*)?(해|만들|뽑|키)\w*|(더\s*)?(두|2)\s*배\s*(로|만큼)?\s*(크게|키|늘|확대)\w*|(더\s*)?키워\w*|확대\s*(해|시)\w*|고(화질|해상도)로\s*(바꿔|바꾸|해|만들)\w*"
+                  r"|\b(upscale|enlarge)\b|\bmake (it|this|that|[\w ]*(picture|image|one)) (bigger|larger|twice)\b")
+_FINE = re.compile(r"(?i)(전체적으로\s*)?(좀\s*)?(더\s*)?((깔끔|선명|또렷)하게\s*)?다듬(?!은|었)\w*|(깔끔|선명|또렷)하게\s*(해|만들|바꿔)\w*|(인핸스|인헨스)(?!한|된|했)\w*|\b(enhance|refine|sharpen)\b")
+# "make the eyes larger", "only the hands neater" change a part, not the picture
+_PART = re.compile(r"(?i)(?<!\S)(?!(?:이|그|저)?(?:그림|이미지|사진|거|것|걸|건|장)(?:을|를|만|은|는|도|이|가)?\s)(?!\d+\s*(?:번|장))\S*[가-힣](을|를|만|이|가)\s*(좀\s*|더\s*|조금\s*|살짝\s*)*"
+                   r"(크게|키워|확대|깔끔하게|선명하게|또렷하게|다듬)")
+_FIX = re.compile(r"(?i)(고쳐|고치|수정(?!한|된|했)|바꿔|바꾸|인페인|손봐)\w*|\b(inpaint\w*|edit|fix|change|repair|correct)\b")
+_A_PICTURE = re.compile(r"(?i)(그림|이미지|사진|짤|거|것|꺼|걸|\d+\s*번(째)?|\d+\s*장)(에서|에|의|은|는|을|를|도)?(?=[\s,.]|$)|\b(picture|image|photo|pic|one)\b")
+_THIS = re.compile(r"(?i)^(이|그|저|이거|그거|저거|이것|그것|지금|현재|the|this|that|it)?\s*(그림|이미지|사진|거|것|picture|image|photo|one)?(에서|에|의|은|는|을|를)?$")
 _AGAIN = re.compile(r"(?i)(다시|또|한\s*번\s*더|똑같이|비슷하게|똑같은\s*(걸|거)로?)[^,.!?]{0,12}?\s*(만들|그려|그리|뽑|생성|돌려)\w*|(한|두|세|\d+)\s*장\s*(만\s*)?더|재생성\w*"
                     r"|다시(\s*(해|부탁)\w*(\s*(줘|주세요))?)?\s*[.!~]*$|\bagain\b|\bremake\b|\bregenerate\b|\bone more\b|\banother one\b")
 _SAME = re.compile(r"(?i)똑같|같은\s*시드|그대로|\bsame seed\b|\bexactly\b|\bidentical\b")
@@ -339,12 +349,38 @@ class _Words:
         return nothing
 
 
+def kind_of(text: str) -> str:
+    """What the words want done to a picture: "big" (upscale), "fine" (enhance), "part" (inpaint), or "" for finding one or making it again."""
+    if not _PART.search(text):
+        if _BIG.search(text):
+            return "big"
+        if _FINE.search(text):
+            return "fine"
+    return "part" if (_FIX.search(text) or _PART.search(text)) and not _AGAIN.search(text) else ""
+
+
+def which(text: str) -> str:
+    """Of "어제 만든 미쿠 그림 손 좀 고쳐줘" only the words that say which picture; empty: the one that is open."""
+    if at := re.search(r"(?i)\b(?:in|of|on|from)\s+((?:the|my|that|this)?\b[^,.]*?\b(?:picture|image|photo|pic|one)\b.*)$", text):
+        said = at[1]
+    elif nouns := list(_A_PICTURE.finditer(text)):
+        said = text[:nouns[-1].end()]
+    elif at := re.search(r"(?i)방금|조금\s*전|마지막|\bjust now\b|\blast\b|(?:number|no\.?|#)\s*\d+", text):
+        said = at[0]
+    else:
+        said = ""
+    said = re.sub(r"(에서|에|의|은|는|을|를|도)$", "", " ".join(_FIX.sub(" ", _FINE.sub(" ", _BIG.sub(" ", said))).split()))
+    return "" if _THIS.fullmatch(said) else said
+
+
 def read(text: str, words: Any, *, now: datetime | None = None) -> dict[str, Any]:
     """The conditions in the user's words, and what they want. `words`: _Words, or anything with its `tags`."""
     now = now or datetime.now()
     if refused := _REFUSED.search(text):
-        raise AlbumError("not_available", f"\"{refused[0]}\": this only finds the user's own pictures and makes one again. Pictures cannot be changed, enlarged or "
-                                          "deleted here. Tell the user that this is done in the NAIA app")
+        raise AlbumError("not_available", f"\"{refused[0]}\": this only finds the user's own pictures, makes one again, larger or neater, and changes a part. "
+                                          "Pictures cannot be deleted here. Tell the user that this is done in the NAIA app")
+    if wide := _WIDEN.search(text):
+        raise AlbumError("not_available", f"\"{wide[0]}\": a picture cannot be widened (outpainting) here. Tell the user that the NAIA app can do it")
     left = re.sub(r"(?i)(?<=\w)['’]s\b", " ", " ".join(text.split()))
     out: dict[str, Any] = {"conditions": [], "unknown": [], "again": bool(_AGAIN.search(left)), "same": bool(_SAME.search(left)), "count": None, "number": None}
     wishes = out["conditions"]
@@ -413,9 +449,26 @@ def ask(context: Any, source: Any, args: Any, session: Any) -> dict[str, Any]:
     text = str(args.words or "").strip()
     if len(text) > 400:
         raise AlbumError("invalid_arguments", "Only what the user said about the picture, in their words")
-    album = Album(source, kept_elsewhere(session))
-    plan = read(text, _Words(context, source, args.mode, album))
-    return {"album": {**plan, "folder": str(source.user_root), "words": text}}
+    change, one = (" ".join(str(getattr(args, name, None) or "").split()) for name in ("change", "picture"))
+    kind = kind_of(text)   # their words count, not a `change` that an agent adds to "make it larger"
+    kind = kind if kind in {"big", "fine"} else "part" if change or one else kind
+    if not kind or _REFUSED.search(text) or _WIDEN.search(text):
+        album = Album(source, kept_elsewhere(session))
+        return {"album": {**read(text, _Words(context, source, args.mode, album)), "folder": str(source.user_root), "words": text}}
+    asked = {"kind": kind, "change": change if kind == "part" else ""}
+    plan = {"conditions": [], "unknown": [], "again": False, "same": False, "count": 1, "number": None}
+    said = which(text)
+    if one:
+        if session is not None and re.fullmatch(r"g\d+", one):
+            asked["file"] = session.get("images", one)["file"]
+        elif Path(one).suffix.lower() in {".png", ".webp"} and Path(one).is_file():   # one that the user gave in the chat
+            asked["file"] = str(Path(one).resolve())
+        else:
+            raise AlbumError("invalid_arguments", "picture is an image of this conversation (g1, g2 ...) or a file the user gave you. For any other leave it out and pass the user's words")
+    elif said:
+        album = Album(source, kept_elsewhere(session))
+        plan = {**read(said, _Words(context, source, args.mode, album)), "again": False, "same": False, "count": 1}
+    return {"album": {**plan, "fix": asked, "folder": str(source.user_root), "words": text}}
 
 
 def kept_elsewhere(session: Any) -> list[str]:
@@ -444,8 +497,10 @@ def _registry(source: Any) -> Any:
     return NaiModelRegistry(SimpleNamespace(runtime_paths=source))
 
 
-def recipe(source: Any, embedded: dict[str, Any]) -> dict[str, Any]:
-    """The request that made this NovelAI picture, from what NovelAI wrote into it. AlbumError: it cannot be made again (Korean, for the user)."""
+def recipe(source: Any, embedded: dict[str, Any], *, base: bool = False) -> dict[str, Any]:
+    """The request that made this NovelAI picture, from what NovelAI wrote into it. AlbumError: it cannot be made again (Korean, for the user).
+    `base`: the picture itself is there and a part of it is to be changed; then it does not matter that it was changed before."""
+    from core.agent_image import KEY
     from core.nai_model_contract import nai_key_from_metadata
     from utils.image_info import character_prompts_from_embedded
     comment = embedded.get("Comment")
@@ -453,12 +508,14 @@ def recipe(source: Any, embedded: dict[str, Any]) -> dict[str, Any]:
     if not sent or not isinstance(sent.get("prompt"), str) or sent.get("steps") is None:
         raise AlbumError("not_available", "이 그림에는 NovelAI의 생성 정보가 남아 있지 않아 다시 만들 수 없습니다.")
     kind = str(sent.get("request_type") or "").lower()
-    if any(word in kind for word in ("infill", "inpaint", "img2img", "imagetoimage", "image2image")):
+    changed = _json(embedded.get(KEY)) if isinstance(embedded.get(KEY), str) else embedded.get(KEY) or {}
+    changed = changed.get("changed_part") if isinstance(changed, dict) and isinstance(changed.get("changed_part"), dict) else None
+    if not base and (changed or any(word in kind for word in ("infill", "inpaint", "img2img", "imagetoimage", "image2image"))):
         raise AlbumError("not_available", "다른 그림을 고쳐서 만든 그림입니다. 바탕이 된 그림이 없어 여기서는 다시 만들 수 없습니다.")
     model = nai_key_from_metadata(sent.get("model") or sent.get("model_name"), f"{embedded.get('Source') or ''} {sent.get('model_hash') or ''}")
     if not model or not _registry(source).has_key(model):
         raise AlbumError("not_available", "어떤 NovelAI 모델로 만든 그림인지 알 수 없어 다시 만들 수 없습니다.")
-    people = character_prompts_from_embedded(sent)
+    people = character_prompts_from_embedded(sent) if not changed else changed.get("characters") or []   # those of a cut-out are not all
     values: dict[str, Any] = {"model": model, "negative_prompt": str(sent.get("uc") or ""), "use_custom_api_params": False,
                               "SMEA": bool(sent.get("sm")), "DYN": bool(sent.get("sm_dyn")), "VAR+": sent.get("skip_cfg_above_sigma") is not None}
     for key, name, kinds in (("width", "width", int), ("height", "height", int), ("steps", "steps", int), ("seed", "seed", int), ("cfg_scale", "scale", float),
@@ -469,7 +526,7 @@ def recipe(source: Any, embedded: dict[str, Any]) -> dict[str, Any]:
         values.update(characters=[row["prompt"] for row in people], uc=[row["uc"] for row in people], character_positions=[row["position"] for row in people])
     references = any(sent.get(key) for key in ("director_reference_strengths", "director_reference_strength_values", "director_reference_descriptions",
                                                "reference_strength_multiple", "reference_information_extracted_multiple"))
-    return {"prompt": sent["prompt"], "values": values, "references": references}
+    return {"prompt": str(changed["before"]) if changed and changed.get("before") else sent["prompt"], "values": values, "references": references}
 
 
 def price(source: Any, values: dict[str, Any]) -> dict[str, int]:
@@ -485,6 +542,16 @@ def repeat(source: Any, args: Any) -> dict[str, Any]:
     from utils.image_info import extract_embedded_metadata
     if args.mode not in (None, "NAI"):
         raise AlbumError("invalid_arguments", "--like is for NovelAI pictures")
+    if getattr(args, "fix", False):
+        from core import agent_cli, agent_enlarge, agent_inpaint
+        given = agent_cli.JOB.request.get("fix") if agent_cli.JOB is not None else None
+        if given is None:
+            raise AlbumError("invalid_arguments", "--fix is only for the page on which the user paints")
+        try:
+            (agent_enlarge if given["kind"] in agent_enlarge.TITLES else agent_inpaint).prepare(source, args, given)
+        except OSError as exc:
+            raise AlbumError("missing_data", "Image file does not exist") from exc
+        return {}
     try:
         found = recipe(source, extract_embedded_metadata(Path(args.like).expanduser().read_bytes()))
     except OSError as exc:

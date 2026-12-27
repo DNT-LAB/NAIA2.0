@@ -7,10 +7,12 @@ come along. What each model takes is defined in core.nai_character_reference_spe
 from __future__ import annotations
 
 import difflib
+import hashlib
 import io
 import json
 from pathlib import Path
 import re
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +20,7 @@ from core.agent_pictures import PictureError, _fold, _json, _references, saved_c
 
 # name -> (type NAI knows, the same with the clothes of the picture kept, what it takes from the picture)
 KINDS: dict[str, tuple[str, str | None, str]] = {
-    "character": ("character", "character_mainoutfit", "the person (face, hair, body); not the clothes or the drawing style"),
+    "character": ("character", "character_mainoutfit", "the person (face, hair, body), not the drawing style"),
     "character+style": ("character&style_anyoutfit", "character&style", "the person and the drawing style"),
     "style": ("style", None, "only the drawing style"),
     "outfit": ("costume", None, "only the clothes (V5 models)"),
@@ -26,7 +28,11 @@ KINDS: dict[str, tuple[str, str | None, str]] = {
 _MEANT = {"character": "character", "캐릭터": "character", "char": "character", "person": "character", "인물": "character",
           "style": "style", "스타일": "style", "그림체": "style",
           "outfit": "outfit", "의상": "outfit", "옷": "outfit", "clothes": "outfit", "costume": "outfit"}
-_SAME_OUTFIT = {"same outfit", "same_outfit", "같은 옷"}
+_SAME_OUTFIT = {**dict.fromkeys(("same outfit", "same_outfit", "clothes on", "same clothes", "같은 옷"), True),
+                **dict.fromkeys(("clothes off", "clothes_off", "other outfit", "new outfit", "other clothes", "new clothes", "no outfit", "without clothes", "다른 옷", "옷 빼고"), False)}
+CLIPBOARD = {"clipboard", "클립보드"}
+_ANSWER_TAKES = 6   # seconds: no person copies a picture and says so in less
+_COPIES = 20     # pictures from the clipboard that are kept in the cache
 ANLAS = 5        # per reference picture and image, also where the image itself is free (docs.novelai.net/en/image/precisereference)
 MOST = 10        # pictures of one request; each costs
 _BIGGEST = 64 * 1024 * 1024
@@ -72,7 +78,7 @@ def read(text: str) -> dict[str, Any]:
             if found := _kind(word):
                 kinds |= found
             elif word in _SAME_OUTFIT:
-                row["same_outfit"] = True
+                row["same_outfit"] = _SAME_OUTFIT[word]
             elif found := re.fullmatch(r"(strength|fidelity)?\s*[=:]?\s*(\d+(?:\.\d+)?)", word):
                 row[found[1] or "strength"] = found[2]
             else:
@@ -130,11 +136,49 @@ def _saved(source: Any, session: Any, word: str) -> dict[str, Any]:
     raise ReferenceError_("reference_not_found", f"There is no file and no saved reference picture \"{word}\"", {
         "similar": difflib.get_close_matches(word, names, 5, 0.5), "saved_pictures": len(rows),
         "note": "Give the full path of a picture file, or a name or number from the user's saved ones (library list --kind reference). "
+                "A picture that was only pasted into the chat has no file: ask the user to copy it (Ctrl+C) and pass \"clipboard\" as the picture, or for its path. "
                 "A picture from the internet has to be a file on this PC first"})
 
 
+def _copied(source: Any, session: Any) -> dict[str, Any]:
+    """The picture the user copied. Kept as a file, because the clipboard has something else the next time. Read only after the user was asked:
+    it may hold anything, and small models look into it at once."""
+    from PIL import Image, ImageGrab
+    ask = {"requires_user_input": True, "ask": "채팅에 올린 그림을 쓰려면 파일이 필요합니다. 그 그림을 복사(Ctrl+C)한 뒤 알려 주세요. 그림 파일의 위치를 알려 주셔도 됩니다."}
+    nothing = ReferenceError_("reference_not_found", "There is no picture on the clipboard", ask)
+    asked = float((session.data.get("clipboard_asked") if session is not None else None) or 0)
+    if not _ANSWER_TAKES <= time.time() - asked <= 3600:
+        if session is not None:
+            session.update(lambda data: data.__setitem__("clipboard_asked", time.time()))
+        raise ReferenceError_("clipboard_ask_first", "The clipboard was not read. Ask the user the question in `ask`, end your turn, and repeat this call after they answered", ask)
+    if session is not None:
+        session.update(lambda data: data.pop("clipboard_asked", None))   # the next picture is asked for again
+    try:
+        got = ImageGrab.grabclipboard()
+        if isinstance(got, list):   # files copied in a folder window
+            file = next((Path(name) for name in got if Path(name).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}), None)
+            if file is None:
+                raise nothing
+            return {"path": file.resolve(), "name": file.name, "kept": True}
+        if not isinstance(got, Image.Image):
+            raise nothing
+        out = io.BytesIO()
+        (got.convert("RGBA") if got.mode in {"RGBA", "LA", "P", "PA"} else got.convert("RGB")).save(out, "PNG")
+    except (OSError, NotImplementedError, ValueError) as exc:
+        raise nothing from exc
+    folder = Path(source.cache_dir) / "agent_references"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"copied-{hashlib.sha256(out.getvalue()).hexdigest()[:16]}.png"
+    path.write_bytes(out.getvalue())
+    for old in sorted(folder.glob("copied-*.png"), key=lambda file: file.stat().st_mtime, reverse=True)[_COPIES:]:
+        old.unlink(missing_ok=True)
+    return {"path": path, "name": "clipboard", "kept": True}
+
+
 def _find(source: Any, session: Any, word: str) -> dict[str, Any]:
-    """{path, name, id?, row?}"""
+    """{path, name, id?, row?, kept?}"""
+    if word.lower() in CLIPBOARD:
+        return _copied(source, session)
     if re.fullmatch(r"g\d+", word) and session is not None:
         return {"path": Path(session.get("images", word)["file"]), "name": word}
     if word.startswith("asset:"):
@@ -211,6 +255,17 @@ def _other(source: Any, message: str, ask: str, kind: str, *, engine: bool) -> R
 
 # -- one request --
 
+def _names_clothes(args: Any) -> bool:
+    """The request itself says what is worn: then the clothes of the picture are not wanted."""
+    from core.agent_compose import is_garment
+    said = ", ".join(str(text) for text in (args.scene, args.prompt, *args.character) if text)
+    for tag in {part.strip(" .:()[]{}0123456789").lower() for part in said.split(",")}:
+        words = tag.split()
+        if words and any(is_garment(" ".join(words[at:])) for at in range(len(words))):   # "a long red dress"
+            return True
+    return False
+
+
 def _once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The same picture twice for one person ("a.png" and "a.png, same outfit") is one reference, and is paid once."""
     out: list[dict[str, Any]] = []
@@ -239,14 +294,19 @@ def prepare(source: Any, session: Any, args: Any) -> list[dict[str, Any]]:
         raise _other(source, f"Reference pictures need NovelAI; this call would use {args.mode}.{extra}",
                      "레퍼런스 그림은 NovelAI에서만 쓸 수 있습니다. 이번에는 NovelAI로 만들까요? "
                      f"(이미지 1장마다 레퍼런스 그림 1장당 {ANLAS} Anlas가 듭니다.)", wanted[0]["as"] or "character", engine=True)
-    rows = []
-    for wish in wanted:
-        found = _find(source, session, wish["image"])
+    rows, changed = [], None
+    pictures = [_find(source, session, wish["image"]) for wish in wanted]
+    kinds = [wish["as"] or {"style": "style", "outfit": "outfit"}.get((found.get("row") or {}).get("group"), "character") for wish, found in zip(wanted, pictures)]
+    for wish, found, kind in zip(wanted, pictures, kinds):
         row = found.get("row") or {}
-        kind = wish["as"] or {"style": "style", "outfit": "outfit"}.get(row.get("group"), "character")
         plain, dressed, _ = KINDS[kind]
         if wish["same_outfit"] and dressed is None:
             raise _wrong(f"same outfit is for a reference taken as character, not as {kind}")
+        worn = bool(wish["same_outfit"])
+        if wish["same_outfit"] is None and dressed is not None:   # as in the app: somebody in a picture comes with the clothes, unless others are asked for
+            if changed is None:
+                changed = "outfit" in kinds or _names_clothes(args)
+            worn = not changed
         fidelity = wish["fidelity"]
         try:
             if found["path"].stat().st_size > _BIGGEST:
@@ -259,9 +319,9 @@ def prepare(source: Any, session: Any, args: Any) -> list[dict[str, Any]]:
             if isinstance(exc, ReferenceError_):
                 raise
             raise ReferenceError_("reference_unreadable", f"This is no picture that can be read: {found['name']}") from exc
-        rows.append({"name": found["name"], "as": kind, "same_outfit": bool(wish["same_outfit"]), "type": dressed if wish["same_outfit"] else plain,
+        rows.append({"name": found["name"], "as": kind, "same_outfit": worn, "type": dressed if worn else plain,
                      "strength": 1.0 if wish["strength"] is None else wish["strength"], "said": wish,
-                     "fidelity": fidelity if fidelity is not None else row.get("fidelity", 0.8), "bytes": data, "id": found.get("id"),
+                     "fidelity": fidelity if fidelity is not None else row.get("fidelity", 0.8), "bytes": data, "id": found.get("id"), "file": found["path"].as_posix() if found.get("kept") else None,
                      "prompt": found.get("prompt", ""), "negative": found.get("negative", "")})
     rows = _once(rows)
     people = [row for row in rows if row["as"].startswith("character")]
@@ -293,9 +353,10 @@ def attach(context: Any, source: Any, rows: list[dict[str, Any]], model: str) ->
             notes.append(f"{model} takes a strength up to {profile.strength_max:g}")
         if row["said"]["fidelity"] is not None and not profile.fidelity:
             notes.append(f"{model} has no fidelity; it was not used")
-        if row["same_outfit"] and not profile.outfit:
+        if row["said"]["same_outfit"] and not profile.outfit:
             notes.append(f"{model} cannot be told to keep the outfit; describe the clothes in the scene")
-        out.append({"name": row["name"], "id": frame["file_hash"], "as": row["as"], "takes": KINDS[row["as"]][2],
+        out.append({"name": row["name"], "id": frame["file_hash"], "as": row["as"], "takes": KINDS[row["as"]][2] + ("" if KINDS[row["as"]][1] is None else ", WITH the clothes in the picture" if row["same_outfit"] else ", NOT the clothes in the picture"),
+                    **({"file": row["file"]} if row["file"] else {}),
                     **({"same_outfit": True} if row["same_outfit"] and profile.outfit else {}), "strength": strength,
                     **({"fidelity": round(row["fidelity"] * 20) / 20} if profile.fidelity else {}), **({"note": "; ".join(notes)} if notes else {})})
     context.remote_params["model"] = model   # the service asks the context, not the request, which model it is for

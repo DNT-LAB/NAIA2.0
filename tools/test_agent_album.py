@@ -159,7 +159,7 @@ class Reading(unittest.TestCase):
                 self.assertEqual(found["unknown"], [])
 
     def test_what_it_does_not_do(self):
-        for text in ("어제 그림 지워줘", "이거 업스케일해줘", "3번 고쳐줘", "delete the last image"):
+        for text in ("어제 그림 지워줘", "3번 삭제해줘", "이거 키우고 원본은 지워줘", "오른쪽으로 그림을 더 넓혀줘", "배경을 좀 더 확장해줘", "아웃페인팅 해줘", "extend the picture", "delete the last image"):
             with self.subTest(text), self.assertRaises(agent_album.AlbumError) as caught:
                 self.read(text)
             self.assertEqual(caught.exception.code, "not_available")
@@ -233,8 +233,9 @@ class Server(unittest.TestCase):
 
     def hidden(self, text):
         """Nothing of the pictures: no prompt, tag, or place."""
-        for word in (SECRET, "twintails", "library", "umbrella", "red umbrella", "my output", "1.png", "hatsune", "Comment"):
+        for word in (SECRET, "twintails", "library", "umbrella", "red umbrella", "my output", "hatsune", "Comment"):
             self.assertNotIn(word, text)
+        self.assertNotRegex(text, r"(?<![\w-])1\.png")   # not a new image whose random name ends so
 
     def page(self, path, body=None, key=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=20)

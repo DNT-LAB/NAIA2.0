@@ -126,6 +126,48 @@ class References(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         return body["result"], seen[0]
 
+    def test_clothes_come_along_unless_others_are_wanted(self):
+        def kind(*references, more=("--dry-run",)):
+            code, body = self.draw("NAID5F", *references, more=more)
+            self.assertEqual(code, 0, body)
+            return [bool(row.get("same_outfit")) for row in body["result"]["references"]], body["result"]["references"][0]["takes"]
+        self.assertEqual(kind(str(self.file))[0], [True])
+        self.assertIn("WITH the clothes", kind(f"{self.file}, character")[1])
+        for words in ("character, clothes off", "캐릭터, 다른 옷"):
+            self.assertEqual(kind(f"{self.file}, {words}")[0], [False])
+        self.assertIn("NOT the clothes", kind(f"{self.file}, clothes off")[1])
+        self.assertEqual(kind(str(self.file), "Winter/Coat")[0], [False, False], "the clothes of the other picture")
+        self.assertEqual(kind(f"{self.file}, style")[0], [False])
+        for said, worn in (("1girl, long red dress, reading", False), ("1girl, (school uniform:1.1)", False), ("1girl, petting a cat", True)):
+            args = SimpleNamespace(scene=said, prompt=None, character=[])
+            self.assertEqual(agent_references._names_clothes(args), not worn, said)
+
+    def test_the_clipboard(self):
+        drawn = Image.open(io.BytesIO(picture("orange")))
+        with patch("PIL.ImageGrab.grabclipboard", side_effect=AssertionError("read without asking")):
+            for _ in range(2):   # and not on the spot either
+                code, body = self.draw("NAID5F", "clipboard, character")
+                self.assertEqual((code, body["error"]["code"]), (2, "clipboard_ask_first"))
+        waited = patch("core.agent_references._ANSWER_TAKES", 0)
+        waited.start()
+        self.addCleanup(waited.stop)
+        with patch("PIL.ImageGrab.grabclipboard", return_value=drawn):
+            code, body = self.draw("NAID5F", "clipboard, character")
+        self.assertEqual(code, 0, body)
+        kept = Path(body["result"]["references"][0]["file"])
+        with Image.open(kept) as image:
+            self.assertEqual(image.convert("RGB").getpixel((3, 3)), (255, 165, 0))
+        self.assertEqual(self.draw("NAID5F", f"{kept.as_posix()}, style")[0], 0)
+        self.assertEqual(self.draw("NAID5F", "clipboard")[1]["error"]["code"], "clipboard_ask_first", "asked again for the next one")
+        with patch("PIL.ImageGrab.grabclipboard", return_value=[str(self.file)]):
+            self.assertEqual(self.draw("NAID5F", "클립보드")[1]["result"]["references"][0]["file"], self.file.as_posix())
+        for nothing in (None, [str(self.root / "a.txt")]):
+            self.draw("NAID5F", "clipboard")
+            with patch("PIL.ImageGrab.grabclipboard", return_value=nothing):
+                code, body = self.draw("NAID5F", "clipboard")
+            self.assertEqual((code, body["error"]["code"]), (2, "reference_not_found"))
+            self.assertIn("ask", body["error"]["details"])
+
     def test_a_file_goes_to_v45_as_the_model_takes_it(self):
         before = self.files()
         result, request = self.sent("NAID4.5F", f"{self.file}, 0.6, fidelity 0.4", name="v45")
@@ -252,7 +294,8 @@ class ReferenceScene(scenes.Scene):
         self.assertNotIn("black hair", self.body(self.drawn(f"{self.file}")))
         self.assertIn("black hair", self.body(self.drawn(f"{self.file}, style")))
         self.wish = "beach"
-        self.assertIn("dress", self.body(self.drawn(f"{self.file}")), "the clothes stay those of the scene")
+        self.assertIn("dress", self.body(self.drawn(f"{self.file}, clothes off")), "the clothes stay those of the scene")
+        self.assertNotIn("dress", self.body(self.drawn(f"{self.file}")), "somebody in a picture comes with the clothes")
         self.assertNotIn("dress", self.body(self.drawn(f"{self.file}, same outfit")))
         self.assertNotIn("dress", self.body(self.drawn(f"{self.file}, outfit")))
 

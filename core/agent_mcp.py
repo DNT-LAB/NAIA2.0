@@ -7,6 +7,7 @@ stdout belongs to the protocol. `mcp --config` prints the entry for the agent's 
 """
 from __future__ import annotations
 
+import base64
 from contextlib import suppress
 import io
 import json
@@ -29,8 +30,8 @@ ABOUT = "NAIA image app on this PC: character looks, tags, prompt ideas, image g
 INSTRUCTIONS = ("Tools of the NAIA image app on this PC. Characters (looks, who has these looks, who is in this work): `character`. "
                 "How to picture something, which tags, how many posts, which scenes there are: `explore`, with the user's own words. "
                 "An image: `generate` with scene and characters, or from a result of explore; it writes the prompt from real posts, so do not "
-                "write one from memory. NAIA also draws after the user's picture (character reference, 캐릭터 레퍼런스; also of style and outfit) with "
-                "NovelAI V4.5 and V5: `generate` with references. Pictures the user made before: `image`. Generate only when the user asks for an image. The user only chats and sees none of this: answer in their "
+                "write one from memory. If the user shows a picture and means that person, style or outfit (\"이 캐릭터가\", \"이 그림체로\", 캐릭터 레퍼런스), do not describe it in words: `generate` with "
+                "references; before the first one read `more` [\"guide\", \"reference\"]. Pictures the user made before, and changing a part of one: `image`. An own art style, artist mixes (그림체, 작가 믹스): `more` [\"guide\", \"style\"] first. If the user wants own tools with it (tagger, rembg) or NAIA to work differently, their way comes first: `more` [\"guide\", \"extend\"]. Generate only when the user asks for an image. The user only chats and sees none of this: answer in their "
                 "language, without tool names, commands, options or ids. Tags and prompt text may be named.")
 
 _TEXT, _NUMBER, _YES = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
@@ -92,21 +93,40 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
                         "Speech: \"rumia, \\\"Hi!\\\"\"; a bubble at a place of its own is an entry: \"\\\"Hi!\\\" @ top left\". "
                         "A thing is ONE entry: \"object, hand with a mug @ bottom\". To shift somebody in the LAST image: only \"rumia @ more left\", no scene"},
          "rows": _described(_TEXT, "Comic: panels per row from the top, \"1 2 1\""),
-         "references": {"type": "array", "items": _TEXT, "description": "Pictures to draw after (캐릭터 레퍼런스), NovelAI V4.5 and V5: a file, a saved one's "
-                        "name, or g1 (made here); then what to take: character (default), character+style, style, outfit (V5); "
-                        "\"C:/a.png, same outfit\" keeps the clothes (V5); strength 0-1 if asked: \"g1, style, 0.5\". 5 Anlas each per image, always: say so. "
-                        "A person still needs 1girl or 1boy in scene"},
+         "references": {"type": "array", "items": _TEXT, "description": "Pictures to draw after (캐릭터 레퍼런스), NovelAI V4.5 and V5. Entry = PICTURE, WHAT: a file, "
+                        "a saved name, g1, or clipboard (after the user copied the picture from the chat). WHAT: \"character\" = this person, clothes too (이 캐릭터가 ...); "
+                        "\"character, clothes off\" = this person in other clothes (의상 바꿔줘), the new ones in scene; \"style\" = 이 그림체로; \"outfit\" = 이 옷 입혀줘 (V5). "
+                        "Unclear what to take: ask. The person needs 1girl or 1boy in scene, no looks. 5 Anlas each per image: say so"},
+         "artists": {"type": "array", "items": _TEXT, "description": "Samples of art styles; FIRST read more [\"guide\", \"style\"]. One entry = one image: "
+                     "[\"wlop\", \"wlop:0.9, ask (askzy):0.5\"]. Without scene: the last picture again"},
          "exact_prompt": _described(_TEXT, "Only when the user dictated the whole prompt word for word; replaces scene and leaves the preset's tags out"),
          "ratings": _RATINGS, "exclude": _described(_TEXT, "Comma list of tags the source post must not have"),
          "negative": _described(_TEXT, "Replaces the preset's negative prompt; normally omit it"),
          "count": _described(_NUMBER, "Images (default 1, up to 10)"), "width": _NUMBER, "height": _NUMBER, "seed": _NUMBER,
-         "preset": _described(_TEXT, "A saved preset; omit it to use the current one"),
-         "output": _described(_TEXT, "New PNG path; omit it to use NAIA's folder for these images"),
+         "preset": _described(_TEXT, "A saved art style or preset, by name; omit it for the current one"),
+         "output": _described(_TEXT, "New PNG path; normally omit it"),
          "dry_run": _described(_YES, "Only check the request and its cost")}, [], False),
     "image": (
-        "The user's own PAST pictures: find them, or make one again (\"어제 만든 미쿠 그림 찾아줘\", \"방금 그거 다시\", \"3번 다시 만들어줘\"). They open in the user's "
-        "browser; the button that makes one again is there. You are told only how many. New pictures, or moving somebody: generate.",
-        {"words": _described(_TEXT, "The user's WHOLE sentence, unchanged, NOT translated")}, ["words"], True),
+        "The user's own PAST pictures: find them, make one again (\"어제 만든 미쿠 그림 찾아줘\", \"3번 다시 만들어줘\"), LARGER (\"방금 그거 크게 해줘\", upscale) or "
+        "NEATER (\"다듬어줘\", enhance), or CHANGE A PART (\"손만 고쳐줘\", inpaint). They open in the user's browser, with the button. You hear only how many. New pictures, or moving somebody: generate.",
+        {"words": _described(_TEXT, "The user's WHOLE sentence, unchanged, NOT translated"),
+         "change": _described(_TEXT, "To change a part: what shall be SEEN there, English tags: \"hand holding a mug, five fingers\". The user paints the place"),
+         "picture": _described(_TEXT, "Which one: \"g2\", an image made here, or a file the user gave")}, ["words"], True),
+    "look": (
+        "Only if YOU can see pictures: a small copy of an image made here, to check it; or, "
+        "with characters, where they would stand before anything is made (free).",
+        {"image": _described(_TEXT, "\"g1\", or a file"),
+         "characters": {"type": "array", "items": _TEXT, "description": "As for generate: \"rumia @ left\""},
+         "rows": _described(_TEXT, "As for generate")}, [], True),
+    "save": (
+        "Keep something for later, here and in the app, when the user wants that (저장해줘, 기억해줘): the art style and settings of an image as a preset, a "
+        "character, or a reference picture. Later: generate with preset NAME, characters asset:ID, references NAME.",
+        {"what": _described(_TEXT, "Which", enum=["preset", "character", "reference"]),
+         "name": _described(_TEXT, "The user's name for it; ask if there is none"),
+         "from": _described(_TEXT, "An image made here (\"g3\") or a sample's number (\"2\"). Not for preset: a file"),
+         "as": _described(_TEXT, "reference only", enum=["character", "style", "outfit"]),
+         "prompt": _described(_TEXT, "character: looks as tags, if asked for"),
+         "replace": _described(_YES, "Only after the user said yes to overwriting")}, ["what", "name", "from"], False),
     "job": ("State or answer of a generation that was still running. It waits a while by itself.",
             {"id": _TEXT, "cancel": _described(_YES, "Stop before the next image")}, ["id"], False),
     "setup": (
@@ -130,6 +150,7 @@ READS: dict[str, tuple[str, ...] | None] = {
     "combos": None, "artists": None, "viewpoint": None, "e621": None, "event-map": None, "preset-sets": None, "presets": None, "models": None,
     "library": None, "inspect": None, "wildcards": None, "tags": None, "search": None, "thumbs": ("kinds", "categories", "search"),
     "workflow": ("status", "models"), "profile": ("status",), "assets": ("list",), "connections": ("status",), "session": ("show",), "guide": None}
+SEEN = {".jpg": "image/jpeg", ".png": "image/png"}
 ANSWERS = {"connections": ("status", "use"), "profile": ("use", "share"), "assets": ("install", "list"), "setup": None, "workflow": ("status", "models"),
            "options": ("show", "set", "reset"), "server": ("status", "stop")}
 
@@ -161,11 +182,20 @@ def _words(given: Any, allowed: dict[str, tuple[str, ...] | None], what: str) ->
     return given
 
 
+def _unpacked(value: Any) -> Any:
+    """Small models put a list into a string: "[\\"비\\", \\"우산\\"]"."""
+    if isinstance(value, str) and value.strip().startswith("[") and value.strip().endswith("]"):
+        with suppress(ValueError):
+            rows = json.loads(value)
+            return rows if isinstance(rows, list) else value
+    return value
+
+
 def _options(given: dict[str, Any], *names: str) -> list[str]:
     """--name=value: a value may begin with a dash. Lists of tags may come as JSON lists."""
     rows = []
     for name in names:
-        value = given.get(name)
+        value = _unpacked(given.get(name))
         if isinstance(value, list):
             value = ", ".join(str(item) for item in value)
         if value not in (None, ""):
@@ -174,7 +204,7 @@ def _options(given: dict[str, Any], *names: str) -> list[str]:
 
 
 def _query(given: dict[str, Any], name: str = "query") -> str:
-    value = given.get(name) or ""
+    value = _unpacked(given.get(name)) or ""
     return ", ".join(str(item) for item in value) if isinstance(value, list) else str(value)
 
 
@@ -206,15 +236,22 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
     if tool == "generate":
         if given.get("exact_prompt") and (given.get("scene") or given.get("from")):
             raise Refused("Give scene or from, or exact_prompt when the user dictated the whole prompt; not both")
-        people = given.get("characters") or []
+        people = _unpacked(given.get("characters")) or []
         people = [people] if isinstance(people, str) else people
-        if not any(given.get(name) for name in ("exact_prompt", "scene", "characters", "from", "references")) and given.get("scene") is None:
+        mixes = _unpacked(given.get("artists")) or []
+        mixes = mixes if isinstance(mixes, list) else [mixes]
+        if not all(isinstance(mix, str) for mix in mixes):
+            raise Refused("artists must be a list, one entry per image: [\"wlop\", \"wlop:0.9, ask (askzy):0.5\"]")
+        if mixes and given.get("exact_prompt"):
+            raise Refused("artists needs scene, not exact_prompt")
+        if not mixes and not any(given.get(name) for name in ("exact_prompt", "scene", "characters", "from", "references")) and given.get("scene") is None:
             raise Refused("generate needs scene, characters or both")
         what = [f"--prompt={given['exact_prompt']}"] if given.get("exact_prompt") else [
-            f"--scene={_query(given, 'scene')}", *_options(given, "ratings", "exclude", "from", "rows")]
+            *(["--again"] if mixes and not any(given.get(name) for name in ("scene", "from", "characters", "references")) else [f"--scene={_query(given, 'scene')}"]),
+            *_options(given, "ratings", "exclude", "from", "rows"), *(f"--artists={mix}" for mix in mixes)]
         if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
             raise Refused("characters must be a list of names")
-        pictures = given.get("references") or []
+        pictures = _unpacked(given.get("references")) or []
         pictures = pictures if isinstance(pictures, list) else [pictures]
         if not all(isinstance(picture, (str, dict)) for picture in pictures):
             raise Refused("references must be a list of {\"image\": \"C:/file.png\", \"as\": \"character\"}")
@@ -223,12 +260,20 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
                 *(["--negative=" + str(given["negative"])] if given.get("negative") is not None else []),
                 *_options(given, "width", "height", "seed", "preset"), *(f"--character={person}" for person in people),
                 *(f"--reference={picture if isinstance(picture, str) else json.dumps(picture, ensure_ascii=False)}" for picture in pictures),
-                f"--count={max(1, _whole(given, 'count', 1, 10))}", f"--output={output}", *(["--dry-run"] if given.get("dry_run") else [])]
+                f"--count={1 if mixes else max(1, _whole(given, 'count', 1, 10))}", f"--output={output}", *(["--dry-run"] if given.get("dry_run") else [])]
     if tool == "image":
         if re.search(r"옮[겨기길]|(더|조금|살짝|약간)\s*(왼쪽|오른쪽|위|아래)(으?로)|\b(move|shift)\b", str(given.get("words") or "")):
             raise Refused("Nothing is searched for that. To shift somebody in the last image call generate with only characters: [\"NAME @ more left\"] "
                           "(or more right, more up, more down)")
-        return ["image", "--", _query(given, "words")]
+        return ["image", *_options(given, "change", "picture"), "--", _query(given, "words")]
+    if tool == "look":
+        people = _unpacked(given.get("characters")) or []
+        people = [people] if isinstance(people, str) else people
+        if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
+            raise Refused("characters must be a list like [\"rumia @ left\"]")
+        return ["look", *(f"--character={person}" for person in people), *_options(given, "rows"), "--", _query(given, "image")]
+    if tool == "save":
+        return ["save", *_options(given, "from", "as", "prompt"), *(["--replace"] if given.get("replace") else []), "--", _query(given, "what"), _query(given, "name")]
     if tool == "job":
         return ["jobs", *(["--cancel"] if given.get("cancel") else []), "--", _query(given, "id")]
     if tool == "setup":
@@ -313,6 +358,17 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
     if tool in {"generate", "job"} and result.get("job") and result.get("state") != "done":
         result["next"] = "job with this id. Do not call generate again"
     return result
+
+
+def seen(tool: str, answer: dict[str, Any]) -> list[dict[str, str]]:
+    """The picture itself, for a model that can see; the others have the words."""
+    if tool != "look" or not answer.get("picture"):
+        return []
+    file = Path(answer["picture"]["file"])
+    try:
+        return [{"type": "image", "data": base64.b64encode(file.read_bytes()).decode("ascii"), "mimeType": SEEN[file.suffix.lower()]}]
+    except (OSError, KeyError):
+        return []
 
 
 def written(answer: dict[str, Any]) -> str:
@@ -470,7 +526,7 @@ class Protocol:
             call.finished.set()
             self.calls.pop(identifier, None)
         if not call.cancelled.is_set():
-            self.send({"id": identifier, "result": {"content": [{"type": "text", "text": written(answer)}], "isError": answer.get("ok") is False}})
+            self.send({"id": identifier, "result": {"content": [{"type": "text", "text": written(answer)}, *seen(tool, answer)], "isError": answer.get("ok") is False}})
 
     def take(self, message: Any) -> None:
         if not isinstance(message, dict) or not isinstance(message.get("method"), str):

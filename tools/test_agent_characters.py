@@ -568,7 +568,7 @@ class Pipe(unittest.TestCase):
             self.assertEqual((start["id"], start["result"]["protocolVersion"]), (1, "2025-06-18"))
             tools = ask({"id": "two", "method": "tools/list"})["result"]["tools"]
             self.assertEqual([tool["name"] for tool in tools], list(agent_mcp.TOOLS))
-            self.assertLess(len(json.dumps(tools, ensure_ascii=False)), 10550, "these stay in the model's context")
+            self.assertLess(len(json.dumps(tools, ensure_ascii=False)), 13_000, "these stay in the model's context")
             self.assertEqual(ask({"id": 3, "method": "resources/list"})["error"]["code"], -32601)
             self.assertEqual(ask("{broken")["error"]["code"], -32700)
             self.assertEqual(ask({"id": 4, "method": "ping"})["result"], {})

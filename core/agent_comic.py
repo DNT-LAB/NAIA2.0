@@ -37,6 +37,8 @@ STEP 3. characters, panel by panel, from the top and from the left:
   camera, posture, face, where they look. "C1, upper body, from the front, standing, surprised, looking at viewer @ panel 3"
   Use another camera in every panel (upper body / full body / close-up of the face; from the front / from side / from above).
   Otherwise the same drawing comes again.
+- One panel = ONE moment, and a mouth does one thing. "Drinks milk and says Haha": write the drinking and the line, not laughing too:
+  "drinking from a mug, mug at the lips, closed eyes, happy, "Haha!"". With drinking AND laughing only the laughing is drawn.
 - What they say goes into the entry of the person who says it, in the panel where it is said: "C1, laughing, \\"Hello!\\" @ panel 2 left"
   One pair of quotes per person and panel, short (up to about 20 letters). The user's own words and language, never translated.
 - A voice of somebody who is NOT in that panel: only the quotes. "\\"Dinner!\\" @ panel 2 right"
@@ -79,12 +81,6 @@ Pictures differ each time. If one panel is wrong, change the entry of that panel
 - Limits: a place is a wish, not a measure. V5 follows it roughly, V4 and V4.5 have 5x5 fields, V3 and other engines have none: the answer
   then has a warning. Tell the user.""",
 }
-
-
-def guide(topic: str) -> dict[str, Any]:
-    if topic not in GUIDES:
-        raise PlaceError("invalid_arguments", f"There is no guide \"{topic}\"", {"guides": list(GUIDES)})
-    return {"guide": topic, "text": GUIDES[topic].replace('\\"', '"')}
 
 
 def _asked(text: Any, highest: int) -> list[int]:

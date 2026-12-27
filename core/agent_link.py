@@ -18,7 +18,7 @@ import uuid
 
 # Commands that gain from a warm process. Everything else answers at once, or drives another server.
 SERVED = {"search", "event-map", "explore", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth", "setup",
-          "characters", "image", "e621", "combos", "artists", "thumbs", "library"}
+          "characters", "image", "look", "e621", "combos", "artists", "thumbs", "library", "save"}
 LOCAL = {"jobs", "server", "page"}
 ROOT = Path(__file__).resolve().parents[1]
 _ENV = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE")

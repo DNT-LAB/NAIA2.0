@@ -11,7 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
-from core import agent_comic, agent_compose, agent_mcp, agent_places  # noqa: E402
+from core import agent_comic, agent_compose, agent_guides, agent_mcp, agent_places  # noqa: E402
 from core.agent_places import PlaceError  # noqa: E402
 
 
@@ -98,14 +98,14 @@ class Words(unittest.TestCase):
 
 class Guide(unittest.TestCase):
     def test_the_example_is_right(self):
-        text = agent_comic.guide("comic")["text"]
+        text = agent_guides.guide("comic")["text"]
         example = json.loads(re.search(r'\{"rows".*?\]\}', re.sub(r"\n\s*", " ", agent_comic.GUIDES["comic"]), re.DOTALL)[0])
         args, people = page(*example["characters"], scene=example["scene"], rows=example["rows"])
         self.assertIn("middle row is split", args.layout)
         self.assertEqual([row["place"]["named"] for row in people], ["panel 1", "panel 2 left", "panel 2 right", "panel 3"])
         self.assertLess(len(text), 5000, "a small model reads it whole")
         with self.assertRaises(PlaceError):
-            agent_comic.guide("poem")
+            agent_guides.guide("poem")
 
     def test_the_tools_lead_to_it(self):
         self.assertIn('["guide", "comic"]', agent_mcp.TOOLS["generate"][1]["characters"]["description"])

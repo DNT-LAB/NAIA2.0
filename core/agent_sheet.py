@@ -11,7 +11,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 FOLDER = "agent_pictures"
 MOST = 12        # thumbnails on one sheet
@@ -34,13 +34,13 @@ def _fitting(draw: Any, text: str, font: Any, width: int) -> str:
     return text.rstrip() + "…"
 
 
-def draw(rows: list[dict[str, Any]]) -> bytes:
-    """rows: {picture: bytes | None, number, name, line}."""
+def draw(rows: list[dict[str, Any]], large: bool = False) -> bytes:
+    """rows: {picture: bytes | None, number, name, line}. large: whole pictures, to compare how they are drawn."""
     from PIL import Image, ImageDraw, ImageOps
     bold, plain = _fonts()
-    across = min(_ACROSS, len(rows))
+    across = min((2 if len(rows) == 4 else 3) if large else _ACROSS, len(rows))
     down = -(-len(rows) // across)
-    wide, high = (384, 384) if len(rows) == 1 else (_WIDE, _HIGH)   # one character: the thumbnail as it is
+    wide, high = (400, 560) if large else (384, 384) if len(rows) == 1 else (_WIDE, _HIGH)   # one character: the thumbnail as it is
     sheet = Image.new("RGB", (across * (wide + _GAP) + _GAP, down * (high + _TEXT + _GAP) + _GAP), _BACK)
     pen = ImageDraw.Draw(sheet)
     for place, row in enumerate(rows):
@@ -48,7 +48,12 @@ def draw(rows: list[dict[str, Any]]) -> bytes:
         pen.rectangle((x, y, x + wide - 1, y + high + _TEXT - 1), fill=_CARD)
         try:
             with Image.open(io.BytesIO(row["picture"] or b"")) as picture:
-                sheet.paste(ImageOps.fit(picture.convert("RGB"), (wide, high), centering=(0.5, 0)), (x, y))
+                picture = picture.convert("RGB")
+                if large:
+                    picture = ImageOps.contain(picture, (wide, high))
+                    sheet.paste(picture, (x + (wide - picture.width) // 2, y + (high - picture.height) // 2))
+                else:
+                    sheet.paste(ImageOps.fit(picture, (wide, high), centering=(0.5, 0)), (x, y))
         except (OSError, ValueError):
             pen.text((x + wide // 2, y + high // 2), "그림 없음", font=plain, fill=_DIM, anchor="mm")
         if len(rows) > 1:
@@ -63,7 +68,7 @@ def draw(rows: list[dict[str, Any]]) -> bytes:
     return data.getvalue()
 
 
-def make(cache: Path, name: str, rows: list[dict[str, Any]]) -> Path | None:
+def make(cache: Path, name: str, rows: list[dict[str, Any]], large: bool = False) -> Path | None:
     """The file with these rows, or None when there is no picture to show. The same rows are the same file."""
     rows = rows[:MOST]
     if not any(row["picture"] for row in rows):
@@ -71,8 +76,16 @@ def make(cache: Path, name: str, rows: list[dict[str, Any]]) -> Path | None:
     content = hashlib.sha256()
     for row in rows:
         content.update(repr((row["number"], row["name"], row["line"], hashlib.sha256(row["picture"] or b"").digest())).encode("utf-8"))
+    return _keep(cache, f"{name}-{content.hexdigest()[:16]}.jpg", lambda: draw(rows, large))
+
+
+def keep_file(cache: Path, name: str, data: bytes) -> Path:
+    return _keep(cache, f"{name}-{hashlib.sha256(data).hexdigest()[:16]}.jpg", lambda: data)
+
+
+def _keep(cache: Path, name: str, made: Callable[[], bytes]) -> Path:
     folder = cache / FOLDER
-    path = folder / f"{name}-{content.hexdigest()[:16]}.jpg"
+    path = folder / name
     if path.is_file():
         with suppress(OSError):
             os.utime(path)   # used now: kept longer
@@ -80,7 +93,7 @@ def make(cache: Path, name: str, rows: list[dict[str, Any]]) -> Path | None:
     folder.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(f".{os.getpid()}.part")
     try:
-        part.write_bytes(draw(rows))
+        part.write_bytes(made())
         os.replace(part, path)
     finally:
         with suppress(OSError):

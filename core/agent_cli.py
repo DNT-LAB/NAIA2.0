@@ -147,8 +147,9 @@ def parser() -> argparse.ArgumentParser:
     page = commands.add_parser("page", help="Address of a page on this PC that shows this session's images")
     page.add_argument("--open", action="store_true", help="Also open it in the user's browser")
     commands.add_parser("serve", help="(internal) run as the resident server")
-    guide = commands.add_parser("guide", help="Read before the first of its kind: comic (several panels, speech bubbles), places (who stands where)")
-    guide.add_argument("topic", nargs="?", default="comic", help="comic or places")
+    guide = commands.add_parser("guide", help="Read before the first of its kind: comic (several panels, speech bubbles), places (who stands where), "
+                                                "reference (draw after a picture: person, style or clothes), inpaint (change a part), style (artist samples, the user's own look), novelai (what it can do, official links), extend (own tools of the user)")
+    guide.add_argument("topic", nargs="?", default="comic", help="comic, places, reference, inpaint, style, novelai or extend")
     mcp = commands.add_parser("mcp", help="The same as a few permanent tools for an agent (MCP over stdio)")
     mcp.add_argument("--config", action="store_true", help="Print the entry for the agent's MCP configuration instead of starting")
     connections = commands.add_parser("connections", help="Which engines (NAI, WEBUI, ComfyUI) are set up, which was used last, "
@@ -197,6 +198,8 @@ def parser() -> argparse.ArgumentParser:
     image = commands.add_parser("image", help="The user's own past pictures: opens those that fit their words in their browser, where they can also make "
                                               "one again. Returns only how many; what is in them stays with the user")
     image.add_argument("words", nargs="?", default="", help="The user's own words, untranslated: \"어제 만든 미쿠 그림\", \"3번 다시 만들어줘\"")
+    image.add_argument("--change", help="To change a part of one (see `guide inpaint`; larger or neater needs only the words): what shall be there, as English tags. The user paints the place and starts it")
+    image.add_argument("--picture", help="With --change: g1 (an image of this session) or a file the user gave, instead of the one the words mean")
     image.add_argument("--no-open", action="store_true", help="Only give the page's address, open no browser")
     wildcards = commands.add_parser("wildcards", help="List wildcards, or the lines of one")
     wildcards.add_argument("name", nargs="?", default="")
@@ -258,10 +261,12 @@ def parser() -> argparse.ArgumentParser:
     tags = commands.add_parser("tags", help="Search the existing English/Korean tag index")
     tags.add_argument("query")
     tags.add_argument("--limit", type=int, default=20)
-    from core import agent_characters, agent_extras, agent_pictures
+    from core import agent_characters, agent_extras, agent_look, agent_pictures, agent_style
     agent_characters.add_command(commands)
+    agent_look.add_command(commands)
     agent_extras.add_commands(commands)
     agent_pictures.add_commands(commands)
+    agent_style.add_command(commands)
     composing = []
     for name in ("random", "generate"):
         sub = commands.add_parser(name, help="Compose a parquet prompt" if name == "random" else "Generate and save one image")
@@ -282,7 +287,8 @@ def parser() -> argparse.ArgumentParser:
         if name == "generate":
             sub.add_argument("--reference", action="append", default=[], help="NovelAI V4.5 and V5: draw it after this picture (Character Reference). "
                              "\"PICTURE[, AS][, same outfit][, STRENGTH][, fidelity N]\": PICTURE = a file, a name or number from library list --kind "
-                             "reference, g1 (an image of this session) or asset:ID; AS = character (default), character+style, style, outfit (V5). "
+                             "reference, g1 (an image of this session) or asset:ID; AS = character (default; with the clothes, \"character, clothes off\" when they change), style, outfit (V5), "
+                             "character+style. Read `guide reference` for which one the user means. "
                              "Strength 0-1, on V5 up to 5 (default 1). Repeatable; each costs 5 Anlas per image, also when the image is free")
         source = sub.add_mutually_exclusive_group(required=name == "generate")
         source.add_argument("--scene", help="What the user wants to see, without the characters' looks: \"library, reading\" (English or Korean; "
@@ -291,7 +297,11 @@ def parser() -> argparse.ArgumentParser:
             source.add_argument("--random", action="store_true", help="Compose a parquet prompt, then generate it")
             source.add_argument("--prompt", help="Exactly this prompt, without the preset's own tags; for a prompt the user dictated")
             source.add_argument("--like", metavar="FILE", help="NovelAI: with the prompt and all settings written in this NovelAI picture, and a new seed")
+            source.add_argument("--again", action="store_true", help="With --artists: the picture of the last samples once more, same post and seed")
+            sub.add_argument("--artists", action="append", default=[], help="NovelAI: a sample with these artists instead of the preset's, \"wlop:0.85, ask (askzy):0.5\" "
+                             "(also: none, preset). Repeat it, up to 12, to get one image per mix, all of the same picture, for the user to compare. Read `guide style` first")
             sub.add_argument("--same-seed", action="store_true", help="--like: also with its seed")
+            sub.add_argument("--fix", action="store_true", help=argparse.SUPPRESS)   # --like, from the page where a part was painted
             sub.add_argument("--output", help="New PNG path; existing files are never overwritten. Omit it unless the user named a place: "
                              "the image then goes into the cli_images folder of the NAIA folder")
             sub.add_argument("--workflow", default="current",
@@ -326,14 +336,14 @@ def parser() -> argparse.ArgumentParser:
 # Commands whose positional words come after the options in a JSON request.
 _POSITIONALS = {"tags": ("query",), "explore": ("query",), "search": ("query",), "event-map": ("action", "query"), "profile": ("action", "path"),
                 "workflow": ("action", "target"), "connections": ("action", "engine"), "setup": (), "session": ("action",), "options": ("action", "name", "value"), "jobs": ("job",),
-                "server": ("action",), "page": (), "guide": ("topic",), "inspect": ("image",), "image": ("words",), "wildcards": ("name",),
+                "server": ("action",), "page": (), "guide": ("topic",), "look": ("image",), "inspect": ("image",), "image": ("words",), "wildcards": ("name",),
                 "e621": ("action", "query"), "viewpoint": (), "combos": ("query",), "artists": ("query",), "characters": ("query",),
-                "thumbs": ("action", "query"), "library": ("action", "item")}
+                "thumbs": ("action", "query"), "library": ("action", "item"), "save": ("what", "name")}
 # Options that may be given several times; a JSON request writes them as a list.
-_REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative", "reference"}
+_REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative", "reference", "artists"}
 _DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "options": "show", "server": "status",
                     "e621": "categories", "thumbs": "kinds", "library": "kinds"}
-_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked", "same_seed"}
+_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked", "same_seed", "again", "replace"}
 
 
 def parse_args(argv=None):
@@ -375,7 +385,7 @@ def _parse(argv):
         tokens.extend([str(request.pop("action", "kinds")), str(request.pop("query", ""))])
     words = [str(request.pop(key, _DEFAULT_ACTIONS.get(command, "") if key == "action" else ""))
              for key in _POSITIONALS.get(command, ())]
-    if "from" in request and command in {"random", "generate", "event-map", "explore"}:
+    if "from" in request and command in {"random", "generate", "event-map", "explore", "save"}:
         tokens.append("--from=" + str(request.pop("from")))
     for key, value in request.items():
         if key == "input" and command in {"call", "batch"} and isinstance(value, (dict, list)):
@@ -480,6 +490,14 @@ def validate(args):
             raise CliError("invalid_arguments", "--prompt must not be empty")
         if args.prompt is not None and (args.parquet or args.query or args.exclude or args.include or args.pins or args.persons or args.from_result):
             raise CliError("invalid_arguments", "Parquet/search options require --random")
+        if args.artists:
+            if args.prompt is not None or args.like or args.count != 1:
+                raise CliError("invalid_arguments", "--artists makes one image per mix of the same --scene; leave out --prompt, --like and --count")
+            if len(args.artists) > 12:
+                raise CliError("invalid_arguments", "At most 12 mixes at once; 4 to 6 are easier to compare")
+            args.count = len(args.artists)
+        elif args.again:
+            raise CliError("invalid_arguments", "--again needs --artists")
         if not args.output:
             args.output = str(new_output(args))
         target = Path(args.output).expanduser().resolve()
@@ -594,7 +612,10 @@ def select_preset(context, name):
     store = get_prompt_engineering_store(context)
     selected = name or store.state().get("current_preset", "default")
     if selected not in store.preset_options():
-        raise CliError("preset_not_found", f"Unknown preset: {selected}")
+        import difflib
+        names = [name for name in store.preset_options() if not name.startswith("*")]
+        raise CliError("preset_not_found", f"Unknown preset: {selected}", {"similar": list(dict.fromkeys(
+            [name for name in names if selected.casefold() in name.casefold()][:5] + difflib.get_close_matches(selected, names, 5, 0.5))), "all": "presets"})
     response = context._prompt_engineering_service().set_param("preset", selected)
     messages = response if isinstance(response, list) else [response]
     for message in messages:
@@ -990,8 +1011,8 @@ def provider_errors(service):
     return list(getattr(comfy, "queue_errors", None) or [])
 
 
-def save_image(service, request, target, record, secrets):
-    """Execute one request and save its PNG with the text record. Returns (stored result, byte count)."""
+def save_image(service, request, target, record, secrets, finish=None):
+    """Execute one request and save its PNG with the text record. Returns (stored result, byte count). `finish`: a last change of the PNG."""
     from core.agent_image import KEY, stamp
     from core.result_image_payload_service import history_item_png_payload, image_media_type_for_bytes
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -1002,6 +1023,12 @@ def save_image(service, request, target, record, secrets):
         with output:
             stored = service.execute_request(request)
             png, _ = history_item_png_payload(stored.item)
+            changed = {}
+            if finish:
+                try:
+                    png = finish(png)
+                except Exception as exc:   # it may have been paid for: keep what came
+                    changed = {"not_put_back": f"{type(exc).__name__}: {exc}"}
             executed = stored.item.generation_params
             for key, name in (("prompt", "input"), ("negative_prompt", "negative_prompt")):
                 record[key] = executed.get(name, record[key])
@@ -1010,6 +1037,7 @@ def save_image(service, request, target, record, secrets):
                 metadata = {"embedded": True, "text_key": KEY}
             except (ValueError, TypeError) as exc:   # the image is worth more than its label
                 metadata = {"embedded": False, "reason": str(exc)}
+            metadata.update(changed)
             raw = getattr(stored.item, "raw_bytes", None)
             if raw:
                 metadata["provider_format"] = image_media_type_for_bytes(raw)
@@ -1059,6 +1087,9 @@ def execute(context, source, args, secrets=(), session=None):
         from core import agent_album
         return agent_album.ask(context, source, args, session)
     store = get_prompt_engineering_store(context)
+    if args.command == "save":
+        from core.agent_style import save_preset
+        return save_preset(context, source, args, session, store, select_preset)
     if args.command == "workflow":
         return workflow_command(context, source, args, store)
     if args.command == "auth":
@@ -1106,6 +1137,10 @@ def execute(context, source, args, secrets=(), session=None):
         chosen_preset, chosen_model = agent_connections.picked(session, args.mode)
         use_chosen_preset(args, store, chosen_preset)
     selected, saved, settings = app_or_preset_settings(context, source, args, store)
+    samples = None
+    if getattr(args, "artists", None):
+        from core import agent_style
+        samples = agent_style.Samples(args, store, selected)
     if chosen_model and not args.model:
         args.model = chosen_model
     if args.command == "generate" and args.workflow != "current" and args.mode != "COMFYUI":
@@ -1162,12 +1197,16 @@ def execute(context, source, args, secrets=(), session=None):
             warnings.append(f"The preset's {', '.join(unused)} not used: the user's workflow sets them itself (see `workflow`). "
                             "--workflow default uses them, for that call.")
     composed = args.command == "random" or args.random or args.scene is not None
+    if samples:
+        args.seed, args.count = pick_seed(context, args, 0), 1   # one post and one seed for all of them
     if args.scene is not None:
         rows, info = agent_compose.rows(context, source, args, people, chosen_options, apart=apart)
     else:
         rows, info = draw_rows(context, source, args) if composed else ([None] * args.count, {})
         if people and not apart and not composed:
             args.prompt = ", ".join([args.prompt, *(agent_compose.in_main(row) for row in people)])
+    if samples:
+        rows, args.count = rows * len(samples.mixes), len(samples.mixes)
     base = {"mode": args.mode, "preset": selected, "settings": settings}
     if people:
         base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "same_as", "changed", "at", "prompt") if row.get(key)},
@@ -1193,13 +1232,15 @@ def execute(context, source, args, secrets=(), session=None):
                 JOB.progress = (index, len(rows))
                 if JOB.stop.is_set():
                     raise CliError("cancelled", "Cancelled as requested")
+            if samples:
+                row = samples.turn(index, row)
             result = compose_row(context, args, params, row) if composed else {
                 "prompt": args.prompt, "negative_prompt": (
                     args.negative if args.negative is not None else context.negative_prompt_text)}
             if service is not None:
                 result.update(generate_one(context, service, args, {**result, **base}, params, pipeline, index, info, secrets))
                 if not args.dry_run and session is not None:
-                    result.update(keep_image(session, args, {**result, **base}, group))
+                    result.update(keep_image(session, args, {**result, **base}, {**group, **({"style": samples.about(index)} if samples else {})}))
         except Exception as exc:
             failure = {"provider_errors": provider_errors(service)} if service is not None and provider_errors(service) else {}
             if not items:
@@ -1229,13 +1270,28 @@ def execute(context, source, args, secrets=(), session=None):
     if files:
         base["show"] = {"markdown": "\n".join(f"![image {number}](<{file}>)" for number, file in enumerate(files, 1)),
                         "note": "Put these lines into your answer as they are: the user sees the pictures. The path as text only if they ask, "
-                                "or if your chat shows no pictures"}
+                                "or if your chat shows no pictures",
+                        "unseen": UNSEEN}
         base["to_user"] = TO_USER
+    if samples:
+        base.update(samples.record())
+        if args.dry_run:
+            base["samples"] = [{"number": number, "artists": samples.names(number - 1), "prompt": item["prompt"]} for number, item in enumerate(items, 1)]
+        else:
+            agent_style.keep_round(session, args, base, items)
+            base.update(samples.finish(source, session, args, items))
+            base["show"] = base.get("picture") or base["show"]
+            base.pop("picture", None)
+        first = items[0]
+        return {**info, **base, "count": len(items), "prompt": first["prompt"], "negative_prompt": first["negative_prompt"], "parameters": first.get("parameters")}
     if args.count == 1:
         return {**items[0], **info, **base}
     return {**info, **base, "count": len(items), "items": items}
 
 
+# Models describe what they asked for as if it were in the picture.
+UNSEEN = ("You have NOT seen this image, and things that were asked for are often missing. Do not write that it shows them. Write only that it is made, and ask the "
+          "user whether it is as they wanted. (If you can see pictures you may look at it first and then name what is missing.)")
 # An agent that reads commands all day shows them to the user, who only chats.
 TO_USER = ("Answer in the user's language and in plain words; tags and prompt text may be named. No commands, options, tool names or ids such as r6: "
            "call the scenes 1, 2, 3, and offer the next step yourself")
@@ -1312,13 +1368,14 @@ def keep_image(session, args, result, group):
         return {"image": session.add("images", {
             **group, "file": result["output"], "stamp": [stat.st_size, stat.st_mtime_ns], "mode": args.mode,
             "model": params.get("model"), "seed": params.get("seed"), "width": result["width"], "height": result["height"],
+            "settings": {key: params[key] for key in ("steps", "cfg_scale", "sampler", "scheduler", "cfg_rescale") if params.get(key) is not None},
             "preset": result["preset"], "prompt": result["prompt"], "negative_prompt": result["negative_prompt"]})}
     except Exception as exc:
         return {"image": None, "session_note": f"The image is saved but not listed in the session: {exc}"}
 
 
 def generate_one(context, service, args, result, params, pipeline, index, info, secrets):
-    seed = pick_seed(context, args, index)
+    seed = pick_seed(context, args, 0 if getattr(args, "artists", None) else index)
     dispatch = service.enqueue_remote_request({"prompt": result["prompt"],
         "negative_prompt": result["negative_prompt"], "prompt_run_id": result.get("prompt_run_id", ""),
         "overrides": {**params, "seed": seed, **({"_comfyui_bypass_seed": seed} if pipeline else {})}}, enqueue=False)
@@ -1345,6 +1402,10 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
     record = {"schema": 1, "mode": args.mode, "preset": result["preset"], "prompt": request.params.get("input", ""),
               "negative_prompt": out["negative_prompt"], "request_id": dispatch.request_id,
               **{key: out["parameters"].get(key) for key in ("model", "seed", "width", "height", "steps", "cfg_scale", "sampler", "scheduler")}}
+    if fixing := getattr(args, "fixing", None):
+        record["changed_part"] = fixing["record"]
+    if refined := getattr(args, "refined", None):
+        record["refined"] = refined
     if pipeline:
         record["workflow"] = pipeline["workflow"]
     if rows := getattr(args, "characters", None):
@@ -1357,7 +1418,7 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
                        ("random_seed", args.random_seed), ("scene", args.scene), ("made_from", info.get("made_from"))):
         if value is not None:
             record[key] = value
-    stored, size, metadata = save_image(service, request, target, record, secrets)
+    stored, size, metadata = save_image(service, request, target, record, secrets, *([fixing["finish"]] if fixing else []))
     executed = stored.item.generation_params
     if getattr(args, "references", None):
         sent = executed.get("_executed_reference_slots") or []
@@ -1500,7 +1561,7 @@ def dispatch(args, secrets, record):
                 else agent_profile.share_data(args.path) if args.action == "share"
                 else agent_profile.save_choice(args.path if args.action == "use" else None))
     if args.command == "guide":
-        from core.agent_comic import guide
+        from core.agent_guides import guide
         return guide(args.topic)
     if args.command == "mcp":
         from core.agent_mcp import config
@@ -1524,6 +1585,9 @@ def dispatch(args, secrets, record):
     session = Session(source, name_of(args))
     if args.command == "session":
         return session_command(session, args)
+    if args.command == "look":
+        from core.agent_look import look
+        return look(source, session, args)
     if args.command == "options":
         from core.agent_compose import options_command
         return options_command(session, args)
@@ -1531,10 +1595,26 @@ def dispatch(args, secrets, record):
         if args.action == "use":
             return agent_connections.choose(args, source, session)
         return {"session": session.name, "chosen": session.data.get("engine"), **agent_connections.evidence(source, check=args.check)}
+    if args.command == "save":
+        from core import agent_style
+        if args.what != "preset":
+            return agent_style.save(args, source, session)
+        args.mode = agent_style._picture(session, args.picture, made_here=True)["image"]["mode"]
+        with isolated_session(args, secrets) as (context, source):
+            return execute(context, source, args, secrets, session)
+    if getattr(args, "artists", None):
+        from core import agent_style
+        if args.again:
+            agent_style.again(args, session)
+        args.asked = agent_style.remember(args)
     if getattr(args, "like", None):
         from core.agent_album import repeat
         repeat(source, args)
         session = None   # nothing of this conversation's settings belongs into it, and the session is read by the agent
+        if getattr(args, "enlarging", None):
+            from core.agent_enlarge import upscale
+            with isolated_session(args, secrets) as (context, source):
+                return upscale(context, source, args)
     elif args.command == "generate" and args.character:
         from core import agent_places
         if agent_places.again(args.character):

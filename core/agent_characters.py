@@ -223,7 +223,9 @@ def find(context: Any, source: Any, args: Any, session: Any = None) -> dict[str,
                    "in your answer, also when you leave some out. Check read_as: if a word was taken for something else, ask again "
                    "with one of its \"or\" tags. A look counts when it is usual for the character (the most common breast size, tags on a "
                    "fifth or more of the pictures). posts = pictures this data was made from. prompt = the tags that draw the character. "
-                   "Characters the user hid in the app are left out."}
+                   "Characters the user hid in the app are left out.",
+           **({} if names or chance else {"from_a_picture": "If you took these looks from a picture the user showed you, stop searching: that picture itself is the "
+                                                            "character. Read guide reference"})}
     if args.page:   # taken out again by the server, which makes the page of it (core.agent_character_page)
         out["grid"] = {"folder": str(source.user_root), "mode": args.mode, "plan": plan, "total": found["total"],
                        "read_as": [{"word": word, "tag": tag} for word, (_, tag, _) in zip(asked, read)],

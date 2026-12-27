@@ -978,6 +978,7 @@ class APIService:
         # ComfyUI 자동 모드 스왑 자격: basic(내장) eps/anima 워크플로우만(스펙: EPS↔ANIMA).
         # custom/bypass/free 워크플로우·artist thumbnail·사전 빌드 workflow dict·v_prediction은 제외.
         # 2회 실패 시 마지막(3회차) 시도에서 EPS↔ANIMA 전환해 모드/모델 불일치를 복구한다.
+        # 서버가 워크플로를 거절했으면 같은 것을 또 보내지 않고 바로 전환해 한 번 보낸다.
         from core.anima_engine import integration
         comfyui_swap_eligible = (
             api_mode == "COMFYUI"
@@ -992,6 +993,7 @@ class APIService:
             ).strip().lower() in {"eps", "anima"}
         )
         pending_swap: Optional[Dict[str, Any]] = None
+        rejected_message = ""       # 전환하기 전, 사용자가 고른 모드에서 받은 거절 이유
         # NAI 가 TLS 오류로 넘어지면 남은 시도는 TLS 1.2 로 잇는다(_Tls12HttpAdapter 설명 참고).
         force_tls12 = False
         # 모든 시도가 '보내기 전 연결 실패' 였나 - 한 번이라도 다른 실패(받는 중 끊김 등 이미 생성됐을 수 있는 것)가
@@ -1043,6 +1045,20 @@ class APIService:
                 if result and result.get('status') == 'error':
                     error_msg = result.get('message', 'Unknown error')
                     print(f"[WARNING] API 오류 응답 (시도 {attempt}/{max_retries}): {error_msg}")
+                    # ComfyUI 가 워크플로를 거절했다(노드 · 이유가 문구에 있다). 같은 요청은 다시 보내지 않는다.
+                    if result.get('rejected'):
+                        if (comfyui_swap_eligible and pending_swap is None and attempt < max_retries
+                                and not timed_out_attempts):
+                            pending_swap = self._swap_comfyui_sampling_mode(parameters)
+                            if pending_swap:
+                                rejected_message = error_msg
+                                print(f"[COMFYUI-SWAP] rejected - swap mode {pending_swap['from']} -> "
+                                      f"{pending_swap['to']}, sending once", flush=True)
+                                continue
+                        if pending_swap:
+                            # 전환한 모드도 거절됐다 - 사용자가 고르지 않은 모드의 이유 대신 원래 모드의 실패를 알린다.
+                            error_msg = rejected_message or str(last_exception or error_msg)
+                        return {'status': 'error', 'message': error_msg}
                     # 다시 보내면 안 되는 실패(NAI Connection Lost - 이미 과금됐을 수 있다)는 그대로 돌려준다
                     if result.get('no_retry'):
                         # 로컬 생성의 시간 초과만 예외 - Auto Gen 이 도는 중이고 Settings > 생성의 재시도 체크박스가
@@ -1111,7 +1127,7 @@ class APIService:
                     print("✂️ Cropped image request enabled, extracting mask area...")
                     result = self._extract_cropped_image(result, parameters)
 
-                # 자동 스왑한 3회차가 성공한 경우에만 스왑 확정 신호를 결과에 싣는다.
+                # 자동 스왑한 시도가 성공한 경우에만 스왑 확정 신호를 결과에 싣는다.
                 if pending_swap and isinstance(result, dict) and result.get('status') == 'success':
                     result['naia_comfyui_mode_swap'] = pending_swap
 
@@ -2937,6 +2953,7 @@ class APIService:
             # 4. 워크플로우 생성
             workflow = params.get('workflow')
             sent_workflow_ui = None
+            lora = None         # 미리 만든 워크플로(위의 workflow)에는 걸지 않는다 - 실패 처리가 이 값을 본다
             if not isinstance(workflow, dict):
                 workflow_manager = self.workflow_manager
                 has_custom_workflow = bool(params.get("comfyui_workflow_has_custom"))
@@ -3023,6 +3040,8 @@ class APIService:
                 return result
             if result and result.get('status') == 'error' and result.get('no_retry'):
                 print(f"[ComfyUI] generation failed without retry (timeout={bool(result.get('timeout'))})", flush=True)
+                if result.get('rejected') and lora is not None:
+                    comfyui_loras.on_send_failed(comfyui_url)      # 방금 지워진 LoRA 일 수 있다 - 다음 장은 목록을 새로 받는다
                 return result
 
             if result and result['status'] == 'success':

@@ -726,7 +726,7 @@ async def run_generation_queue(context: WebSessionContext, clients: set[WebSocke
                     _keep_background_task(context, asyncio.to_thread(stored.item.resolve_png_payload_override))
             else:
                 deferred_save.set()   # 레일 알림은 저장이 끝난 뒤 그쪽이 보낸다('저장된 그림' 으로 도착)
-            # ComfyUI 자동 EPS↔ANIMA 스왑이 3회차에 성공했으면 모드를 확정한다 —
+            # ComfyUI 자동 EPS↔ANIMA 스왑이 성공했으면 모드를 확정한다 —
             # 프런트 UI 플래그 + 백엔드 remote_params(Auto Gen 연속 SSOT) 갱신 + 노란 경고.
             await _commit_comfyui_mode_swap(context, clients, getattr(stored, "comfyui_mode_swap", None))
             # Inpaint 'add original image = 공홈' 의 붙이기가 실패했으면 조용히 넘기지 않는다 - 받은 그림은 마스크 밖도 NAI 가
@@ -2143,7 +2143,7 @@ async def _commit_comfyui_mode_swap(
     clients: set[WebSocket],
     swap,
 ) -> None:
-    """ComfyUI 자동 EPS↔ANIMA 스왑이 성공(3회차)했을 때만 호출된다 — 모드를 확정한다.
+    """ComfyUI 자동 EPS↔ANIMA 스왑이 성공했을 때만 호출된다 — 모드를 확정한다.
 
     백엔드 ``remote_params``(Auto Gen 연속 + 이후 생성의 sampling_mode SSOT)와 프런트
     UI 플래그를 새 모드로 동기화하고, 노란 경고 토스트로 자동 전환을 사용자에게 알린다.
@@ -2188,8 +2188,8 @@ async def _commit_comfyui_mode_swap(
         "type": "toast",
         "level": "warning",
         "message": (
-            f"ComfyUI 생성이 2회 실패해 모드를 {from_label}→{to_label}(으)로 자동 전환했습니다. "
-            f"3회차에 성공하여 모드를 {to_label}(으)로 확정합니다."
+            f"ComfyUI 생성이 실패해 모드를 {from_label}→{to_label}(으)로 자동 전환했습니다. "
+            f"전환한 모드로 성공하여 {to_label}(으)로 확정합니다."
         ),
     })
 

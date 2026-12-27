@@ -21,6 +21,65 @@ from core.local_generation_timeout import DEFAULT_SECONDS, timeout_message
 GENERATION_TIMEOUT_SECONDS = DEFAULT_SECONDS
 
 
+def _short(value: Any, limit: int = 100) -> str:
+    text = " ".join(str(value).split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _rejection_reason(error: Dict[str, Any]) -> str:
+    """ComfyUI 의 검사 오류 하나를 화면 문장으로. 모르는 종류는 서버가 준 말을 그대로 쓴다."""
+    kind = error.get("type")
+    info = error.get("extra_info") if isinstance(error.get("extra_info"), dict) else {}
+    name = info.get("input_name")
+    config = info.get("input_config")
+    limits = config[1] if isinstance(config, (list, tuple)) and len(config) > 1 and isinstance(config[1], dict) else {}
+    if kind == "missing_node_type" and info.get("class_type"):
+        return "이 노드가 ComfyUI 서버에 없습니다(커스텀 노드 설치 필요)"
+    if kind == "required_input_missing" and (name or error.get("details")):
+        return f"{_short(name or error['details'])} 입력이 비어 있습니다"
+    if name and "received_value" in info:
+        value = f"{name} 값 '{_short(info['received_value'])}'"
+        if kind == "value_not_in_list":
+            return f"{value} 이(가) ComfyUI 서버의 목록에 없습니다"
+        if kind == "value_smaller_than_min":
+            return f"{value} 이(가) 최솟값 {limits['min']} 보다 작습니다" if "min" in limits else f"{value} 이(가) 너무 작습니다"
+        if kind == "value_bigger_than_max":
+            return f"{value} 이(가) 최댓값 {limits['max']} 보다 큽니다" if "max" in limits else f"{value} 이(가) 너무 큽니다"
+    return _short(": ".join(str(part) for part in (error.get("message"), error.get("details")) if part), 200)
+
+
+def rejection_message(body: Any, workflow: Any) -> str:
+    """/prompt 가 400 으로 돌려준 검사 결과 -> 거절된 노드와 이유. ComfyUI 의 거절이 아니면(중간 프록시의 400 등) ''."""
+    if not isinstance(body, dict) or not (body.get("error") or body.get("node_errors")):
+        return ""
+
+    def label(node_id: Any, class_type: Any) -> str:
+        node = workflow.get(str(node_id)) if isinstance(workflow, dict) else None
+        node = node if isinstance(node, dict) else {}
+        meta = node.get("_meta") if isinstance(node.get("_meta"), dict) else {}
+        kind = _short(class_type or node.get("class_type") or "노드", 60)
+        title = _short(meta.get("title") or "", 60)
+        return f"{title}({kind} #{node_id})" if title and title != kind else f"{kind}(#{node_id})"
+
+    found: List[str] = []
+    rows = body.get("node_errors")
+    for node_id, row in (rows.items() if isinstance(rows, dict) else ()):
+        errors = [item for item in (row.get("errors") if isinstance(row, dict) else None) or [] if isinstance(item, dict)]
+        reasons = list(dict.fromkeys(filter(None, map(_rejection_reason, errors))))
+        if reasons:
+            more = f" 외 {len(reasons) - 2}건" if len(reasons) > 2 else ""
+            found.append(f"{label(node_id, row.get('class_type'))}: {', '.join(reasons[:2])}{more}")
+    if not found:                                   # 노드 하나를 짚지 않는 거절(없는 커스텀 노드 · 출력 노드 없음 등)
+        error = body.get("error")
+        error = error if isinstance(error, dict) else {"message": error}
+        info = error.get("extra_info") if isinstance(error.get("extra_info"), dict) else {}
+        reason = _rejection_reason(error) or "이유를 알려 주지 않았습니다"
+        node_id = info.get("node_id")
+        found.append(f"{label(node_id, info.get('class_type'))}: {reason}" if node_id is not None else reason)
+    more = f" / 외 노드 {len(found) - 2}개" if len(found) > 2 else ""
+    return f"ComfyUI가 워크플로우를 거절했습니다 - {' / '.join(found[:2])}{more}"
+
+
 class ComfyUIService:
     """
     ComfyUI API 통신을 담당하는 서비스 클래스
@@ -39,6 +98,7 @@ class ComfyUIService:
         self.client_id = str(uuid.uuid4())
         self.progress_callback: Optional[Callable] = None
         self.last_error_detail = ""
+        self.last_rejection = ""        # 방금 보낸 워크플로를 서버가 거절한 이유(화면 문장) - 거절이 아니면 ''
         # 연결 하나를 계속 쓴다(keep-alive). 요청마다 requests.get 을 부르면 매번 새 HTTPS 연결을 맺어
         # cloudflared 터널 너머에서 요청당 0.3~0.9초가 들었다 - 한 장에 요청이 6번이라 2~3초가 여기서 샜다(12-02 실측:
         # 클릭→화면 3.8~4.1초 -> 1.2~1.4초). APIService 가 서버 URL 이 같으면 이 객체를 다시 쓰므로 연결도 이어진다.
@@ -132,7 +192,8 @@ class ComfyUIService:
             del errors[:-5]
 
     def queue_workflow(self, workflow: Dict[str, Any], extra_pnginfo: Optional[Dict[str, Any]] = None) -> Optional[str]:
-        """워크플로우를 실행 큐에 추가"""
+        """워크플로우를 실행 큐에 추가. 서버가 검사해서 거절했으면 None 이고 last_rejection 에 이유가 남는다."""
+        self.last_rejection = ""
         try:
             payload = {
                 "prompt": workflow,
@@ -162,6 +223,11 @@ class ComfyUIService:
             else:
                 print(f"❌ 워크플로우 큐 등록 실패: {response.status_code} - {response.text}")
                 self._note_queue_error(response)
+                if response.status_code == 400:
+                    try:
+                        self.last_rejection = rejection_message(response.json(), workflow)
+                    except Exception:  # noqa: BLE001 - 이유를 못 읽으면 예전 문구로 끝난다
+                        pass
                 self._last_ok_at = None   # 다음 시도는 연결 검사부터(예전과 같은 '연결할 수 없습니다' 안내)
                 return None
                 
@@ -538,6 +604,10 @@ class ComfyUIService:
         # 1. 워크플로우 큐에 추가
         prompt_id = self.queue_workflow(workflow, extra_pnginfo=extra_pnginfo)
         if not prompt_id:
+            rejection = getattr(self, 'last_rejection', '')
+            if rejection:
+                # 서버가 검사하고 거절했다 - 같은 것을 다시 보내도 같은 답이다.
+                return {'status': 'error', 'message': rejection, 'no_retry': True, 'rejected': True}
             return {'status': 'error', 'message': '워크플로우 큐 등록 실패'}
 
         # 2. 실행 완료 대기

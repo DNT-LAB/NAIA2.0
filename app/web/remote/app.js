@@ -12185,11 +12185,13 @@ function showToast(msg, type, showConfigure) {
   // 스로틀링(창 최소화/가림/hidden) 시 rAF 콜백이 보류되는 동안 제거용 setTimeout 만 발화해
   // 'show' 가 나중에 영구히 붙는 stuck-toast 버그를 차단. (수 초 대기 후 도착하는 토스트에서 발생)
   void toastEl.offsetWidth; // reflow → opacity transition 트리거
+  // 긴 오류(ComfyUI 가 거절한 노드와 이유 등)는 읽을 시간을 더 준다 - 짧은 문구는 예전 시간 그대로.
+  const readMs = type === 'error' ? Math.min(12000, String(msg ?? '').length * 70) : 0;
   toastEl.classList.add('show');
   toastTimer = setTimeout(() => {
     toastEl.classList.remove('show');
     toastTimer = null;
-  }, showConfigure ? 4000 : 2500);
+  }, Math.max(showConfigure ? 4000 : 2500, readMs));
 }
 // 안전망: 창이 숨겨진 동안 제거 타이머가 발화해 끝난 뒤 복귀했을 때 남아있는 토스트를 정리.
 document.addEventListener('visibilitychange', () => {

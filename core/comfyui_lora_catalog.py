@@ -124,6 +124,13 @@ def find_row(url: Any, name: str) -> dict[str, Any] | None:
     return found or next((row for row in fetch_list(url) if row["name"] == name), None)
 
 
+def fresh_list(url: Any) -> list[dict[str, Any]]:
+    """생성 직전에 이름을 찾는 목록 - 오래됐으면 새로 받는다(그사이 생긴 에폭 · 같은 이름을 놓치지 않게)."""
+    with _LOCK:
+        cached = _LISTS.get(normalize_url(url))
+    return cached[1] if cached and time.monotonic() - cached[0] < FRESH_SECONDS else fetch_list(url)
+
+
 def missing_names(url: Any, names: Iterable[str]) -> list[str]:
     """서버에 없는 이름. 방금 받은 목록에 다 있으면 다시 묻지 않는다."""
     wanted = list(names)

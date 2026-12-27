@@ -338,6 +338,13 @@ def _get_random_prompt_weight_raw(app_context, settings: Dict[str, Any], *, allo
     return raw
 
 
+def _keeps_network_tokens(app_context, settings: Dict[str, Any]) -> bool:
+    """`<lora:이름:강도>` 를 글자 그대로 지키는 모드 - WEBUI 와 COMFYUI(12-27 · core/anima_engine/prompt_loras.py 가 읽는다).
+    이름의 괄호를 이스케이프하거나 랜덤 프롬프트 가중치로 감싸면 그 이름의 파일을 못 찾는다."""
+    return (_is_webui_weight_mode(app_context, settings)
+            or getattr(app_context, 'current_api_mode', '') == 'COMFYUI')
+
+
 def _source_sentence(context: PromptContext, *, webui=False) -> str:
     """source_row['sentence'] — 태그 뒤의 자연어 문장(Assist 결과의 '태그들, 문장'). 없으면 ''."""
     row = getattr(context, 'source_row', None)
@@ -578,7 +585,7 @@ class PromptProcessor:
 
 
         _main_before = len(context.main_tags or [])
-        webui = _is_webui_weight_mode(self.app_context, context.settings)
+        webui = _keeps_network_tokens(self.app_context, context.settings)
         context = _apply_staging_extra(
             context, lambda tags: self.wildcard_processor.expand_tags(tags, context, location='main'), webui=webui)
         if len(context.main_tags or []) != _main_before:   # 붙인 것이 있을 때만 - 없으면 트레이스 단계를 늘리지 않는다
@@ -833,7 +840,8 @@ class PromptProcessor:
         if context.global_append_tags:
             context.main_tags.extend(context.global_append_tags)
         is_webui_weight_mode = _is_webui_weight_mode(self.app_context, context.settings)
-        _protect_draft(context, webui=is_webui_weight_mode)  # Final append tags must not reintroduce protected duplicates.
+        keeps_network = _keeps_network_tokens(self.app_context, context.settings)
+        _protect_draft(context, webui=keeps_network)  # Final append tags must not reintroduce protected duplicates.
 
         # 인물 태그 세트 — 모듈 상수(PERSON_TAG_SETS/ALL_PERSON_TAGS)를 쓴다.
         person_sets = PERSON_TAG_SETS
@@ -915,7 +923,7 @@ class PromptProcessor:
         if not is_nai:
             network_indices = {
                 i for i, tag in enumerate(context.main_tags) if WEBUI_NETWORK_TOKEN.search(tag)
-            } if is_webui_weight_mode else set()
+            } if keeps_network else set()
             weighted_indices.update(network_indices)
             _escape_main_tags_parens(context.main_tags, weighted_indices, network_indices)
 
@@ -1055,13 +1063,13 @@ class PromptProcessor:
         present = {t.strip().lower() for t in context.prefix_tags + context.main_tags + context.postfix_tags
                    if isinstance(t, str)}
         for tag in _source_rating_tags(context):
-            network = is_webui_weight_mode and WEBUI_NETWORK_TOKEN.search(tag)
+            network = keeps_network and WEBUI_NETWORK_TOKEN.search(tag)
             if network or tag.lower() not in present:
                 context.main_tags.append(tag if is_nai or network else _escape_parens_in_content(tag))
                 present.add(tag.lower())
-        sentence = _source_sentence(context, webui=is_webui_weight_mode)
+        sentence = _source_sentence(context, webui=keeps_network)
         if sentence:
-            context.main_tags.append(sentence if is_nai or is_webui_weight_mode else _escape_parens_in_content(sentence))
+            context.main_tags.append(sentence if is_nai or keeps_network else _escape_parens_in_content(sentence))
 
         draft_extra = context.source_row.get('draft_extra', '') if draft else ''
         extra_marker = "\x00NAIA_DRAFT_EXTRA\x00"

@@ -14,7 +14,7 @@
  */
 
 // ⚠️ app.js 가 tagAssist.mjs 를 부르는 주소와 같아야 한다 - 다르면 같은 파일을 두 번 받는다.
-import { ratingCountsHtml } from './tagAssist.mjs?v=20261213-tip';
+import { ratingCountsHtml } from './tagAssist.mjs?v=20261227-lora';
 import { normalizePromptTag, recommendRowsHtml } from './tagRecommendRows.mjs?v=20260927-nohint2';
 
 const MAX_COUNT_TAGS = 160;     // 서버 한도(/draft/counts)

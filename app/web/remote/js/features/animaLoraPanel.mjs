@@ -13,7 +13,7 @@
 //   GET /loras/history?name= -> {candidates: [{history_id, thumb_url, zoom_url, used}]} · POST /loras/thumb/history {name, history_id}
 //   PUT /loras/keyword {name, keyword} -> {name, keyword} (빈 값 = 지우기 · 겹치면 409 · 모양이 틀리면 422)
 // 예약어(09-30 사용자 지정): 카드에서 정한다. 프롬프트에 `<` 없이 lora:예약어:강도 로 적으면 그 생성에서 켜지고(서버
-//   core/anima_engine/prompt_loras.py), 태그 도우미의 lora: 자동완성이 loraKeywords() 로 목록을 읽는다.
+//   core/anima_engine/prompt_loras.py), 태그 도우미의 LoRA 자동완성이 loraWords() 로 목록을 읽는다.
 // 적힌 순서대로 LoraLoaderModelOnly 사슬이 된다 — 정렬하지 않는다. 끈 항목은 그래프에서만 빠지고 목록 · 순서는 남는다.
 // 서버는 생성을 큐에 넣는 순간의 체인을 요청에 박는다(여기서 바꿔도 이미 대기 중인 생성은 그대로).
 // 서버가 돌려준 체인이 정본이다 — 거절(422)되면 이유를 보이고 서버 것을 다시 읽는다(몰래 고치지 않는다).
@@ -62,7 +62,8 @@ const MAX_CHAIN = 32;                // 계약서 §3.3 — 요청 크기 보호
 const STRENGTH_MIN = -2;
 const STRENGTH_MAX = 2;
 const SLIDER_MAX = 2;               // 슬라이더는 0 ~ 2(흔히 쓰는 쪽) - 음수는 칸에 적는다
-const STEP = 0.05;
+const STEP = 0.05;                  // 휠 한 칸 · 관리형 슬라이더 한 칸
+const FINE_STEP = 0.01;             // 외부 - 슬라이더 · 칸 · [−] [+](사용자 승인 목업 2026-12-27)
 const WHEEL_SAVE_MS = 400;          // 휠은 멈춘 뒤 한 번 저장한다(돌리는 동안 매번 보내지 않는다)
 const RECHECK_MS = 5000;             // params 에코마다 상태를 다시 묻지 않는다
 const MAX_THUMB_BYTES = 10 * 1024 * 1024;
@@ -131,6 +132,12 @@ const STYLE = `
   text-align: right; background: rgba(0,0,0,0.28); border: 1px solid var(--border-dim); border-radius: 5px; padding: 2px 5px;
   height: 22px; outline: none; }
 .alr-strength .alr-w:focus { border-color: var(--accent); color: var(--accent-glow); }
+.alr-strength .alr-nudge { flex: none; width: 18px; height: 22px; padding: 0; border: 1px solid var(--border-dim); border-radius: 5px;
+  background: rgba(0,0,0,0.28); color: var(--text-muted); font: 12px/1 var(--font-mono); cursor: pointer; }
+.alr-strength .alr-nudge:hover:not(:disabled), .alr-strength .alr-nudge:focus-visible { border-color: var(--accent);
+  color: var(--text-primary); outline: none; }
+.alr-strength .alr-nudge:disabled { opacity: 0.5; cursor: default; }
+.alr-strength .alr-w + .alr-nudge, .alr-strength .alr-nudge + .alr-w { margin-left: -5px; }
 /* 프롬프트 밑 LoRA 줄(사용자 지정 09-29) - Estimated Tokens 바로 위. 켜고 끄기 · 강도만, 순서 · 넣기 · 빼기는 창([편집]).
    부모(.prompt-token-footer)가 pointer-events:none 이라 여기서 다시 연다. 입력칸은 그 높이만큼 아래를 비운다. */
 .anima-lora-dock { align-self: stretch; pointer-events: auto; display: flex; flex-direction: column; gap: 3px;
@@ -146,6 +153,7 @@ const STYLE = `
 .anima-lora-dock .ald-edit { margin-left: auto; height: 18px; padding: 0 8px; font-family: var(--font-mono); font-size: 9.5px;
   color: var(--text-muted); background: rgba(96,120,255,0.1); border: 1px solid rgba(130,150,255,0.3); border-radius: 5px;
   cursor: pointer; }
+.anima-lora-dock .ald-head.is-none .ald-edit { margin-left: 0; }
 .anima-lora-dock .ald-edit:hover { color: var(--text-primary); background: rgba(96,120,255,0.2); }
 .anima-lora-dock .ald-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .anima-lora-dock .ald-row input[type=checkbox] { accent-color: var(--accent); cursor: pointer; margin: 0; flex: none; }
@@ -169,7 +177,13 @@ const STYLE = `
 .anima-lora-popup .alr-kindnote { color: #f5df8b; }
 /* 외부 - 적용 중인 LoRA 는 한 줄에 하나(썸네일 · 이름 · 강도). 순서 단추는 강도에서 떨어진 왼쪽 끝에 둔다. */
 .anima-lora-popup.is-library .alr-item { flex-wrap: nowrap; padding: 4px 10px; }
-.anima-lora-popup.is-library .alr-item > .alr-strength { flex: 1 1 150px; min-width: 130px; padding-left: 0; }
+.anima-lora-popup.is-library .alr-item > .alr-strength { flex: 1 1 150px; min-width: 164px; padding-left: 0; }
+/* 목록이 좁으면 [−] [+] 를 접는다 - 이름 · 에폭 자리가 먼저다(강도는 슬라이더 · 휠 · 칸으로 바꾼다) */
+.anima-lora-popup.is-library .alr-chain { container-type: inline-size; }
+@container (max-width: 480px) {
+  .anima-lora-popup.is-library .alr-item .alr-nudge { display: none; }
+  .anima-lora-popup.is-library .alr-item > .alr-strength { min-width: 130px; }
+}
 .anima-lora-popup.is-library .alr-item .alr-name { flex: 0 1 150px; }
 .anima-lora-popup.is-library .alr-order { display: flex; flex-direction: column; flex: none; }
 .anima-lora-popup.is-library .alr-order button { width: 16px; height: 13px; padding: 0; border: 0; border-radius: 3px; background: none;
@@ -181,6 +195,9 @@ const STYLE = `
 .prompt-highlight-wrap.has-anima-lora-dock .prompt-highlight { padding-bottom: calc(66px + var(--anima-lora-dock-h, 0px)); }
 .prompt-highlight-wrap.has-comfyui-lora-dock .prompt-edit,
 .prompt-highlight-wrap.has-comfyui-lora-dock .prompt-highlight { padding-bottom: calc(66px + var(--anima-lora-dock-h, 0px)); }
+/* postfix 단추(mainPeQuick · 34px / 켜진 요약이 있으면 52px)는 이 줄 위로 올린다 - 줄이 늘 보이므로 그대로 두면 늘 가려진다 */
+.prompt-highlight-wrap.has-comfyui-lora-dock .pe-mini--bottom { bottom: calc(34px + var(--anima-lora-dock-h, 0px)); }
+.prompt-highlight-wrap.has-activated-summary.has-comfyui-lora-dock .pe-mini--bottom { bottom: calc(52px + var(--anima-lora-dock-h, 0px)); }
 .anima-lora-popup .alr-btns { display: inline-flex; gap: 1px; flex: none; }
 .anima-lora-popup .alr-btns button { background: none; border: 0; color: var(--text-dim); cursor: pointer; font-size: 10px;
   width: 20px; height: 22px; padding: 0; border-radius: 4px; line-height: 22px; }
@@ -305,6 +322,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   // 휠로 바꾸고 아직 저장하지 않은 강도 - LoRA 이름별. 행 번호로 쥐면 그사이 순서를 바꾸거나 뺀 뒤 다른 LoRA 에 들어갔다.
   const wheelEdits = new Map();
   let saving = false;
+  let savingChain = null;    // 저장이 도는 동안 화면에 보이는 목록(자동완성도 이것을 읽는다)
   const waiting = [];         // 외부: 저장 중에 누른 카드 - 저장이 끝나면 차례로 넣고 뺀다
   const putBack = new Map();  // 외부: 뺀 카드가 쓰던 {name, strength} - 다시 누르면 그대로 돌아온다
   let picker = null;         // [히스토리] 판 - {name, rows: null(불러오는 중) | [...], error}
@@ -312,6 +330,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   let zoomTarget = null;     // 크게 보려고 올린 칸
   let zoomTimer = 0;
   let zoomShown = false;     // 내가 띄운 확대 보기만 걷는다
+  let zoomKey;               // 외부: 그때의 격자 자리 - 옮겨졌으면 다시 띄운다
   let category = ALL;        // 왼쪽 카테고리(하위 폴더) - 창을 닫았다 열어도 그대로, 새로 켜면 '전체'
   let chainZone = null;      // 적용 순서를 끌어다 놓는 자리로 올렸는가(dragBroker)
   let kwEdit = null;         // 예약어를 고치는 카드 - {name, value, error, saving}
@@ -593,6 +612,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     error = '';
     chainRev += 1;
     missedSync = null;
+    savingChain = next;
     render(next);
     try {
       const data = await call('PUT', '/loras', {
@@ -600,6 +620,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
         chain: next.map(item => ({ name: item.name, strength: Number(item.strength), enabled: item.enabled !== false })),
       });
       chain = Array.isArray(data.chain) ? data.chain : next;
+      savingChain = null;
       busy = saving = false;
       render();
       if (missedSync && !sameChain(missedSync, chain)) await load();
@@ -608,6 +629,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
         if (item) toggleInChain(item);
       }
     } catch (err) {
+      savingChain = null;
       busy = saving = false;
       waiting.length = 0;          // 목록이 달라졌다 - 옛 목록을 보고 누른 것은 이어 하지 않는다
       error = err.message;
@@ -682,14 +704,18 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
 
   // 강도 - 슬라이더(0~2)로 끌고 칸에는 정확한 값을 적는다(-2~2, 음수 포함). 놓을 때 한 번 저장한다.
   // 더블클릭 = 1.00 · 휠 = ±0.05(Shift ±0.25). 음수면 슬라이더는 0 에 서 있다(칸이 정본).
-  function strengthHtml(i, strength) {
+  // 외부는 0.01 단위다 - 0.05 칸이면 0.14 를 적어도 슬라이더가 0.15 에 섰다. 창의 줄에는 [−] [+] 도 둔다(nudge).
+  function strengthHtml(i, strength, nudge = false) {
+    const step = source.external ? FINE_STEP : STEP;
+    const nudgeHtml = (sign, label, text) => (nudge ? `<button type="button" class="alr-nudge" data-lora-nudge="${i}:${sign}"
+        title="${label}" aria-label="강도 ${label}"${busy ? ' disabled' : ''}>${text}</button>` : '');
     const value = Number.isFinite(Number(strength)) ? Number(strength) : 1;
     const slider = Math.min(SLIDER_MAX, Math.max(0, value));
     return `<span class="alr-strength" title="강도 · 더블클릭 = 1.00 · 휠 = ±0.05 · 음수는 칸에 적습니다">
-        <input type="range" data-lora-slider="${i}" min="0" max="${SLIDER_MAX}" step="${STEP}" value="${slider}"
-               aria-label="강도"${busy ? ' disabled' : ''}>
-        <input class="alr-w" data-lora-w="${i}" type="number" step="${STEP}" min="${STRENGTH_MIN}" max="${STRENGTH_MAX}"
-               value="${fmtStrength(strength)}" aria-label="강도"${busy ? ' disabled' : ''}></span>`;
+        <input type="range" data-lora-slider="${i}" min="0" max="${SLIDER_MAX}" step="${step}" value="${slider}"
+               aria-label="강도"${busy ? ' disabled' : ''}>${nudgeHtml(-1, '0.01 내리기', '−')}
+        <input class="alr-w" data-lora-w="${i}" type="number" step="${step}" min="${STRENGTH_MIN}" max="${STRENGTH_MAX}"
+               value="${fmtStrength(strength)}" aria-label="강도"${busy ? ' disabled' : ''}>${nudgeHtml(1, '0.01 올리기', '+')}</span>`;
   }
 
   // 다시 그린 뒤 초점을 같은 조작으로 돌려놓는다 - 칸만이 아니라 슬라이더도(키보드 ←→ 로 연달아 움직일 때 저장마다
@@ -700,7 +726,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   function focusKey(container) {
     const active = document.activeElement;
     if (active && container.contains?.(active)) {
-      for (const attr of ['data-lora-w', 'data-lora-slider']) {
+      for (const attr of ['data-lora-w', 'data-lora-slider', 'data-lora-nudge']) {
         const index = active.getAttribute?.(attr);
         if (index != null) return [attr, index];
       }
@@ -742,11 +768,12 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   // 프롬프트 밑 LoRA 줄(사용자 지정 09-29) - 관리형 ANIMA 이고 체인이 있을 때만. 켜기 · 강도만 여기서, 순서 · 넣기 ·
   // 빼기는 창([편집]). 체인은 창과 하나다(같은 save) - 어느 쪽에서 바꿔도 둘 다 다시 그린다.
   // 머리 줄(LoRA n / m)을 누르면 접고 편다(09-30) - 접으면 줄들을 빼고, 입력칸이 비워 둔 아래도 그만큼 준다.
+  // 외부는 건 LoRA 가 없어도 'LoRA [+ 추가]' 한 줄을 남긴다(사용자 승인 목업 2026-12-27) - 걸 수 없는 워크플로에서는 숨긴다.
   function paintDock(view = chain) {
     const el = ensureDock();
     if (!el) return;
     const wrap = typeof el.closest === 'function' ? el.closest('.prompt-highlight-wrap') : null;
-    if (!applies() || !view.length) {
+    if (!applies() || (!view.length && !source.external)) {
       el.hidden = true;
       el.innerHTML = '';
       wrap?.classList.remove(source.dockWrapClass);
@@ -759,7 +786,9 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     const onNames = view.filter(item => item.enabled !== false)
       .map(item => `${chainName(item, { epoch: true })} ${fmtStrength(shownStrength(item))}`).join(', ');
     const foldTitle = dockFolded ? `펼치기${onNames ? ` — 켜짐: ${onNames}` : ''}` : '접기';
-    el.innerHTML = `<div class="ald-head"><button type="button" class="ald-fold" data-lora-act="fold"
+    el.innerHTML = !view.length ? `<div class="ald-head is-none"><span>LoRA</span>
+        <button type="button" class="ald-edit" data-lora-act="open" title="LoRA 창을 엽니다">+ 추가</button></div>`
+      : `<div class="ald-head"><button type="button" class="ald-fold" data-lora-act="fold"
           aria-expanded="${dockFolded ? 'false' : 'true'}" title="${esc(foldTitle)}"><span class="ald-caret">${
           dockFolded ? '▸' : '▾'}</span>LoRA <b>${on} / ${view.length}</b></button>
         <button type="button" class="ald-edit" data-lora-act="open" title="LoRA 창 - 넣기 · 빼기 · 순서">편집</button></div>
@@ -820,7 +849,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
         <span class="alr-idx">${i + 1}</span>${thumb ? `<img class="alr-th" src="${esc(thumbUrl(thumb))}" alt="" draggable="false"
           data-lora-zoom="${esc(thumbUrl(thumb))}" data-lora-zoom-title="${esc(chainName(item))}">` : '<span class="alr-th"></span>'}
         <span class="alr-name" title="${esc(item.name)}">${esc(chainName(item))}</span>${missingHtml(item.name)}${epochHtml(item, i)}
-        ${strengthHtml(i, shownStrength(item))}
+        ${strengthHtml(i, shownStrength(item), true)}
         <span class="alr-btns"><button type="button" data-lora-rm="${i}" title="빼기" aria-label="빼기"${off}>✕</button></span></div>`;
   }
 
@@ -976,11 +1005,51 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     }
   }
 
-  // 태그 도우미의 lora: 자동완성이 읽는다 - 관리형이 아니면 null(그러면 `lora:` 는 그냥 글이다)
-  function loraKeywords() {
+  // 태그 도우미의 LoRA 자동완성이 읽는다 - LoRA 가 안 걸리는 상태면 null(그러면 `<lora:` · `lora:` 는 그냥 글이다).
+  // word = 프롬프트에 적을 이름: 예약어, 없으면 파일 이름(겹치면 폴더까지). 서버가 같은 규칙으로 찾는다(prompt_loras.resolve_name).
+  function loraWords() {
     if (!applies()) return null;
-    return available.filter(item => item.keyword && !item.conflict)
-      .map(item => ({ keyword: item.keyword, name: item.name, label: chainName(item), folder: folderOf(item.name) }));
+    const pathOf = name => shortName(slashed(name));
+    const tailOf = path => path.slice(path.lastIndexOf('/') + 1);
+    const usable = available.filter(item => !item.conflict && !/[<>:|\n]/.test(item.name));
+    // 서버(resolve_name)처럼 에폭 표시를 뗀 이름으로 겹침을 본다 - 혼자 남은 `ink-000006` 도 `ink` 다
+    const training = path => path.replace(/\.(safetensors|ckpt|pt2?|bin|pth)$/i, '').replace(/-\d{6}$/, '');
+    const rowsNow = savingChain || chain;
+    const cards = new Map();
+    usable.forEach(item => {
+      const key = item.group || pathOf(item.name);
+      if (cards.has(key)) cards.get(key).push(item); else cards.set(key, [item]);
+    });
+    const tails = new Map();
+    new Set([...cards.keys()].map(key => training(key).toLowerCase())).forEach(key => tails.set(tailOf(key), (tails.get(tailOf(key)) || 0) + 1));
+    const inChain = new Map(rowsNow.map(row => [row.name, row]));
+    const seats = new Map(rowsNow.slice().reverse().map(row => [training(slashed(row.name)).toLowerCase(), row]));
+    const taken = new Set(usable.map(item => String(item.keyword || '').toLowerCase()).filter(Boolean));
+    const wordFor = (path, key, name) => {
+      const shared = tails.get(tailOf(training(key)).toLowerCase()) > 1;
+      const word = shared ? path : tailOf(path);
+      if (!taken.has(word.toLowerCase())) return word;
+      return path.includes('/') ? path : slashed(name);         // 다른 LoRA 의 예약어와 같은 이름 - 폴더나 확장자로 가른다
+    };
+    const rowOf = (item, key, path, at, extra) => {
+      const strength = at && at.enabled !== false ? Number(shownStrength(at)) : NaN;
+      const weight = Number.isFinite(strength) ? Number(strength.toFixed(4)) : 1;
+      return { word: wordFor(path, key, item.name), label: tailOf(path), title: library ? library.titleOf(item) : baseName(item.name), name: item.name, folder: folderOf(item.name),
+        search: item.triggers || [], weight, note: Number.isFinite(strength) ? `창에서 ${fmtStrength(weight)}` : '', ...extra };
+    };
+    const rows = [];
+    for (const [key, members] of cards) {
+      const lead = members.slice().sort((a, b) => (b.epoch ?? Infinity) - (a.epoch ?? Infinity))[0];     // 마지막 파일
+      const keyword = members.find(item => item.keyword)?.keyword || '';
+      // 창의 그 학습 자리 - 다른 에폭을 켜 두었어도 그 강도다(서버가 그 자리에 건다)
+      const seat = seats.get(training(key).toLowerCase());
+      const row = rowOf(lead, key, key, inChain.get(lead.name) || seat, { keyword });
+      rows.push(keyword ? { ...row, word: keyword } : row);
+      if (members.length < 2) continue;
+      members.filter(item => item.epoch != null).forEach(item => rows.push(
+        rowOf(item, key, pathOf(item.name), inChain.get(item.name) || seat, { keyword: '', variant: true })));
+    }
+    return { rows, note: rows.length ? '' : (source.external && !reachable && error) || 'LoRA 파일이 없습니다. LoRA 창에서 확인해 주세요.' };
   }
 
   function libraryHtml() {
@@ -1060,6 +1129,8 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     const target = pick('.alr-target');
     if (target) target.innerHTML = targetHtml();
     paintFoot(view);
+    // 카드를 눌러 적용 줄이 늘면 격자가 내려간다 - 떠 있는 확대 그림도 새 자리로(안 그러면 새 줄을 가린다)
+    if (zoomShown && zoomTarget && zoomArea(zoomTarget)?.key !== zoomKey) showZoomNow(zoomTarget);
   }
 
   function paintFoot(view) {
@@ -1176,6 +1247,29 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     }
   }
 
+  // 외부 - 확대 그림이 뜨는 자리 = 지금 보이는 카드 격자(사용자 승인 목업 2026-12-27). 적용 목록 · 찾기 · 분류를 가리지 않는다.
+  // [히스토리] 판의 후보는 격자를 덮은 판 위라 여기에 매이지 않는다.
+  function zoomArea(target) {
+    if (!library || target.closest?.('.alr-pick')) return null;
+    const rects = ['.alr-lib', '.alr-main'].map(sel => pick(sel)?.getBoundingClientRect?.()).filter(Boolean);
+    if (!rects.length) return null;
+    const area = {
+      left: Math.max(0, ...rects.map(r => r.left)), top: Math.max(0, ...rects.map(r => r.top)),
+      right: Math.min(win.innerWidth || Infinity, ...rects.map(r => r.right)),
+      bottom: Math.min(win.innerHeight || Infinity, ...rects.map(r => r.bottom)),
+    };
+    return { ...area, key: [area.left, area.top, area.right, area.bottom].map(Math.round).join() };
+  }
+
+  function showZoomNow(target) {
+    const within = zoomArea(target);
+    zoomKey = within?.key;
+    // 그림을 받은 뒤에 그리는 것은 확대 보기(리모컨 showZoom)가 한다 - 걷으면(zoom.hide) 받는 중인 것도 버린다
+    zoom.show?.(target, { src: target.getAttribute('data-lora-zoom'), title: target.getAttribute('data-lora-zoom-title') || '',
+      note: target.getAttribute('data-lora-zoom-note') || '', ...(within ? { within } : {}) },
+    (library ? target : shell?.el || popup).getBoundingClientRect());
+  }
+
   // PNG 칸 · 후보 칸에 올리면 크게(리모컨 확대 보기 그대로) - 관리형은 창 옆, 외부는 올린 칸 바로 옆(사용자 지시 2026-12-23). 손가락은 hover 가 없다 - 누를 칸을 가린다.
   function onZoomOver(event) {
     if (event.pointerType === 'touch' || broker?.isDragging?.() || library?.menuOpen()) return;
@@ -1187,9 +1281,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     zoomTimer = win.setTimeout?.(() => {
       if (zoomTarget !== target || !popup?.contains?.(target)) return;
       zoomShown = true;
-      // 그림을 받은 뒤에 그리는 것은 확대 보기(리모컨 showZoom)가 한다 - 걷으면(zoom.hide) 받는 중인 것도 버린다
-      zoom.show?.(target, { src: target.getAttribute('data-lora-zoom'), title: target.getAttribute('data-lora-zoom-title') || '',
-        note: target.getAttribute('data-lora-zoom-note') || '' }, (library ? target : shell?.el || popup).getBoundingClientRect());
+      showZoomNow(target);
     }, ZOOM_DELAY_MS);
   }
 
@@ -1277,6 +1369,8 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     el.addEventListener('input', onInput);
     el.addEventListener('dblclick', onDblClick);
     el.addEventListener('wheel', onWheel, { passive: false });
+    // [−] [+] 를 눌러도 칸의 초점을 빼앗지 않는다 - 적던 값이 먼저 저장되며 줄이 새로 그려져 누름이 사라진다
+    el.addEventListener('mousedown', event => { if (event.target?.closest?.('[data-lora-nudge]')) event.preventDefault?.(); });
     el.addEventListener('pointerdown', event => {
       if (event.target?.closest?.('[data-lora-slider]')) { dragging = true; dragPointer = event.pointerId ?? null; }
     });
@@ -1405,6 +1499,13 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
       return;
     }
     if (busy) return;
+    const nudge = event.target.closest('[data-lora-nudge]');
+    if (nudge) {
+      const [index, sign] = nudge.getAttribute('data-lora-nudge').split(':').map(Number);
+      keepTyped(index);
+      bump(nudge, index, sign * FINE_STEP);
+      return;
+    }
     const history = event.target.closest('[data-lora-history]');
     if (history) { openPicker(history.getAttribute('data-lora-history')); return; }
     const picked = event.target.closest('[data-lora-pickhist]');
@@ -1503,12 +1604,29 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     const control = event.target.closest('[data-lora-slider], [data-lora-w]');
     if (!control || busy || control.disabled) return;
     const index = Number(control.getAttribute('data-lora-slider') ?? control.getAttribute('data-lora-w'));
+    if (!chain[index]) return;
+    event.preventDefault?.();      // 휠이 강도 위에 있으면 목록 · 입력칸을 굴리지 않는다
+    bump(control, index, (event.shiftKey ? 0.25 : STEP) * (event.deltaY < 0 ? 1 : -1));
+  }
+
+  // 다른 줄의 칸에 적던 강도 - 단추가 초점을 빼앗지 않아 change 가 오지 않는다. 이번 저장에 함께 싣는다(Codex 12-27).
+  function keepTyped(index) {
+    const box = document.activeElement;
+    const at = box?.getAttribute?.('data-lora-w');
+    const item = at == null || Number(at) === index ? null : chain[Number(at)];
+    const value = Number(box?.value);
+    if (!item || box.value === '' || !(value >= STRENGTH_MIN && value <= STRENGTH_MAX)) return;
+    const typed = Math.round(value * 100) / 100;
+    if (typed !== Number(shownStrength(item))) wheelEdits.set(item.name, typed);
+  }
+
+  // 휠 · [−] [+] - 보이는 값에서 delta 만큼. 연달아 누르는 동안은 모아 두었다가 멈추면 한 번 저장한다.
+  function bump(control, index, delta) {
     const item = chain[index];
     if (!item) return;
-    event.preventDefault?.();      // 휠이 강도 위에 있으면 목록 · 입력칸을 굴리지 않는다
-    const shown = wheelEdits.has(item.name) ? wheelEdits.get(item.name)
-      : Number(control.parentElement?.querySelector?.('[data-lora-w]')?.value ?? item.strength);
-    const delta = (event.shiftKey ? 0.25 : STEP) * (event.deltaY < 0 ? 1 : -1);
+    const box = control.parentElement?.querySelector?.('[data-lora-w]');
+    const typing = box && box === document.activeElement && box.value !== '';   // 적던 값이 모아 둔 값보다 나중이다
+    const shown = wheelEdits.has(item.name) && !typing ? wheelEdits.get(item.name) : Number(box?.value ?? item.strength);
     const value = Math.min(STRENGTH_MAX, Math.max(STRENGTH_MIN, Math.round(((Number.isFinite(shown) ? shown : 1) + delta) * 100) / 100));
     showStrength(control, value);
     wheelEdits.set(item.name, value);
@@ -1678,5 +1796,5 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     ensureStyle();
   }
 
-  return { init, setMode, refresh, isManaged, open, close, toggle, isOpen, paintBadge, loraKeywords, sync };
+  return { init, setMode, refresh, isManaged, open, close, toggle, isOpen, paintBadge, loraWords, sync };
 }

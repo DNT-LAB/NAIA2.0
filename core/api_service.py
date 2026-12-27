@@ -722,6 +722,7 @@ class APIService:
             new_mode, new_wf = "eps", "checkpoint"
         elif current == "eps":
             new_mode, new_wf = "anima", "unet"
+            params[comfyui_loras.OFF_KEY] = True     # 원래 LoRA 를 걸지 않는 요청이다 - 자동 전환이 켜지 않는다
         else:
             # v_prediction 등은 스왑 대상 아님(요청 스펙: EPS↔ANIMA만).
             return None
@@ -793,7 +794,8 @@ class APIService:
                 워커 스레드에서 호출되므로 스레드 안전하게 처리해야 함
         """
         restore_network_tokens = None
-        if parameters.get('api_mode') == 'WEBUI' and isinstance(parameters.get('input'), str):
+        # COMFYUI 도(12-27) - `<lora:이름:강도>` 의 이름에 든 쉼표 · 주석 기호를 정리가 자르지 않게. 읽는 곳은 prompt_loras.py
+        if parameters.get('api_mode') in ('WEBUI', 'COMFYUI') and isinstance(parameters.get('input'), str):
             parameters['input'], restore_network_tokens = protect_webui_tokens(parameters['input'])
         # E621 template lines are separators. Keep other ingress cleanup unchanged.
         if parameters.get("_remote_queue_source") == "E621":

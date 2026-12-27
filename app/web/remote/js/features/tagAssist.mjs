@@ -68,44 +68,95 @@ export function canSelectAutocompleteRow(row, {manual = false} = {}) {
   return policy === 'default' || policy === 'insert';
 }
 
-// LoRA 예약어(사용자 지정 2026-09-30) - 프롬프트에 `<` 없이 lora:예약어:강도 로 적어 관리형 ANIMA 에서 LoRA 를 켠다
-// (서버 core/anima_engine/prompt_loras.py 가 읽는다). 후보는 예약어를 정한 LoRA 만 - 정하는 곳은 LoRA 창의 카드.
-// 예약어가 같은 것 > 앞부분이 같은 것 > 들어 있는 것 > LoRA 이름에 든 것. 하나도 없으면 안내 한 줄(고를 수 없다).
-export function loraKeywordRows(query, keywords) {
-  const list = Array.isArray(keywords) ? keywords : [];
-  if (!list.length) {
-    return [{tag: '', _wc_type: 'lora_status', cat: '',
-      desc: '예약어를 정한 LoRA 가 없습니다 - LoRA 창의 카드에서 [+ 예약어]'}];
+// LoRA 부르기 - `<lora:` 와 `lora:` 어느 쪽으로 쳐도 같은 후보가 뜨고, 고르면 `<lora:이름:강도>` 가 된다(사용자 결정 12-27).
+// 서버는 core/anima_engine/prompt_loras.py 가 읽고(COMFYUI · ANIMA), WEBUI 는 Forge 가 읽는다. 목록은 LoRA 창이 준다
+// ({rows: [{word, label, title, keyword, folder, weight, note, search, variant}], note}) - LoRA 를 걸 수 없는 상태면 null.
+const LORA_ROWS_MAX = 60;
+
+// 캐럿이 있는 LoRA 표기. stage 1 = `<` ~ `<lora`(여는 중) · 2 = 이름을 치는 중 · 0 = 강도 위(후보를 닫는다). 없으면 null.
+// 쉼표 조각(getActiveTokenInfo)으로 재지 않는다 - 이름에 쉼표가 들 수 있고, 가중치 묶음 안에도 쓴다.
+export function loraTokenAt(value, caret) {
+  const text = String(value || '');
+  const pos = Number.isInteger(caret) ? caret : text.length;
+  const head = text.slice(0, pos);
+  const tail = text.slice(pos);
+  const angle = /<([^<>\n|]*)$/.exec(head);
+  if (angle) {
+    const start = angle.index;
+    const typed = angle[1].toLowerCase();
+    if (typed.length < 5 && 'lora:'.startsWith(typed)) {
+      // `>_<` · `:<` 같은 표정 태그의 끝, 이미 있는 `<a|b>` 의 머리에서는 뜨지 않는다
+      const opens = start === 0 || /[\s,(\[{>]/.test(text[start - 1]);
+      return opens && !/^[^\s,)\]}<]/.test(tail) ? {stage: 1, start, end: pos, query: typed, weight: ''} : null;
+    }
+    // 앞 조각의 표정 태그(`>_<, lora:ink` · `<3, lora:ink`)는 LoRA 의 `<` 가 아니다 - 아래의 `lora:` 를 마저 본다
+    if (!typed.startsWith('lora:')) return typed.includes(',') ? loraBareAt(text, pos) : null;
+    const name = angle[1].slice(5);
+    if (name.includes(':')) return {stage: 0, start, end: pos, query: '', weight: ''};
+    // 닫힌 표기를 고치는 중이면 `>` 까지, 아니면 이름 글자까지만 바꾼다 - 뒤의 태그를 삼키지 않게
+    // (쉼표가 든 이름도 닫는 `>` 까지 통째로. ` >_<` 의 `>` 는 닫는 꺾쇠가 아니다)
+    const closed = /^[^<>:,\n|]*(?::([^<>,\n|]*))?(?:(?<!\s)>|>(?=[\s,)\]}<]|$))/.exec(tail)
+      || /^[^<>:\n|]*(?<!\s)>(?=[\s,)\]}<]|$)/.exec(tail)
+      || /^[^<>:\n|]*:[^\S\n]*([+-]?(?:\d+(?:\.\d*)?|\.\d+))[^\S\n]*>/.exec(tail);
+    const open = closed || loraOpenTail(tail);
+    return {stage: 2, start, end: pos + open[0].length, query: name.trim(), weight: loraWeight(open[1])};
   }
+  return loraBareAt(text, pos);
+}
+
+function loraBareAt(text, pos) {
+  const head = text.slice(0, pos);
+  const tail = text.slice(pos);
+  const bare = /(?:^|[,\n([{]|&connect:)[^\S\n]*(lora:([^,\n<>|()[\]{}]*))$/i.exec(head);
+  if (!bare) return null;
+  const start = pos - bare[1].length;
+  if (bare[2].includes(':')) return {stage: 0, start, end: pos, query: '', weight: ''};
+  const rest = loraOpenTail(tail);
+  return {stage: 2, start, end: pos + rest[0].length, query: bare[2].trim(), weight: loraWeight(rest[1])};
+}
+
+// 캐럿 뒤의 남은 이름 글자와 `:강도`. 묶음의 가중치(`(a, lora:wc|:1.2)`)는 LoRA 강도가 아니다 - 건드리지 않는다.
+function loraOpenTail(tail) {
+  return /^[\p{L}\p{N}_.\-/]*(?:(?:[^\S\n]*:[^\S\n]*([+-]?(?:\d+(?:\.\d*)?|\.\d+))|:(?=[^\S\n]*(?:[,\n]|$)))(?![^\S\n]*[\d.)\]}]))?/u.exec(tail);
+}
+
+function loraWeight(raw) {
+  const text = String(raw || '').trim();
+  if (!text || !Number.isFinite(Number(text))) return '';
+  const short = String(Number(text));
+  return short.includes('e') ? text : short;       // 1e-7 은 서버가 읽지 않는 표기다
+}
+
+// 예약어가 같은 것 > 이름이 같은 것 > 앞부분이 같은 것 > 들어 있는 것 > 제목 · 폴더 · 트리거에 든 것. 에폭 파일(variant)은 학습 이름으로 못 찾을
+// 때만 나온다(`redt100_v10-0`) - 처음부터 다 늘어놓으면 같은 학습이 목록을 채운다.
+export function loraRows(query, words) {
+  const list = Array.isArray(words?.rows) ? words.rows : [];
+  if (!list.length) return [{tag: '', _wc_type: 'lora_status', cat: '', desc: words?.note || 'LoRA 파일이 없습니다.'}];
   const q = String(query || '').trim().toLowerCase();
   const rank = row => {
-    const kw = String(row.keyword || '').toLowerCase();
-    if (!q || kw === q) return 0;
-    if (kw.startsWith(q)) return 1;
-    if (kw.includes(q)) return 2;
-    return String(row.name || '').toLowerCase().includes(q) ? 3 : -1;
+    const names = [row.word, row.keyword, row.label].filter(Boolean).map(name => String(name).toLowerCase());
+    if (!q || String(row.keyword || '').toLowerCase() === q) return 0;           // 서버도 예약어를 먼저 본다
+    const path = String(row.name || '').replace(/\\/g, '/').replace(/\.[a-z0-9]+$/i, '').toLowerCase();
+    if (names.includes(q) || path === q.replace(/\\/g, '/')) return 1;                // 폴더까지 적은 것도 같은 이름이다
+    if (names.some(name => name.startsWith(q))) return 2;
+    if (names.some(name => name.includes(q))) return 3;
+    return [row.title, row.name, ...(row.search || [])].some(text => String(text || '').toLowerCase().includes(q)) ? 4 : -1;
   };
-  return list.map(row => ({row, r: rank(row)})).filter(x => x.r >= 0)
-    .sort((a, b) => a.r - b.r || String(a.row.keyword).localeCompare(String(b.row.keyword)))
-    .map(({row}) => ({tag: row.keyword, _wc_type: 'lora_keyword', group: row.folder || '', desc: row.label || row.name || '',
-      cat: '', loraName: row.name}));
+  const found = variant => list.filter(row => Boolean(row.variant) === variant)
+    .map(row => ({row, r: rank(row)})).filter(x => x.r >= 0)
+    .sort((a, b) => a.r - b.r || String(a.row.label).localeCompare(String(b.row.label), undefined, {numeric: true}));
+  let hits = found(false);
+  if (!hits.length) hits = found(true);
+  else if (q) hits = [...hits.filter(x => x.r === 0), ...found(true).filter(x => x.r === 1), ...hits.filter(x => x.r > 0)];   // 에폭까지 다 적었으면 그 파일(예약어 다음)
+  return hits.slice(0, LORA_ROWS_MAX).map(({row}) => ({tag: row.word, _wc_type: 'lora_keyword', cat: '', label: row.label,
+    group: [row.keyword ? `예약어 ${row.keyword}` : '', row.title && row.title !== row.label ? row.title : '', row.folder]
+      .filter(Boolean).join(' · '),
+    desc: row.note || '', weight: row.weight}));
 }
 
-// lora:예약어[:강도] 조각의 자리 - 예약어는 첫 콜론 뒤, 강도는 둘째 콜론 뒤. 태그 자리(tokenCoreSpan)는 쓰지 않는다:
-// 숫자 예약어(lora:123)의 `:123` 을 가중치로 벗겨 lora: 갈래에 못 들어갔다(Codex 09-30). 조각 모양이 아니면 null.
-export function loraTokenParts(raw) {
-  const text = String(raw || '');
-  const lead = text.length - text.trimStart().length;
-  const m = /^(lora:)([^:,\s]*)(\s*:[^,]*)?\s*$/i.exec(text.slice(lead));
-  if (!m) return null;
-  const kwStart = lead + m[1].length;
-  return {start: lead, kwStart, kwEnd: kwStart + m[2].length, keyword: m[2], hasWeight: m[3] !== undefined};
-}
-
-// 고른 예약어로 갈아 끼울 글(lora:부터 예약어 끝까지를 바꾼다) - 조각에 둘째 콜론(강도)이 이미 있으면 그대로 두고,
-// 없을 때만 :1.0 을 붙인다
-export function loraKeywordInsertion(parts, keyword) {
-  return parts && parts.hasWeight ? `lora:${keyword}` : `lora:${keyword}:1.0`;
+// 이미 적어 둔 강도가 있으면 그것을, 없으면 LoRA 창의 값(창에서 켜지 않았으면 1)을 쓴다
+export function loraInsertion(token, row) {
+  return `<lora:${row.tag}:${token.weight || String(row.weight ?? 1)}>`;
 }
 
 export function firstDefaultAutocompleteIndexForRows(rows = []) {
@@ -237,7 +288,7 @@ export function createTagAssistController({
   getSlashCommands = null,       // app.js 가 주입하는 명령 레지스트리(호출 시점에 읽는다)
   getEventPresetPanel,
   // LoRA 예약어 목록([{keyword, name, label, folder}]) - 관리형 ANIMA 가 아니면 null. app.js 가 LoRA 창에서 읽어 준다.
-  getLoraKeywords = null,
+  getLoraWords = null,
   // 태그 정보 툴팁(캐럿 위 태그 설명 + RELATED)을 억제할지 묻는 훅. Interactive 편집 팝업처럼
   // 화면을 이미 점유한 UI 위에 큰 툴팁이 겹치면 방해가 된다. 자동완성 드롭다운은 영향 없다.
   isTagInfoSuppressed = () => false,
@@ -2235,13 +2286,26 @@ export function createTagAssistController({
     renderAutocomplete();
   }
 
-  function readLoraKeywords() {
+  function readLoraWords() {
     try {
-      const list = typeof getLoraKeywords === 'function' ? getLoraKeywords() : null;
-      return Array.isArray(list) ? list : null;
+      const words = typeof getLoraWords === 'function' ? getLoraWords() : null;
+      return words && Array.isArray(words.rows) ? words : null;
     } catch (_) {
       return null;
     }
+  }
+
+  const isLoraRow = row => String(row?._wc_type || '').startsWith('lora_');
+
+  /** LoRA 목록이 새로 왔다(WEBUI) - LoRA 후보가 떠 있으면 다시 그린다. 고르던 줄은 그대로 둔다. */
+  function refreshLoraRows() {
+    if (!acMode || !acResults.some(isLoraRow)) return;
+    const waited = acResults.some(row => row._wc_type === 'lora_status');
+    const at = acResults[acSel]?.tag;
+    scheduleAutocomplete({force: true});
+    if (waited || !acMode) return;
+    const again = at ? acResults.findIndex(row => row.tag === at) : -1;      // 고르던 줄이 없어졌으면 다른 것을 대신 고르지 않는다
+    if (again !== acSel) { acSel = again; renderAutocomplete(); }
   }
 
   /** `ref:` 를 풀지 않는 칸 - 네거티브 칸들(메인 · 세션 · 하이레스 · 벤치 · 캐릭터 네거티브). */
@@ -2259,23 +2323,30 @@ export function createTagAssistController({
     }
     const info = options.info || getActiveTokenInfo(target);
     const allowTriggers = target !== negEdit;
-    // lora:예약어 - 목록은 이미 손에 있다(서버에 묻지 않는다). 캐럿이 예약어 자리를 벗어나면(강도 위) 닫는다.
-    const loraParts = info && allowTriggers && /^\s*lora:/i.test(info.raw) ? loraTokenParts(info.raw) : null;
-    const loraKeywords = loraParts ? readLoraKeywords() : null;
-    if (loraKeywords) {
+    // LoRA 부르기 - 목록은 이미 손에 있다(서버에 묻지 않는다). 네거티브 · 검색 칸에서는 안 뜬다.
+    const lora = isRefBlockedField(target) || target?._acExplicitSelect ? null : loraTokenAt(target?.value, target?.selectionStart);
+    // 다 적은 `<lora:..>` 의 바로 뒤도 태그를 치는 중이 아니다 - 그 글자로 태그를 찾지 않는다
+    const loraDone = !lora && info && /^<lora:[^<>\n]*>$/i.test(String(info.raw).trim());
+    const loraWords = lora || loraDone ? readLoraWords() : null;
+    if (loraWords) {
       window.clearTimeout(acTimer);
       clearAutocompleteTranslationTimer();
-      const caret = Number.isInteger(target?.selectionStart) ? target.selectionStart - info.start : loraParts.kwEnd;
-      const onKeyword = caret >= loraParts.kwStart && caret <= loraParts.kwEnd;
-      const rows = onKeyword ? loraKeywordRows(loraParts.keyword, loraKeywords) : [];
-      if (!rows.length) { hideAutocomplete(); return; }
-      lastAcQuery = info.stripped;
-      acResults = rows;
-      acSel = firstDefaultAutocompleteIndex(acResults);
-      acMode = true;
-      renderAutocomplete();
-      return;
+      const rows = !lora || !lora.stage ? []
+        : (lora.stage === 1 ? [{tag: '<lora:', _wc_type: 'lora_open', cat: '', group: 'LoRA 넣기', desc: ''}] : loraRows(lora.query, loraWords));
+      // 닫지 않은 `<lora:이름, 다음 태그` 에서는 평소 태그 자동완성을 막지 않는다
+      if (rows.length || !lora?.query.includes(',')) {
+        if (!rows.length) { hideAutocomplete(); return; }
+        lastAcQuery = `<lora:${lora.query}`;
+        acResults = rows;
+        // `<` 하나만 친 때는 미리 고르지 않는다 - `<a|b>` 를 쓰거나 줄을 바꾸려던 Enter 에 `<lora:` 가 들어간다
+        acSel = lora.stage === 1 && !lora.query ? -1 : firstDefaultAutocompleteIndex(acResults);
+        acMode = true;
+        renderAutocomplete();
+        return;
+      }
     }
+    // LoRA 자리를 벗어났다 - 다른 후보가 오기 전에 Tab 을 누르면 앞의 LoRA 후보가 뒤에 붙인 태그를 지웠다(Codex 12-27)
+    if (acMode && acResults.some(isLoraRow)) hideAutocomplete();
     const isChunkTrigger = !!(info && allowTriggers && info.stripped.startsWith('$'));
     const isVibeClusterTrigger = !!(info && allowTriggers && info.stripped.toLowerCase().startsWith('vibe:'));
     const isPresetTrigger = !!(info && allowTriggers && info.stripped.toLowerCase().startsWith('preset:'));
@@ -3246,7 +3317,7 @@ export function createTagAssistController({
       const sel = i === acSel ? ' selected' : '';
       const wcType = r._wc_type;
       const tagColor = wcType ? catStyle(wcType) : catStyle(r.cat);
-      const prefix = REF_AC_TYPES.has(wcType) ? 'ref:' : (wcType === 'wildcard' ? '__' : (wcType === 'wildcard_master' ? '$' : (wcType === 'vibe_cluster' ? 'vibe:' : (wcType === 'chunk' || wcType === 'chunk_group' ? '$' : (wcType === 'slash' ? '/' : (wcType === 'lora_keyword' ? 'lora:' : ''))))));
+      const prefix = REF_AC_TYPES.has(wcType) ? 'ref:' : (wcType === 'wildcard' ? '__' : (wcType === 'wildcard_master' ? '$' : (wcType === 'vibe_cluster' ? 'vibe:' : (wcType === 'chunk' || wcType === 'chunk_group' ? '$' : (wcType === 'slash' ? '/' : '')))));
       // 슬래시 선택지(slash_choice)는 접두가 없다 - 위 표에서 '' 로 떨어진다.
       const suffix = wcType === 'wildcard' ? '__' : (wcType === 'chunk_group' || wcType === 'ref_folder' ? ':' : '');
       const itemClass = (chunkMode ? ' chunk-ac-item' : '') + (r.ref_variant ? ' ref-ac-variant' : '');
@@ -3254,7 +3325,7 @@ export function createTagAssistController({
         ? (r.tag || r.label || r.prompt || r.value || '')
         : (wcType === 'preset_status' || wcType === 'lora_status' ? (r.desc || r.tag || '')
           // `ref:분류:` 다음의 폴더 · 그림 줄은 콜론 뒤만(서버가 label 을 준다 · 사용자 2026-11-25)
-          : (REF_AC_TYPES.has(wcType) && r.label ? r.label : prefix + r.tag + suffix));
+          : ((REF_AC_TYPES.has(wcType) || wcType === 'lora_keyword') && r.label ? r.label : prefix + r.tag + suffix));
       const metaText = wcType === 'chunk'
         ? (r.group || '')
         : (wcType === 'lora_status' ? '' : (wcType ? (r.desc || '') : fmtCount(r.count)));
@@ -3370,14 +3441,27 @@ export function createTagAssistController({
     const target = acTarget || promptEdit;
     if (isImeComposing(target)) return;
     if (r._wc_type === 'slash' || r._wc_type === 'slash_choice' || r._wc_type === 'slash_arg') { runSlashCommand(r); return; }
-    const info = getActiveTokenInfo(target);
-    if (!info) return;
-    if (r._wc_type === 'lora_keyword') {
-      const parts = loraTokenParts(info.raw);
-      if (parts) swapToken(target, {...info, coreStart: parts.start, coreEnd: parts.kwEnd}, loraKeywordInsertion(parts, r.tag));
+    if (r._wc_type === 'lora_open' || r._wc_type === 'lora_keyword') {
+      const opening = r._wc_type === 'lora_open';
+      const token = loraTokenAt(target.value, target.selectionStart);
+      // 후보를 띄운 뒤 글 · 목록 · 모드가 바뀌었을 수 있다 - 지금 것으로 다시 본다
+      const words = readLoraWords();
+      const row = !words || !token || `<lora:${token.query}` !== lastAcQuery ? null
+        : opening ? r : loraRows(token.query, words).find(item => item.tag === r.tag);
+      if (row && token.stage === (opening ? 1 : 2)) {
+        const raw = target.value.slice(token.start, token.end);
+        swapToken(target, {raw, stripped: raw, start: token.start, end: token.end, coreStart: 0, coreEnd: raw.length},
+          opening ? '<lora:' : loraInsertion(token, row));
+      }
       hideAutocomplete();
+      const dismissed = acDismissSeq;
+      if (opening) window.setTimeout(() => {      // 그사이 칸을 닫았거나 다른 칸으로 갔으면 열지 않는다
+        if (dismissed === acDismissSeq && document.activeElement === target) scheduleAutocomplete({force: true, target});
+      }, 0);
       return;
     }
+    const info = getActiveTokenInfo(target);
+    if (!info) return;
     let newTag = r.tag;
     if (r._wc_type === 'wildcard_master') {
       // 종속 1단계: master 선택 → __$master: 삽입 후 2단계(slave) 자동완성 트리거
@@ -4394,6 +4478,7 @@ export function createTagAssistController({
     bindTagAssist,
     dismissFor,
     refreshAutocompleteSetting,
+    refreshLoraRows,
     openSlashCommandByName,
     bindTagChipInfoHover,
     lookupPromptInfoTag,

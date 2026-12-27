@@ -865,7 +865,7 @@ class HeadlessGenerationService:
             processor = WildcardProcessor(wildcard_manager)
 
             restore_network_tokens = None
-            if params.get("api_mode", getattr(self.context, "current_api_mode", "")) == "WEBUI":
+            if params.get("api_mode", getattr(self.context, "current_api_mode", "")) in ("WEBUI", "COMFYUI"):
                 from core.webui_prompt_tokens import protect_webui_tokens
                 text, restore_network_tokens = protect_webui_tokens(text)
             negative = str(params.get("negative_prompt") or "")

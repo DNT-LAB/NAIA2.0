@@ -34,6 +34,9 @@ import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
 // ⚠️ 모든 곳이 **같은 주소**로 불러야 중개자가 하나다(계약 시험이 대조).
 import {dragBrokerFor} from './dragBroker.mjs?v=20260919-strip';
 
+const ZOOM_WITHIN_WIDTH = 200;   // 정해 준 자리 안에만 띄우는 확대 보기의 너비(그 밖은 style.css .rctl-zoom 320px)
+const ZOOM_WITHIN_MIN = 72;
+
 export function createRemoteController({
   document: doc,
   window: win = (typeof window !== 'undefined' ? window : null),
@@ -277,6 +280,26 @@ export function createRemoteController({
     box.style.top = `${spot.y}px`;
   }
 
+  /** `area`(화면 좌표) **안에만** 띄운다 - 올린 칸 옆, 넘치면 반대쪽. 자리가 좁으면 그림을 줄이고, 줄여서 올린 칸보다
+   *  크지 않으면 크게 보는 뜻이 없으므로 띄우지 않는다(false). 외부 LoRA 창 - 그 위의 적용 목록 · 찾기를 가리지 않는다. */
+  function placeWithin(box, card, area, ratio) {
+    const cap = box.querySelector('.rctl-zoom-cap');
+    let width = Math.min(ZOOM_WITHIN_WIDTH, area.right - area.left);
+    box.style.width = `${width}px`;
+    const roomForImage = area.bottom - area.top - (cap?.offsetHeight || 0) - 2;
+    width = Math.floor(Math.min(width, roomForImage / ratio));
+    if (width < ZOOM_WITHIN_MIN || width <= card.width) return false;
+    box.style.width = `${width}px`;
+    const img = box.querySelector('img');
+    if (img) img.style.maxHeight = 'none';
+    const height = box.getBoundingClientRect().height;
+    const right = card.right + 8;
+    const left = right + width <= area.right ? right : card.left - width - 8;
+    box.style.left = `${Math.round(Math.max(area.left, left))}px`;
+    box.style.top = `${Math.round(Math.max(area.top, Math.min(card.top, area.bottom - height)))}px`;
+    return true;
+  }
+
   function showZoom(target, info, anchorRect = null) {
     // ⚠️ **그림을 받은 뒤에 그린다.** 받기 전에 그리면 그림 없는 낮은 상자로 자리를 잡고, 그림이 오면 상자가 자라
     //    화면 아래로 삐져나갔다(처음 올린 칸 - 라이브 09-29 LoRA 창에서 아래 11px). 격자 · 조합 저장 후보 · 그룹 창 ·
@@ -293,7 +316,13 @@ export function createRemoteController({
         + `<div class="rctl-zoom-cap"><b>${escHtml(info.title || '')}</b>`
         + (info.note ? `<span>${escHtml(info.note)}</span>` : '') + '</div>';
       box.hidden = false;
+      box.style.width = '';
       const cardRect = target.getBoundingClientRect();
+      if (info.within) {
+        const ratio = probe?.naturalWidth ? probe.naturalHeight / probe.naturalWidth : 1;
+        box.hidden = !placeWithin(box, cardRect, info.within, ratio);
+        return;
+      }
       const boxRect = box.getBoundingClientRect();
       // 세로는 올린 칸에 맞춘다. 가로 기준은 호출자가 정한다 - 격자 칸은 **창** 기준
       // (믹스 판 위에 그대로 덮는다), 믹스 블럭은 **믹스 판** 기준(그 옆으로 비킨다).
@@ -301,8 +330,9 @@ export function createRemoteController({
                   cardRect.top + cardRect.height / 2 - boxRect.height / 2);
     };
     const Picture = win?.Image;
+    let probe = null;
     if (!info.src || typeof Picture !== 'function') { draw(); return; }
-    const probe = new Picture();
+    probe = new Picture();
     probe.onload = draw;
     probe.onerror = draw;          // 못 받은 그림도 상자는 띄운다(예전처럼) - 칸을 올렸는데 아무것도 안 뜨면 고장처럼 보인다
     probe.src = info.src;

@@ -8,7 +8,7 @@ from pathlib import Path
 from .manifest import MANAGED_CREDENTIAL, MODELS
 from .profile import SAMPLERS, SCHEDULERS, SLOTS, compile_graph, resolve_sampling, validate_request_slots
 from .runtime import INSTALLING, REGISTRY_LOCK, ManagedEngineError, get_runtime
-from .prompt_loras import PromptLoraError, extract_prompt_loras, merge_prompt_loras
+from .prompt_loras import PromptLoraError, extract_prompt_loras, merge_prompt_loras, place_prompt_loras, words_of
 from .settings import load_settings, lora_catalog, lora_keyword_map, quick_receipt, unet_catalog, verified_hash
 
 
@@ -91,14 +91,16 @@ def prepare_managed_request(context, params):
     settings = load_settings(save_root_of(context))
     catalog = {x["name"]: x for x in lora_catalog(settings)}
     chain = copy.deepcopy(params.get("_anima_lora_chain", settings.lora_chain))
-    # 프롬프트의 lora:예약어:강도(09-30) - 와일드카드가 다 풀린 글에서. 원문(input)은 그대로 두고 엔진 글에서만 뺀다.
+    # 프롬프트의 <lora:이름:강도> · lora:이름:강도(09-30 · 12-27) - 와일드카드가 다 풀린 글에서. 원문(input)은 그대로 두고 엔진 글에서만 뺀다.
     try:
         queued = params.get("_anima_lora_keywords")
         keywords = queued if isinstance(queued, dict) else lora_keyword_map(settings)
-        text, prompt_loras = extract_prompt_loras(params.get("input"), keywords)
+        text, prompt_loras = extract_prompt_loras(params.get("input"), keywords, catalog)
+        words = words_of(params.get("input"), prompt_loras)
     except PromptLoraError as exc:
         raise ManagedEngineError(exc.code, exc.message, exc.token) from None
-    chain = merge_prompt_loras(chain, prompt_loras)
+    # 관리형의 예약어는 파일 하나에 붙는다 - 창에서 다른 에폭을 켜 두었어도 그 파일이다
+    chain = merge_prompt_loras(*place_prompt_loras(chain, prompt_loras, words, fixed=keywords))
     for item in chain:
         if not item.get("enabled", True):
             continue

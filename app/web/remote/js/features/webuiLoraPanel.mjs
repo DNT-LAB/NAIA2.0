@@ -65,7 +65,7 @@ export function insertToken(text, name, strength) {
   return text + separator + `<lora:${name}:${strength}>`;
 }
 
-export function createWebuiLoraPanel({document, window: win, promptEdit, showToast, zoom, onStateChange,
+export function createWebuiLoraPanel({document, window: win, promptEdit, showToast, zoom, onStateChange, onWords = () => {},
   createPanel = options => createDraggablePanel({document, window: win, ...options})}) {
   // shell = 떠 있는 창(머리줄 · 끌기 · 크기 · 접기 · 자리 기억) · popup = 그 안의 본문
   // 프롬프트 밑 강도 줄은 두지 않는다(11-21 사용자 결정) - WEBUI 는 <lora:이름:강도> 글자가 곧 상태라
@@ -74,6 +74,8 @@ export function createWebuiLoraPanel({document, window: win, promptEdit, showToa
   let entries = [], category = '', picker = null, revision = 0;
   let zoomTimer, zoomTarget, zoomShown = false;
   let writes = Promise.resolve();
+  // 자동완성이 읽는 목록 - 창을 열지 않아도 쓴다. 미리보기를 찾지 않는 가벼운 답(?names=1)이라 따로 쥔다.
+  let words = {rows: null, note: '', at: 0, asking: false}, wordsRev = 0;
   const style = document.createElement('style');
   style.textContent = STYLE;
   document.head.appendChild(style);
@@ -167,6 +169,7 @@ export function createWebuiLoraPanel({document, window: win, promptEdit, showToa
       const data = await request(refresh ? '?refresh=1' : '');
       if (seq !== revision) return;
       entries = data.available;
+      if (!data.warnings.length) { words = {rows: entries, note: '', at: Date.now(), asking: words.asking}; wordsRev++; onWords(); }
       message.textContent = data.warnings.join(' · ');
     } catch (err) {
       if (seq !== revision) return;
@@ -180,6 +183,32 @@ export function createWebuiLoraPanel({document, window: win, promptEdit, showToa
     cards();
     find('.wlr-body').inert = false;
     find('[data-reload]').disabled = false;
+  }
+
+  async function readWords() {
+    if (words.asking) return;
+    words.asking = true;
+    const rev = wordsRev;
+    let rows = null, note = '';
+    try {
+      const data = await request('?names=1');
+      if (data.warnings.length) note = data.warnings.join(' · ');
+      else rows = data.available;
+    } catch (err) { note = err.message; }
+    words.asking = false;
+    if (rev !== wordsRev) return;            // 묻는 사이 창이 더 새 목록 · 강도를 받았다
+    words = {rows: rows || (note ? null : words.rows), note, at: Date.now(), asking: false};
+    onWords();
+  }
+
+  // 태그 도우미의 LoRA 자동완성이 읽는다. WEBUI 가 아니면 null. 목록은 1분마다(못 받았으면 5초 뒤) 새로 묻고, 그동안은 쥔 것을 준다.
+  function loraWords() {
+    if (mode !== 'WEBUI') return null;
+    if (Date.now() - words.at > (words.rows ? 60000 : 5000)) void readWords();
+    if (!words.rows) return {rows: [], note: words.asking ? 'LoRA 목록을 불러오는 중입니다.' : words.note};
+    return {note: 'LoRA 파일이 없습니다.', rows: words.rows.filter(row => !/[:<>|\r\n]/.test(row.name)).map(row => ({
+      word: row.name, label: row.name, name: row.name, folder: row.folder, search: [row.alias, ...row.triggers],
+      weight: row.default_strength, note: `기본 강도 ${formatStrength(row.default_strength)}`}))};
   }
 
   function hideZoom() {
@@ -238,6 +267,9 @@ export function createWebuiLoraPanel({document, window: win, promptEdit, showToa
       try {
         const result = await request('/meta', 'PUT', {name:entry.name, [field]:value});
         entry[field] = result[field];
+        wordsRev++;
+        const word = words.rows?.find(row => row.name === entry.name);
+        if (word) word[field] = result[field];
         if (!isOpen() || entry !== byName(entry.name)) return;
         if (field === 'favorite') { folders(); cards(); }
       } finally {
@@ -365,5 +397,5 @@ export function createWebuiLoraPanel({document, window: win, promptEdit, showToa
   }
   // 런처 단추: 떠 있고 펴져 있으면 닫고, 접혀 있으면 편다.
   const toggle = () => isOpen() && !shell.isCollapsed?.() ? close() : open();
-  return {open, close, toggle, isOpen, setMode};
+  return {open, close, toggle, isOpen, setMode, loraWords};
 }

@@ -3070,7 +3070,7 @@ const naiDirectorModalReady = import('./js/features/naiDirectorModal.mjs?v=20261
 //        마지막 하나가 빠지면 닫힌다. 표시/숨김 설정을 따로 두지 않는다(규칙이 둘이면
 //        어긋난다). 지금 온보딩하는 곳은 Artists 탭 하나뿐이다. ---
 let remoteController = null;
-const remoteControllerReady = import('./js/features/remoteController.mjs?v=20261111-wide')
+const remoteControllerReady = import('./js/features/remoteController.mjs?v=20261227-within')
   .then(({createRemoteController}) => {
     remoteController = createRemoteController({document, window, showToast, escHtml});
   })
@@ -3138,11 +3138,12 @@ import('./js/features/animaSetupPanel.mjs?v=20261001-gpu-probe')
 // 관리형 여부도 이 패널이 상태를 물어 안다 — 런처는 isManaged() 로 COMFYUI 도구 대신 ANIMA 도구를 보인다.
 // 모드는 params 적용부가 setMode 로 알려 준다.
 let webuiLoraPanel = null;
-import('./js/features/webuiLoraPanel.mjs?v=20261121-review')
+import('./js/features/webuiLoraPanel.mjs?v=20261227-words3')
   .then(({createWebuiLoraPanel}) => {
     webuiLoraPanel = createWebuiLoraPanel({
       document, window, promptEdit, showToast,
       onStateChange: () => moduleLauncherControl?.updateState(),
+      onWords: () => tagAssist?.refreshLoraRows?.(),
       zoom: {
         show: (target, info, rect) => remoteController?.showZoomBeside?.(target, info, rect),
         hide: () => remoteController?.hideZoom?.(),
@@ -3154,7 +3155,7 @@ import('./js/features/webuiLoraPanel.mjs?v=20261121-review')
 let animaLoraPanel = null;
 let comfyuiLoraPanel = null;   // 외부 ComfyUI 의 LoRA(12-22) - 같은 창, 다른 목록
 // 카드 -> 적용 순서 끌어다 놓기(09-30)는 리모컨 · 그룹 창과 **같은** 끌기 중개자다 - 주소(쿼리까지)가 같아야 한 인스턴스다.
-Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261223-library8'),
+Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261227-words3'),
   import('./js/features/dragBroker.mjs?v=20260919-strip')])
   .then(([{createAnimaLoraPanel, comfyuiLoraSource}, {dragBrokerFor}]) => {
     animaLoraPanel = createAnimaLoraPanel({
@@ -17468,7 +17469,7 @@ paintTouchPlacementSetting();
 import('./js/features/refHoverCard.mjs?v=20261125-refhover')
   .then(({createRefHoverCard}) => createRefHoverCard({document, window, fetchFn: window.fetch.bind(window), escHtml}))
   .catch(error => console.warn('[refHoverCard] load failed', error));
-const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261213-tip')
+const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261227-lora')
   .then(({createTagAssistController}) => {
     tagAssist = createTagAssistController({
       document,
@@ -17492,8 +17493,9 @@ const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261213-tip')
       openTagSearch: openTagSearchAll,
       getSlashCommands: slashCommandRegistry,
       getEventPresetPanel: () => eventPresetPanel,
-      // lora: 자동완성(09-30) - 예약어를 정한 LoRA. 관리형 ANIMA · 외부 ComfyUI(기본 + ANIMA)가 아니면 null 이라 `lora:` 는 그냥 글이다.
-      getLoraKeywords: () => animaLoraPanel?.loraKeywords?.() ?? comfyuiLoraPanel?.loraKeywords?.() ?? null,
+      // LoRA 자동완성(09-30 · 12-27) - 지금 모드에서 걸 수 있는 LoRA. 관리형 ANIMA · 외부 ComfyUI(LoRA 가 걸리는 워크플로) ·
+      // WEBUI 가 아니면 null 이라 `lora:` 는 그냥 글이다.
+      getLoraWords: () => animaLoraPanel?.loraWords?.() ?? comfyuiLoraPanel?.loraWords?.() ?? webuiLoraPanel?.loraWords?.() ?? null,
       // Interactive 슬롯 편집 중에는 태그 정보 툴팁(설명 + RELATED)을 띄우지 않는다 —
       // 앵커 팝업(팔레트/썸네일) 위에 겹쳐 가린다. 자동완성 드롭다운은 그대로 동작한다.
       // Assets 신 사양의 제작 화면도 같다(사용자 지시 2026-10-11): 정보 판이 그리드를 통째로 가린다 -

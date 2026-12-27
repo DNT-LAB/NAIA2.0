@@ -108,6 +108,32 @@ class Entry:
     preview: str | None = None
 
 
+def _read_entries(base):
+    """Forge 의 LoRA 목록 -> ({이름: Entry}, 공통 폴더). 미리보기는 찾지 않는다(파일마다 요청이 여럿이라 느리다)."""
+    response = requests.get(base + "/sdapi/v1/loras", timeout=3, allow_redirects=False)
+    response.raise_for_status()
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise requests.RequestException(OFFLINE) from exc
+    if not isinstance(data, list):
+        raise requests.RequestException(OFFLINE)
+    entries = {}
+    for row in data:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]:
+            continue
+        name = row["name"]
+        entries[name] = Entry(name, row.get("alias") or "", _forge_path(row.get("path")), _triggers(row.get("metadata")))
+    return entries, _common_folder([entry.path.parent for entry in entries.values() if entry.path])
+
+
+def _folder_label(entry, root):
+    parent = entry.path.parent if entry.path else None
+    if parent and root:
+        return "" if parent == root else parent.relative_to(root).as_posix()
+    return parent.name if parent else ""
+
+
 class WebuiLoraService:
     def __init__(self, context):
         self.context = context
@@ -125,27 +151,12 @@ class WebuiLoraService:
                 self.catalogs.pop(base, None)
                 requests.post(base + "/sdapi/v1/refresh-loras", timeout=10).raise_for_status()
             if base not in self.catalogs:
-                response = requests.get(base + "/sdapi/v1/loras", timeout=3, allow_redirects=False)
-                response.raise_for_status()
-                try:
-                    data = response.json()
-                except ValueError as exc:
-                    raise requests.RequestException(OFFLINE) from exc
-                if not isinstance(data, list):
-                    raise requests.RequestException(OFFLINE)
-                entries = {}
-                for row in data:
-                    if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]:
-                        continue
-                    name = row["name"]
-                    entries[name] = Entry(name, row.get("alias") or "", _forge_path(row.get("path")),
-                                          _triggers(row.get("metadata")))
+                entries, root = _read_entries(base)
                 with ThreadPoolExecutor(max_workers=8) as pool:
                     previews = pool.map(lambda entry: _preview(base, entry.path), entries.values())
                     for entry, preview in zip(entries.values(), previews):
                         entry.preview = preview
-                parents = [entry.path.parent for entry in entries.values() if entry.path]
-                self.catalogs[base] = entries, _common_folder(parents)
+                self.catalogs[base] = entries, root
             return self.catalogs[base]
 
     def _meta(self):
@@ -167,10 +178,7 @@ class WebuiLoraService:
         meta = self._meta()
         rows = []
         for name, entry in entries.items():
-            parent = entry.path.parent if entry.path else None
-            folder = parent.name if parent else ""
-            if parent and root:
-                folder = "" if parent == root else parent.relative_to(root).as_posix()
+            folder = _folder_label(entry, root)
             try:
                 version = self._png(name).stat().st_mtime_ns
             except FileNotFoundError:
@@ -184,6 +192,17 @@ class WebuiLoraService:
                          "thumb_url": "/api/webui/loras/thumb?" + urlencode(params) if version is not None or entry.preview else "",
                          "favorite": prefs.get("favorite", False), "default_strength": prefs.get("default_strength", 0.8)})
         return {"available": rows, "warnings": []}
+
+    def names(self):
+        """프롬프트 자동완성용 - 미리보기 없이 이름 · 폴더 · 트리거 · 기본 강도만. Forge 에 늘 새로 묻는다."""
+        try:
+            entries, root = _read_entries(self.base())
+        except (requests.RequestException, ValueError):
+            return {"available": [], "warnings": [OFFLINE]}
+        meta = self._meta()
+        return {"warnings": [], "available": [
+            {"name": name, "alias": entry.alias, "folder": _folder_label(entry, root), "triggers": entry.triggers,
+             "default_strength": meta.get(name, {}).get("default_strength", 0.8)} for name, entry in entries.items()]}
 
     def _entry(self, base, name):
         entries, _ = self.catalog(base)

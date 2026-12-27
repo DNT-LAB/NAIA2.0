@@ -97,8 +97,8 @@ def register_webui_routes(app, context, *, run_in_thread):
             raise HTTPException(500, "LoRA 파일 또는 폴더에 접근하지 못했습니다.")
 
     @app.get("/api/webui/loras")
-    async def loras(refresh: bool = False):
-        return await call(service.listing, refresh)
+    async def loras(refresh: bool = False, names: bool = False):
+        return await call(service.names) if names else await call(service.listing, refresh)
 
     @app.get("/api/webui/loras/thumb")
     async def lora_thumb(query: LoraThumbQuery = Query()):

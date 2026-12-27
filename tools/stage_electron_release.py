@@ -154,6 +154,8 @@ tags, an image), run its command-line tool from this folder. Do not search the f
 | how a character looks, who looks like this | `... NAIA_cli.py characters "하츠네 미쿠"` |
 | scenes, poses, tags | `... NAIA_cli.py explore "비, 우산"` (the user's own words, any language) |
 | an image | `... NAIA_cli.py generate --scene "library, reading" --character "NAME"` |
+| "리모컨 띄워줘" (a small window beside the chat; only when asked) | `... NAIA_cli.py remote` |
+| "고른 걸로 그려줘" (what they picked in it) | `... NAIA_cli.py generate --picked`; what they say besides goes into `--scene "night"` |
 | "NAIA 서버 꺼 줘" | `... NAIA_cli.py server stop` (never kill a process) |
 
 `...` is the same beginning as in the first row. Anything else: `... NAIA_cli.py --help`, then `README_RELEASE.txt`.

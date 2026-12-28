@@ -3138,7 +3138,7 @@ import('./js/features/animaSetupPanel.mjs?v=20261001-gpu-probe')
 // 관리형 여부도 이 패널이 상태를 물어 안다 — 런처는 isManaged() 로 COMFYUI 도구 대신 ANIMA 도구를 보인다.
 // 모드는 params 적용부가 setMode 로 알려 준다.
 let webuiLoraPanel = null;
-import('./js/features/webuiLoraPanel.mjs?v=20261227-words3')
+import('./js/features/webuiLoraPanel.mjs?v=20261228-previews')
   .then(({createWebuiLoraPanel}) => {
     webuiLoraPanel = createWebuiLoraPanel({
       document, window, promptEdit, showToast,

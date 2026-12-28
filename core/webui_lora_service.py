@@ -76,19 +76,17 @@ def _common_folder(parents):
 
 
 def _preview(base, path):
+    """미리보기 파일 경로 또는 None(없음). 확인하지 못했으면 RequestException - '없음' 과 다르다."""
     if path:
         stem = str(path.with_suffix(""))
         for suffix in ("", ".preview"):
             for ext, mime in IMAGE_TYPES.items():
                 candidate = f"{stem}{suffix}.{ext}"
                 # Forge serves GET. Stream only headers while discovering candidates.
-                try:
-                    with requests.get(base + THUMB, params={"filename": candidate}, stream=True,
-                                      timeout=3, allow_redirects=False) as response:
-                        if response.status_code == 200 and _image_type(response, mime):
-                            return candidate
-                except requests.RequestException:
-                    return None
+                with requests.get(base + THUMB, params={"filename": candidate}, stream=True,
+                                  timeout=3, allow_redirects=False) as response:
+                    if response.status_code == 200 and _image_type(response, mime):
+                        return candidate
     return None
 
 
@@ -106,6 +104,7 @@ class Entry:
     path: PurePath | None
     triggers: list[str]
     preview: str | None = None
+    checked: bool = False          # Forge 에 미리보기가 있는지 확인했다
 
 
 def _read_entries(base):
@@ -146,16 +145,18 @@ class WebuiLoraService:
         return APIService._normalize_webui_url(credential_for_mode(self.context, "WEBUI"))
 
     def catalog(self, base, refresh=False):
+        """목록만 읽는다. 미리보기는 파일마다 요청이 여럿이라(원격이면 십여 초) previews() 가 나중에 찾는다."""
         with self.catalog_lock:
+            before = {}
             if refresh:
-                self.catalogs.pop(base, None)
+                before, _ = self.catalogs.pop(base, ({}, None))
                 requests.post(base + "/sdapi/v1/refresh-loras", timeout=10).raise_for_status()
             if base not in self.catalogs:
                 entries, root = _read_entries(base)
-                with ThreadPoolExecutor(max_workers=8) as pool:
-                    previews = pool.map(lambda entry: _preview(base, entry.path), entries.values())
-                    for entry, preview in zip(entries.values(), previews):
-                        entry.preview = preview
+                for name, entry in entries.items():
+                    entry.checked = entry.path is None
+                    if name in before and before[name].path == entry.path:
+                        entry.preview = before[name].preview      # 다시 확인할 때까지 보던 그림을 둔다
                 self.catalogs[base] = entries, root
             return self.catalogs[base]
 
@@ -170,6 +171,37 @@ class WebuiLoraService:
         key = hashlib.sha256(name.encode("utf-8")).hexdigest()
         return self.save / "webui_lora_thumbs" / (key + ".png")
 
+    def _thumb_url(self, name, entry):
+        try:
+            version = self._png(name).stat().st_mtime_ns
+        except FileNotFoundError:
+            return "/api/webui/loras/thumb?" + urlencode({"name": name}) if entry.preview else ""
+        return "/api/webui/loras/thumb?" + urlencode({"name": name, "v": version})
+
+    @staticmethod
+    def _check_preview(base, entry):
+        if not entry.checked:
+            entry.preview = _preview(base, entry.path)
+            entry.checked = True
+
+    def previews(self, names):
+        """고른 LoRA 들의 {이름: 그림 주소 | ""}. 확인하지 못한 이름은 뺀다(다음에 다시 묻게)."""
+        base = self.base()
+        entries, _ = self.catalog(base)
+        picked = {name: entries[name] for name in names if name in entries}
+
+        def check(entry):
+            try:
+                self._check_preview(base, entry)
+            except requests.RequestException:
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            done = list(pool.map(check, picked.values()))
+        return {"previews": {name: self._thumb_url(name, entry)
+                             for (name, entry), ok in zip(picked.items(), done) if ok}}
+
     def listing(self, refresh=False):
         try:
             entries, root = self.catalog(self.base(), refresh)
@@ -179,17 +211,11 @@ class WebuiLoraService:
         rows = []
         for name, entry in entries.items():
             folder = _folder_label(entry, root)
-            try:
-                version = self._png(name).stat().st_mtime_ns
-            except FileNotFoundError:
-                version = None
-            params = {"name": name}
-            if version is not None:
-                params["v"] = version
+            saved = self._png(name).is_file()
             prefs = meta.get(name, {})
             rows.append({"name": name, "alias": entry.alias, "folder": folder, "triggers": entry.triggers,
-                         "has_forge_preview": bool(entry.preview), "has_saved_thumb": version is not None,
-                         "thumb_url": "/api/webui/loras/thumb?" + urlencode(params) if version is not None or entry.preview else "",
+                         "has_forge_preview": bool(entry.preview), "has_saved_thumb": saved,
+                         "preview_pending": not saved and not entry.checked, "thumb_url": self._thumb_url(name, entry),
                          "favorite": prefs.get("favorite", False), "default_strength": prefs.get("default_strength", 0.8)})
         return {"available": rows, "warnings": []}
 
@@ -226,6 +252,8 @@ class WebuiLoraService:
             return self._png(name).read_bytes(), "image/png"
         except FileNotFoundError:
             pass
+        if not entry.preview:
+            self._check_preview(base, entry)
         if entry.preview:
             with requests.get(base + THUMB, params={"filename": entry.preview}, timeout=5,
                               allow_redirects=False) as response:

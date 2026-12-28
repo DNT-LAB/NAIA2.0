@@ -3,6 +3,7 @@ import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
 
 const API = '/api/webui/loras';
 const FAVORITES = Symbol('favorites');
+const PREVIEW_BATCH = 8;      // 서버가 한 번에 찾는 수와 같다 - 더 묶으면 첫 그림이 늦다
 
 const STYLE = `
 .dragpanel.webui-lora-win .dragpanel-body {padding:0;gap:0;overflow:hidden}
@@ -134,16 +135,22 @@ export function createWebuiLoraPanel({document, window: win, promptEdit, showToa
       }).join('');
   }
 
-  function cards() {
-    hideZoom();
+  function visibleEntries() {
     const term = find('[type=search]').value.trim().toLowerCase();
-    const visible = entries.filter(e => (category === FAVORITES ? e.favorite
+    return entries.filter(e => (category === FAVORITES ? e.favorite
       : !category || e.folder === category || e.folder.startsWith(category + '/'))
       && [e.name, ...e.triggers].some(word => word.toLowerCase().includes(term)));
+  }
+
+  const thumbHtml = url => url ? `<img src="${esc(url)}" loading="lazy" alt="">` : 'PNG';
+
+  function cards() {
+    hideZoom();
+    const visible = visibleEntries();
     find('.wlr-cards').innerHTML = visible.map(e => {
       const name = esc(e.name), thumb = esc(e.thumb_url);
       return `<article class="wlr-card" data-name="${name}"><button class="wlr-thumb" data-picker
-          aria-label="${name} 히스토리에서 고르기" ${thumb ? `data-zoom="${thumb}"` : ''}>${thumb ? `<img src="${thumb}" loading="lazy" alt="">` : 'PNG'}</button>
+          aria-label="${name} 히스토리에서 고르기" ${thumb ? `data-zoom="${thumb}"` : ''}>${thumbHtml(e.thumb_url)}</button>
         <div class="wlr-info"><div class="wlr-top"><strong class="wlr-name" title="${name}">${name}</strong>
           <button class="wlr-star" data-star aria-pressed="${e.favorite}" aria-label="즐겨찾기">${e.favorite ? '★' : '☆'}</button></div>
         <div class="wlr-triggers">트리거 ${e.triggers.length ? e.triggers.map(t => `<span class="wlr-chip">${esc(t)}</span>`).join('') : '없음'}</div>
@@ -155,6 +162,43 @@ export function createWebuiLoraPanel({document, window: win, promptEdit, showToa
   function formatStrength(value) {
     const fixed = value.toFixed(2);
     return Number(fixed) === value ? fixed : String(value);
+  }
+
+  // 카드를 다시 그리지 않고 그림 칸만 바꾼다 - 적고 있던 강도 · 스크롤 자리를 지킨다.
+  function showThumb(entry, url) {
+    const changed = entry.thumb_url !== url;
+    entry.thumb_url = url;
+    entry.preview_pending = false;
+    if (!changed) return;
+    const card = [...find('.wlr-cards').children].find(el => el.dataset.name === entry.name);
+    const button = card?.querySelector('.wlr-thumb');
+    if (!button) return;
+    if (url) button.dataset.zoom = url; else delete button.dataset.zoom;
+    button.innerHTML = thumbHtml(url);
+  }
+
+  // 목록을 띄운 뒤 미리보기를 조금씩 찾아 채운다(원격 WebUI 면 전부에 십여 초). 지금 보이는 것부터 묻는다.
+  async function fillPreviews(seq) {
+    const status = find('.tagsearch-status'), tried = new Set();
+    const waiting = () => entries.filter(e => e.preview_pending && !tried.has(e.name));
+    for (let rest = waiting(); rest.length; rest = waiting()) {
+      status.textContent = `${entries.length}개 · 미리보기 찾는 중…`;
+      const shown = new Set(visibleEntries());
+      const names = [...rest.filter(e => shown.has(e)), ...rest.filter(e => !shown.has(e))]
+        .slice(0, PREVIEW_BATCH).map(e => e.name);
+      names.forEach(name => tried.add(name));
+      let found = {};
+      try { found = (await request('/previews', 'POST', {names})).previews; } catch { /* 아래에서 멈춘다 */ }
+      if (seq !== revision) return;
+      for (const [name, url] of Object.entries(found)) showThumb(byName(name), url);
+      if (!Object.keys(found).length) break;      // 하나도 답하지 않는다 - 끊긴 WebUI 를 계속 두드리지 않는다
+    }
+    status.textContent = entries.length + '개';
+    if (entries.some(e => e.preview_pending)) {
+      const message = find('.wlr-message');
+      message.textContent = '미리보기를 일부 확인하지 못했습니다. 창을 다시 열면 이어서 찾습니다.';
+      message.hidden = false;
+    }
   }
 
   async function load(refresh = false) {
@@ -183,6 +227,7 @@ export function createWebuiLoraPanel({document, window: win, promptEdit, showToa
     cards();
     find('.wlr-body').inert = false;
     find('[data-reload]').disabled = false;
+    void fillPreviews(seq);
   }
 
   async function readWords() {

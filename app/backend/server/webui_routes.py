@@ -21,6 +21,11 @@ class LoraName(LoraFolder):
     name: str = Field(min_length=1)
 
 
+class LoraPreviews(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    names: list[str] = Field(min_length=1, max_length=32)
+
+
 class LoraThumbQuery(LoraName):
     v: int | None = None
 
@@ -99,6 +104,10 @@ def register_webui_routes(app, context, *, run_in_thread):
     @app.get("/api/webui/loras")
     async def loras(refresh: bool = False, names: bool = False):
         return await call(service.names) if names else await call(service.listing, refresh)
+
+    @app.post("/api/webui/loras/previews")
+    async def lora_previews(body: LoraPreviews):
+        return await call(service.previews, body.names)
 
     @app.get("/api/webui/loras/thumb")
     async def lora_thumb(query: LoraThumbQuery = Query()):

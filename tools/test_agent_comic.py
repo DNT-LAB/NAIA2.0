@@ -107,6 +107,17 @@ class Guide(unittest.TestCase):
         with self.assertRaises(PlaceError):
             agent_guides.guide("poem")
 
+    def test_people_get_a_distance(self):
+        """What the guide calls 1, 2 or 3 to 4 cells apart is that far in the picture, and nobody shares a cell."""
+        lines = {found[1].strip(): found[2] for found in re.finditer(r"(?m)^    (\S.*?)\s{2,}(.*)$", agent_guides.guide("places")["text"])}
+        for start, low, high in (("hugging", .2, .2), ("talking", .4, .4), ("facing off", .6, .9), ("three", .4, .9), ("four", .4, .9)):
+            groups = [re.findall(r"\b[A-E][1-5]\b", part) for part in next(text for name, text in lines.items() if name.startswith(start)).split(";")]
+            for cells in groups:
+                points = [agent_places.place(cell) for cell in cells]
+                near = min(((a["x"] - b["x"]) ** 2 + (a["y"] - b["y"]) ** 2) ** .5 for at, a in enumerate(points) for b in points[at + 1:])
+                self.assertTrue(low - .001 <= near <= high + .001, (start, cells, near))
+        self.assertIn("2+ PEOPLE", agent_mcp.TOOLS["generate"][1]["characters"]["description"])
+
     def test_the_tools_lead_to_it(self):
         self.assertIn('["guide", "comic"]', agent_mcp.TOOLS["generate"][1]["characters"]["description"])
         self.assertEqual(agent_mcp.command("more", {"words": ["guide", "comic"]}, Path(".")), ["guide", "comic"])

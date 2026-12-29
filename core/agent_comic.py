@@ -70,11 +70,20 @@ WHAT NOVELAI CANNOT DO RELIABLY. Tell the user instead of trying again and again
 Pictures differ each time. If one panel is wrong, change the entry of that panel, not everything. Make only as many images as the user asked for.""",
     "places": """One picture, no comic. NAIA turns the words into coordinates; never work out numbers yourself.
 
-- Give a place ONLY when the user says where somebody is. Without it NovelAI arranges the picture well by itself.
-- "rumia @ left", "flandre scarlet @ right". Words: far left, left, center, right, far right, top, bottom, top left, bottom right ...
-  "left" is the left side of the picture, as the user sees it.
+- ONE person: a place only when the user says where.
+- TWO OR MORE people: ALWAYS give everybody a place, with a fitting distance between them. Think of a grid of 5 x 5 cells over the picture:
+  A to E from left to right, 1 to 5 from top to bottom, C3 is the middle. "rumia @ B3", "flandre scarlet @ D3". Choose by what they do:
+    hugging, holding hands, leaning on each other      1 cell apart    C3, D3
+    talking, walking or sitting side by side           2 cells apart   B3, D3
+    facing off, playing against each other, a chase    3 to 4 cells    A3, E3; or across the picture: A2, D4
+    three people                                       A3, C3, E3; in a narrow picture B2, C4, D2
+    four people                                        B2, D2, B4, D4
+  Who is nearer stands lower, who is farther away higher. Never two in one cell. Where the user puts somebody comes first; the others keep
+  their distance from there.
+- Words work as well: "rumia @ left", far left, center, right, far right, top, bottom, top left ... "left" is the left side of the picture, as
+  the user sees it.
 - One entry per person, one place per entry. Whoever has no place gets a free one.
-- Between people (hugging, back to back, one behind the other, holding hands) is no place: write it into scene.
+- What happens between people (hugging, back to back, holding hands, fighting) belongs into scene as well: a place alone does not say it.
 - Near or small is no place either: "close-up", "full body, in the distance" go into the entry before the @.
 - Speech: "rumia, \\"Hi!\\" @ left". A bubble somewhere else: "\\"Hi!\\" @ top right".
 - To move somebody in the last picture: ONLY "rumia @ more left" (more right, more up, more down) as characters, nothing else.

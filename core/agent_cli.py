@@ -25,6 +25,7 @@ Which command for which question:
   how many posts have these tags                                                   search "tag, tag"
   ideas for an outfit, pose, expression, background                                preset-sets search <word> --kind outfit
   draw something / draw this character                                             generate --scene "library, reading" --character "shiroko (blue archive)"
+  two or more people in one picture: each with a place (5x5 grid, guide places)    generate --scene "talking" --character "A @ B3" --character "B @ D3"
                                                                                    (random --scene ...: only the prompt)
   is everything ready to generate                                                  setup
 For an image use --scene: say what the user wants, a few tags and the names. NAIA finds a real post with these tags, takes the
@@ -285,7 +286,8 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--seed", type=int, help="Image generation seed")
         sub.add_argument("--character", action="append", default=[], help="A character: just the name as in `characters`, or its number in the last "
                          "list; its looks are added from the character data. Or a description \"girl, black hair, red eyes\", or asset:ID[:VARIATION] "
-                         "for one saved in Assets (see library). Repeatable, one per character")
+                         "for one saved in Assets (see library). Repeatable, one per character. Two or more people: always give each a place on the 5x5 grid, 2 cells apart side by side "
+                         "(\"rumia @ B3\", \"flandre scarlet @ D3\"), 1 when they touch, 3 to 4 when they face off; see `guide places`")
         sub.add_argument("--rows", help="Comic (see `guide comic`): panels in each row from the top, \"1 2 1\", with --character \"... @ panel 2 left\"")
         if name == "generate":
             sub.add_argument("--reference", action="append", default=[], help="NovelAI V4.5 and V5: draw it after this picture (Character Reference). "

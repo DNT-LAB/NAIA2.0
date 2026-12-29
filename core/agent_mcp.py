@@ -88,9 +88,9 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "picked": _described(_YES, "고른 걸로, 넘긴 걸로: fills in what the user handed over. Alone, or with scene"),
          "from": _described(_TEXT, "ALWAYS give this when you used explore for the picture: \"r6\", or its second scene \"r6.2\". Its tags are kept; do not repeat them"),
          "characters": {"type": "array", "items": _TEXT, "description": "One entry per character: only the name (\"shiroko (blue archive)\") or its number "
-                        "in the last character list (\"3\"). Add a look only if the user wants it different: \"rumia, black hair\". An own "
-                        "character: \"girl, black hair\". A place, ONLY if the user says where: \"rumia @ left\" (far left, center, top right, "
-                        "bottom...). COMIC or panels (만화, 컷): FIRST read more [\"guide\", \"comic\"], then ONE call with rows; \"rumia, smile @ panel 1\", the same one again \"C1, crying @ panel 2 left\". "
+                        "in the last character list (\"3\"). Another look only if wanted: \"rumia, black hair\". An own "
+                        "character: \"girl, black hair\". A place: \"rumia @ left\" (top right ..., cells A1-E5). 2+ PEOPLE: ALWAYS "
+                        "one each: side by side 2 cells apart (B3, D3), touching 1, opponents 3-4. 1 person: only if the user says. COMIC or panels (만화, 컷): FIRST read more [\"guide\", \"comic\"], then ONE call with rows; \"rumia, smile @ panel 1\", the same one again \"C1, crying @ panel 2 left\". "
                         "Speech: \"rumia, \\\"Hi!\\\"\"; a bubble at a place of its own is an entry: \"\\\"Hi!\\\" @ top left\". "
                         "A thing is ONE entry: \"object, hand with a mug @ bottom\". To shift somebody in the LAST image: only \"rumia @ more left\", no scene"},
          "rows": _described(_TEXT, "Comic: panels per row from the top, \"1 2 1\""),

@@ -155,6 +155,7 @@ tags, an image), run its command-line tool from this folder. Do not search the f
 | how a character looks, who looks like this | `... NAIA_cli.py characters "하츠네 미쿠"` |
 | scenes, poses, tags | `... NAIA_cli.py explore "비, 우산"` (the user's own words, any language) |
 | an image | `... NAIA_cli.py generate --scene "library, reading" --character "NAME"` |
+| an image with two or more people | the same with a place for each, 2 cells apart on a 5x5 grid: `--character "NAME @ B3" --character "NAME @ D3"`; touching 1, facing off 3 to 4 (`guide places`) |
 | "리모컨 띄워줘" (a small window beside the chat; only when asked) | `... NAIA_cli.py remote` |
 | "고른 걸로 그려줘" (what they picked in the remote, not in the app) | `... NAIA_cli.py generate --picked`; what they say besides goes into `--scene "night"` |
 | "지금 켜 둔 NAIA 봐줘", "화면의 프롬프트 고쳐줘", "NAIA에서 지금 선택한 캐릭터로" (the open app) | `... NAIA_cli.py capabilities overview --server http://127.0.0.1:7243`, then `capabilities search WORD` and `call ID` with the same `--server` |

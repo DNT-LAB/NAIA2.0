@@ -161,8 +161,10 @@ class Style(scenes.Scene):
             self.call("save", "preset", "Other", "--from", "g1")
             done = self.ok("save", "preset", "Other", "--from", "g1", "--replace")
         self.assertEqual(Path(done["backup"]).read_bytes(), before["other"])
-        self.assertIn(b"artist:ixy", next(data for name, data in self.presets().items() if name.lower() == "other"))
-        for name in ("default", "***", "a.hires"):
+        self.assertEqual(done["name"], "other")
+        self.assertEqual(set(self.presets()), set(before))
+        self.assertIn(b"artist:ixy", self.presets()["other"])
+        for name in ("default", "DEFAULT", "***", "a.hires", "a.HIRES"):
             self.assertEqual(self.call("save", "preset", name, "--from", "g1")[1]["error"]["code"], "invalid_arguments")
         self.assertEqual(self.call("save", "preset", "x", "--from", "9")[1]["error"]["code"], "picture_not_found")
 

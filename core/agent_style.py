@@ -373,7 +373,7 @@ def save_preset(context: Any, source: Any, args: Any, session: Any, store: Any, 
     from core.agent_workflow import app_is_open
     from core.prompt_engineering_settings import is_synthetic_preset_name, is_randomized_preset_name, sanitize_preset_name, write_preset_data
     name = sanitize_preset_name(args.name).rstrip(". ")
-    if not name or name == "default" or name.endswith(".hires") or is_synthetic_preset_name(name) or len(name) > 80:
+    if not name or name.casefold() == "default" or name.casefold().endswith(".hires") or is_synthetic_preset_name(name) or len(name) > 80:
         raise StyleError("invalid_arguments", f"\"{args.name}\" cannot be the name of a preset")
     image = _picture(session, args.picture, made_here=True)["image"]
     base, style = image["preset"], image.get("style") or {}
@@ -392,7 +392,15 @@ def save_preset(context: Any, source: Any, args: Any, session: Any, store: Any, 
     main.update(width=image["width"], height=image["height"], resolution=f"{image['width']} x {image['height']}",
                 negative=image.get("negative_prompt") or "", prompt=str(main.get("prompt") or "") if saved else "")
     main = {key: value for key, value in main.items() if not key.startswith("_")}
-    file = Path(source.save_dir) / "presets" / mode / f"{name}.json"
+    # Match the app's case-insensitive collision rule even on case-sensitive filesystems.
+    # Keep the stored spelling for the prompt, backup, write and preview.
+    folder = Path(source.save_dir) / "presets" / mode
+    matches = [p.stem for p in folder.glob("*.json") if p.stem.casefold() == name.casefold() and p.is_file()]
+    if len(matches) > 1:
+        raise StyleError("name_exists", "Several presets have this name with different capitalization. Choose another name.")
+    if matches:
+        name = matches[0]
+    file = folder / f"{name}.json"
     backup = None
     if file.exists():
         _agreed(session, f"preset {mode} {name.casefold()}", args.replace, f"'{name}' 프리셋이 이미 있습니다. 새 내용으로 덮어쓸까요, 다른 이름으로 저장할까요?")

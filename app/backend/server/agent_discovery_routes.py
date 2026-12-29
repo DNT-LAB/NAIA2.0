@@ -18,7 +18,7 @@ def register_agent_discovery_routes(app: FastAPI, context, *, run_in_thread):
         if not _is_local_request(request):
             result.pop("user_data", None)
             for item in result["items"]:
-                for key in ("target", "thumbnail_target", "available_at"):
+                for key in ("target", "thumbnail_target", "available_at", "searched"):
                     item.pop(key, None)
         return result
 

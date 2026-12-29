@@ -151,11 +151,17 @@ class AgentSetupTests(unittest.TestCase):
         with TestClient(app) as client:
             body = client.get("/api/agent/assets").json()
             self.assertEqual(body["user_data"], str(self.paths.user_root))
+            tags = next(item for item in body["items"] if item["id"] == "tag_archive")
+            self.assertIn(str(self.paths.data_dir), tags["searched"])
             models = client.get("/api/agent/models").json()
             self.assertIn("NAID5FM", [r["key"] for r in models["items"]])
             remote = client.get("/api/agent/assets", headers={"host": "remote.example"}).json()
-            self.assertNotIn(str(self.paths.user_root), json.dumps(remote))
-            self.assertNotIn(str(self.paths.project_root), json.dumps(remote))
+            self.assertEqual([r["id"] for r in remote["items"]], [r["id"] for r in body["items"]])
+            for row in remote["items"]:
+                self.assertFalse({"target", "thumbnail_target", "available_at", "searched"} & row.keys(), row["id"])
+            serialized = json.dumps(remote)
+            for root in (self.paths.user_root, self.paths.project_root):
+                self.assertNotIn(json.dumps(str(root))[1:-1], serialized)
         self.assertFalse(self.paths.user_root.exists())
 
     def test_artist_installer_uses_persistent_previews_without_writing_user_preferences(self):

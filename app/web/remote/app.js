@@ -5331,6 +5331,7 @@ const optBoxes = {
   auto_generate: $('optAutoGen'),
   wildcard_standalone: $('optWcStandalone'),
   nai_streaming_preview: $('optNaiStreaming'),
+  nai_keep_newlines: $('optNaiKeepNewlines'),
   // Tag Filter 패널 안에 있지만 상태 통로는 다른 토글과 완전히 같다 - 여기 없으면
   // 서버가 보낸 값이 화면에 안 붙어 새로고침 때마다 꺼진 것처럼 보인다.
   stop_autogen_on_tag_exhaust: $('optStopAutogenOnExhaust'),

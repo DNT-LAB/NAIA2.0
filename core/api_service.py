@@ -24,6 +24,7 @@ from core import local_generation_timeout
 from core import nai_inpaint_request_options
 from core.wildcard_processor import request_character_overrides
 from core.anima_engine.prompt_loras import split_lora_lines
+from core.nai_newline_option import clean_prompt as clean_prompt_keeping_newlines, keeps_newlines
 from core import comfyui_loras
 from core.ref_prompt_resolver import RefPromptError
 from core.comfyui_workflow_manager import ComfyUIWorkflowManager
@@ -805,8 +806,9 @@ class APIService:
         # 입력 프롬프트에서 주석 및 개행문자 처리
         if 'input' in parameters and isinstance(parameters['input'], str):
             original_prompt = parameters['input']
+            keep_newlines = keeps_newlines(parameters, self.app_context)
             cleaned_tags = []
-            for tag in original_prompt.split(','):
+            for tag in ([] if keep_newlines else original_prompt.split(',')):
                 # LoRA 예약어(lora:KW:강도)가 한 줄에 따로 있으면 그 조각은 줄마다 나눈다 - 개행을 지우기만 하면 앞뒤
                 # 태그에 붙어(1girllora:wc:0.8 · lora:wc:0.8smile) 못 읽거나 생성이 멈췄다(Codex 09-30). 다른 조각은 그대로.
                 for piece in split_lora_lines(tag):
@@ -814,7 +816,9 @@ class APIService:
                     if processed_tag and not processed_tag.startswith('#'):
                         cleaned_tags.append(processed_tag)
 
-            cleaned_prompt = ', '.join(cleaned_tags)
+            # [줄바꿈시 생성 요청에 \n 포함](NAI 전용) - 줄바꿈을 두고 주석은 줄바꿈으로 바꾼다
+            cleaned_prompt = (clean_prompt_keeping_newlines(original_prompt) if keep_newlines
+                              else ', '.join(cleaned_tags))
             if original_prompt != cleaned_prompt:
                 parameters['input'] = cleaned_prompt
                 print(f"[CLEAN] APIService: 주석/개행문자 제거 후 프롬프트: '{cleaned_prompt[:100]}...'")
@@ -829,6 +833,7 @@ class APIService:
             after_check = fix_check.copy()
 
             for i, v in enumerate(fix_check):
+                v = v.strip('\n')          # 줄바꿈을 살린 프롬프트의 `⏎seed:1` 도 알아본다
                 if "seed:" in v and v.startswith("seed:"):
                     fix_seed_value = v[5:]  # "seed:" 부분 제거
                     after_check.remove(fix_check[i])

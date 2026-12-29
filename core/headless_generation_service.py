@@ -870,8 +870,30 @@ class HeadlessGenerationService:
                 text, restore_network_tokens = protect_webui_tokens(text)
             negative = str(params.get("negative_prompt") or "")
             cleaned_tags: list[str] = []
+            # [줄바꿈시 생성 요청에 \n 포함](NAI 전용) - 토막마다 앞뒤 줄바꿈을 따로 쥐고 태그만 전개한다
+            from core.nai_newline_option import input_pieces, keeps_newlines
+
+            keep_newlines = keeps_newlines(params, self.context)
+            expanded_tags: list[str] = []
+            carried = ""
+            for lead, tag, trail in (input_pieces(text) if keep_newlines else ()):
+                lead, carried = carried + lead, ""
+                if tag.startswith("-") and "::" not in tag:
+                    negative_tag = tag[1:].strip()
+                    if negative_tag:
+                        negative = f"{negative}, {negative_tag}" if negative else negative_tag
+                    carried = lead + trail
+                    continue
+                produced = processor.expand_tags([tag], prompt_context, location='main')
+                if not produced:
+                    carried = lead + trail
+                    continue
+                produced[0] = lead + produced[0]
+                produced[-1] += trail
+                expanded_tags.extend(produced)
             # lora:예약어 줄이 든 조각은 줄마다 - 여기서 개행을 먼저 지우면 뒤의 API 정리가 되살리지 못한다(Codex 09-30)
-            for tag in (piece for part in split_tags_smart(text) for piece in split_lora_lines(part)):
+            for tag in (piece for part in (() if keep_newlines else split_tags_smart(text))
+                        for piece in split_lora_lines(part)):
                 processed = tag.replace("\n", "").strip()
                 if not processed or processed.startswith("#"):
                     continue
@@ -883,7 +905,8 @@ class HeadlessGenerationService:
                 cleaned_tags.append(processed)
 
             # 입력창 와일드카드는 메인 프롬프트로 취급(location='main')해 위치 인식 롤에 기록.
-            expanded_tags = processor.expand_tags(cleaned_tags, prompt_context, location='main')
+            if not keep_newlines:
+                expanded_tags = processor.expand_tags(cleaned_tags, prompt_context, location='main')
             expanded_tags = self._expand_input_presets(expanded_tags, prompt_context)
             result_parts = list(expanded_tags)
             if prompt_context.global_append_tags:

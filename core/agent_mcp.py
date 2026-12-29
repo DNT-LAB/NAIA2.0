@@ -50,20 +50,19 @@ _FILTER = {"query": _described(_TEXT, "Tags, all must be on the post: \"1girl, l
 TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
     "character": (
         "Use FIRST for every question about characters: what one looks like (\"Maiden (NIKKE)\"), who has these looks (\"blonde hair, small "
-        "breasts\"), who is in a work (\"blue archive\"), and the prompt that draws them. Never guess looks from posts. The "
-        "answer has a picture file with numbered thumbnails: show it in the chat when the user would like to see them.",
+        "breasts\"), who is in a work (\"blue archive\"), and the prompt that draws them. Never guess looks from posts. Show its picture file (numbered thumbnails) when the user would like to see them.",
         {"query": _described(_TEXT, "Comma list, all must hold: looks, a work, or one name. As the user wrote it: a Korean name stays Korean (\"로시\")"),
          "exclude": _described(_TEXT, "Looks or works to leave out"),
          "gender": _described(_TEXT, "Only these", enum=["girl", "boy", "other"]),
          "random": _described(_YES, "ALWAYS true when the user wants random or any characters (무작위, 랜덤, 아무나): a real draw from all that fit; "
-                                    "the same call again gives others. Otherwise the best-known come first. No query needed"),
+                                    "the same call again gives others. No query needed"),
          "limit": _described(_NUMBER, "Default 8, up to 50"),
          "offset": _described(_NUMBER, "Next page; for a draw `random`"),
-         "show_page": _described(_YES, "Also open all in the user's browser, to choose there. Only when they want to look through many"),
+         "show_page": _described(_YES, "Open all in the user's browser; only when they want to look through many"),
          "picked": _described(_YES, "The characters the user chose there (no query)")}, [], True),
     "explore": (
         "Use FIRST for a scene, pose, composition or place: how to put it into a prompt, which tags exist, how many posts, which scenes are usual, "
-        "what to add. Turns the user's words into real tags, narrows real posts by them, and lists tags to add and numbered scenes. Narrow "
+        "what to add. Answers with real tags, tags to add and numbered scenes. Narrow "
         "further, or draw, with `from`.",
         {"words": _described(_TEXT, "The user's own words, NOT translated, one thing per comma: \"비, 우산, 까치발로 서기\". For what `no_tag` comes back: "
                                     "an English phrase"),
@@ -74,19 +73,22 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
     "tag_sets": ("Tag sets for outfits, poses, two-person scenes, expressions and backgrounds. Pass a returned id as `word` to see its tags.",
                  {"kind": _described(_TEXT, "What to look for", enum=["outfit", "event", "link", "expression", "scene"]),
                   "word": _described(_TEXT, "Tag or Korean name (\"교복\"). Omit for random sets"),
-                  "random": _described(_YES, "True for any set or a surprise (무작위, 랜덤)")}, ["kind"], True),
+                  "random": _described(_YES, "Any set (무작위, 랜덤)")}, ["kind"], True),
     "random_prompt": ("Write prompts from matching real posts. No image is made.",
                       {**_FILTER, "from": _described(_TEXT, "Use a result like r1 instead of query"),
                        "count": _described(_NUMBER, "Default 1, up to 10")}, [], True),
     "generate": (
-        "Make images, only when the user asks for one. Say WHAT to draw: scene, and characters by name. NAIA finds a real post with these tags, "
-        "writes the full prompt, adds each character's looks and puts them where they belong. Do not write a prompt or looks yourself. A long run "
+        "Make images, only when the user asks for one. Say WHAT to draw: scene, and characters by name. NAIA writes the prompt from a real post with "
+        "these tags and adds each character's looks. Do not write a prompt or looks yourself. A long run "
         "answers with a job id: call job, do not generate again.",
         {"scene": _described(_TEXT, "What the user asked to see, as a short comma list of tags without names and looks: \"library, reading\". "
-                                    "Only what they said: "
-                                    "NAIA adds the rest from the post. An English phrase for what has no tag. With `from`: only what is new"),
+                                    "Only what they said. "
+                                    "An English phrase for what has no tag. With `from`: only what is new"),
+         "no_post": _described(_YES, "true when the user described the picture (who does what, where, clothes, light): only these tags. "
+                                     "Else a RANDOM post fills it up"),
+         "leave_out": _described(_TEXT, "Things, poses, relations of that post that do not fit the wish (dry_run: check_first)"),
          "picked": _described(_YES, "고른 걸로, 넘긴 걸로: fills in what the user handed over. Alone, or with scene"),
-         "from": _described(_TEXT, "ALWAYS give this when you used explore for the picture: \"r6\", or its second scene \"r6.2\". Its tags are kept; do not repeat them"),
+         "from": _described(_TEXT, "After explore ALWAYS: \"r6\", or its second scene \"r6.2\". Do not repeat its tags"),
          "characters": {"type": "array", "items": _TEXT, "description": "One entry per character: only the name (\"shiroko (blue archive)\") or its number "
                         "in the last character list (\"3\"). Another look only if wanted: \"rumia, black hair\". An own "
                         "character: \"girl, black hair\". A place: \"rumia @ left\" (top right ..., cells A1-E5). 2+ PEOPLE: ALWAYS "
@@ -100,13 +102,13 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
                         "Unclear what to take: ask. The person needs 1girl or 1boy in scene, no looks. 5 Anlas each per image: say so"},
          "artists": {"type": "array", "items": _TEXT, "description": "Samples of art styles; FIRST read more [\"guide\", \"style\"]. One entry = one image: "
                      "[\"wlop\", \"wlop:0.9, ask (askzy):0.5\"]. Without scene: the last picture again"},
-         "exact_prompt": _described(_TEXT, "Only a whole prompt the user dictated word for word; replaces scene and the preset's tags"),
+         "exact_prompt": _described(_TEXT, "Only a whole prompt the user dictated; replaces scene and the preset's tags"),
          "ratings": _RATINGS, "exclude": _described(_TEXT, "Tags the post must not have"),
          "negative": _described(_TEXT, "Replaces the preset's negative; omit it"),
          "count": _described(_NUMBER, "Default 1, up to 10"), "width": _NUMBER, "height": _NUMBER,
          "size": _described(_TEXT, "Omit it: the app's settings decide. random = 랜덤 해상도; post = the source post's shape", enum=["random", "post", "preset"]),
          "seed": _NUMBER,
-         "preset": _described(_TEXT, "Saved art style or preset, by name; omit it for the current one"),
+         "preset": _described(_TEXT, "Saved preset or art style; omit it for the current one"),
          "output": _described(_TEXT, "New PNG path; omit it"),
          "dry_run": _described(_YES, "Only check request and cost")}, [], False),
     "image": (
@@ -252,6 +254,7 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
         what = [f"--prompt={given['exact_prompt']}"] if given.get("exact_prompt") else [
             *(["--again"] if mixes and not any(given.get(name) for name in ("scene", "from", "characters", "references", "picked")) else [f"--scene={_query(given, 'scene')}"]),
             *(["--picked"] if given.get("picked") else []),
+            *(["--no-post"] if given.get("no_post") else []), *([f"--leave-out={_query(given, 'leave_out')}"] if given.get("leave_out") else []),
             *_options(given, "ratings", "exclude", "from", "rows"), *(f"--artists={mix}" for mix in mixes)]
         if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
             raise Refused("characters must be a list of names")

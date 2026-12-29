@@ -359,6 +359,28 @@ def is_worn_colour(tag: str) -> bool:
     return is_garment(text) or bool(entry and entry[0] == "accessory")
 
 
+_KIN = (r"(?:(?:step|half|adoptive|great|grand)[- ]?)*(?:husband|wife|wive|mother|father|parent|brother|sister|sibling|son|daughter|child|children|uncle|aunt|"
+        r"niece|nephew|cousin|teacher|student|master|servant)s?(?:-in-law)?")
+# What the people of the post are to each other, and how that picture was made: nobody asked for it, and it changes the whole image.
+_RELATION = re.compile(rf"{_KIN} and {_KIN}|(?:step-?|half-|adoptive )?(?:siblings|brothers|sisters)|twins|triplets|(?:quadru|quintu|sextu)plets|cousins|family|"
+                       r"couple|friends|incest|selfcest|hetero|yuri|yaoi|implied (?:yuri|yaoi)|(?:age|height|size) difference|dual persona|multiple persona|clone|"
+                       r"if they mated|love triangle|rivalry")
+_MADE_LIKE = re.compile(r"chibi(?: only| inset)?|mini ?(?:girl|boy|person)s?|(?:multiple |silent )?(?:\dkoma|comic)|(?:\w+ )*(?:borders?|inset|parody)|letterboxed|pillarboxed|"
+                        r"framed|sketch|lineart|monochrome|greyscale|spot color|partially colored|limited palette|(?:photo)?realistic|3d|pixel art|"
+                        r"(?:faux )?(?:retro artstyle|traditional media)|traditional media|.+ \((?:medium|meme|style)\)|meme|crossover|fourth wall|signature|watermark|"
+                        r"(?:artist |copyright )?logo|(?:artist|character|copyright|twitter|instagram|weibo|pixiv) (?:name|username|id)|web address|dated|"
+                        r"(?:fake |magazine |album |manga |doujin )?cover(?: page)?|collage|zoom layer|(?:column )?lineup|(?:reference|character) sheet|expression chart|"
+                        r"multiple views|age (?:progression|comparison)|(?:speech|thought) bubble|spoken .+|sound effects|"
+                        r"(?:\w+ )?(?:text|commentary)|translation request|virtual youtuber|animated|official art|game cg")
+_SAYS_NOTHING = {"and", "only", "with", "text", "name", "style", "medium", "view", "views", "difference", "multiple"}
+
+
+def is_beside(tag: str, asked: set[str]) -> bool:
+    """Whether a tag of a post is a relation or a manner of drawing that the words of the wish (`asked`) do not speak of."""
+    text = _plain(tag)
+    return bool(_RELATION.fullmatch(text) or _MADE_LIKE.fullmatch(text)) and not (set(re.findall(r"\w+", text)) - _SAYS_NOTHING) & asked
+
+
 # -- the post --
 
 _PARTICLES = ("에서", "으로", "로", "을", "를", "이", "가", "은", "는", "에", "의", "과", "와", "도")
@@ -570,7 +592,9 @@ def _record(source: str, total: int, used: list[str], missing: list[str], standi
 def _extra(missing: list[str], write: list[str], lost: list[str], used: list[str]) -> list[str]:
     if lost:
         raise ComposeError("words_not_understood", "No tag was found for: " + ", ".join(lost),
-                           {"words": lost, "note": "Write these as English tags, one thing per tag, and call this again"})
+                           {"words": lost, "note": "Nothing to ask the user: write these yourself in English, one thing per entry, as tags or short phrases "
+                                                   "(\"rain, night, neon lights, light reflected in puddles\"), and call this again at once. If the user described "
+                                                   "the picture, add --no-post (no_post)"})
     return [tag for tag in [*missing, *write] if tag not in used]
 
 
@@ -589,6 +613,15 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
             counts = agent_explore._tag_posts(source.project_root)
             search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
             asked = ", ".join([*search, *_extra([], write, lost, search)])
+    if no_post := bool(getattr(args, "no_post", False)):   # this picture only: the user has described it, a post would only add what is not theirs
+        from core.agent_tags import prepare
+        way = "written"
+        prepare(context, source)
+        counts = agent_explore._tag_posts(source.project_root)
+        search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
+        said = [_plain(term) for term in _split(asked) if term.isascii()]   # in the user's order, and nothing read out of a phrase
+        asked = ", ".join([*(_plain(term.lstrip("*")) for term in _split(args.include)), *said,
+                           *(tag for tag in _extra([], [*search, *write], lost, said) if not any(f" {tag} " in f" {phrase} " for phrase in said))])
     drawn = None
     if post := getattr(args, "picked_post", None):   # the user saw it in the remote; only what they say besides is looked up
         from core.agent_tags import prepare
@@ -597,7 +630,7 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
         search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
         drawn = ([{"general": ", ".join(post["tags"]), "event_map_combo": True, "draft_protected": [], "draft_extra": "", "rating": post["rating"]}
                   for _ in range(args.count)], {"source": "the scene the user picked"}, _extra([], [*search, *write], lost, []))
-    elif args.include or args.from_result:   # --from a narrowed result: these posts and no others
+    elif not no_post and (args.include or args.from_result):   # --from a narrowed result: these posts and no others
         drawn = _from_event_map(context, source, args, people)
     elif way == "written":
         tags = list(dict.fromkeys([*head_count(people), *(_plain(term) for term in _split(asked))]))
@@ -631,6 +664,9 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     clean = chosen["strip_looks"] == "always" or (chosen["strip_looks"] == "auto" and bool(people or shows and shows.person))
     flat = any({"flat chest", "small breasts"} & {_plain(tag) for tag in _split(row["prompt"])} for row in people)
     gone: dict[str, None] = {}
+    borrowed = way != "written" and not getattr(args, "picked_post", None)   # the user saw a picked one
+    beside: dict[str, None] = {}
+    unwanted = {_plain(tag) for tag in _split(getattr(args, "leave_out", "") or "")}
     if not apart:
         extra = [*(in_main(row) for row in everyone), *extra]
     if layout := getattr(args, "layout", ""):
@@ -644,7 +680,19 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
             clothes = [tag for tag in tags if dressed and _plain(tag) not in wanted and tag not in looks and is_garment(tag)]
             gone.update(dict.fromkeys(looks))
             post["general"] = ", ".join(tag for tag in tags if tag not in looks and tag not in clothes)
+        if borrowed:
+            wanted = {_plain(tag) for tag in post["draft_protected"]}
+            asked_words = {word for text in (*wanted, *extra, *(row["prompt"] for row in everyone)) for word in re.findall(r"\w+", _plain(text))}
+            tags = _split(post["general"])
+            out = [tag for tag in tags if _plain(tag) not in wanted and (_plain(tag) in unwanted or is_beside(tag, asked_words))]
+            beside.update(dict.fromkeys(out))
+            post["general"] = ", ".join(tag for tag in tags if tag not in out)
+            if len(posts) == 1:
+                record["from_the_post"] = [tag for tag in _split(post["general"]) if _plain(tag) not in wanted and not _COUNTED.match(_plain(tag))
+                                           and not tag.startswith("rating:")][:60]
         post["draft_extra"] = ", ".join(extra)
+    if beside:
+        record["not_asked_taken_out"] = list(beside)[:30]
     if gone:
         record["looks_taken_out"] = list(gone)[:30]
     return posts, {"made_from": record, "matched_rows": record.get("posts")}

@@ -25,12 +25,15 @@ Which command for which question:
   how many posts have these tags                                                   search "tag, tag"
   ideas for an outfit, pose, expression, background                                preset-sets search <word> --kind outfit
   draw something / draw this character                                             generate --scene "library, reading" --character "shiroko (blue archive)"
+  the user described the picture (who does what, where, clothes, light)            generate --no-post --scene "rain, night, neon lights, ..." (in English)
   two or more people in one picture: each with a place (5x5 grid, guide places)    generate --scene "talking" --character "A @ B3" --character "B @ D3"
                                                                                    (random --scene ...: only the prompt)
   is everything ready to generate                                                  setup
 For an image use --scene: say what the user wants, a few tags and the names. NAIA finds a real post with these tags, takes the
 looks of the person on it out, gives each character its own prompt from the character data and adds the preset. A tag list written from
-memory is worse. --prompt sends exactly your words, without the preset's artists and quality tags: only for a prompt the user dictated.
+memory is worse. The post is a random one: what has nothing to do with the wish has to go. Relations (mother and daughter), chibi, comic and
+other manners of drawing nobody asked for go by themselves; things and poses that do not fit: --leave-out "sheath, arms up" (the same post).
+When the user has described the picture (who does what, where, clothes, light), add --no-post: nothing is borrowed. --prompt sends exactly your words, without the preset's artists and quality tags: only for a prompt the user dictated.
 explore turns the user's words into tags, counts the posts that have them, and lists tags to add and usual scenes. A part without a tag is
 said back: give it as a short English phrase, it is written into the prompt. Never conclude from one empty search that no tag exists.
 `options` shows and changes how --scene works, for this session. When a name fits several characters the answer is `character_unclear`
@@ -300,6 +303,10 @@ def parser() -> argparse.ArgumentParser:
         source = sub.add_mutually_exclusive_group()
         source.add_argument("--scene", help="What the user wants to see, without the characters' looks: \"library, reading\" (English or Korean; "
                             "empty: anything). The prompt is made from a real post with these tags. The normal way to make an image")
+        sub.add_argument("--no-post", action="store_true", help="With --scene, for this call: only these tags, the characters and the preset. For a picture "
+                         "the user has described (who does what, where, clothes, light). Otherwise a random post fills in what they did not say")
+        sub.add_argument("--leave-out", default="", metavar="TAGS", help="With --scene: tags of the random post to drop because they have nothing to do with "
+                         "the wish (made_from.from_the_post lists them). Relations, chibi, comic and other manners of drawing go by themselves")
         if name == "generate":
             source.add_argument("--random", action="store_true", help="Compose a parquet prompt, then generate it")
             source.add_argument("--prompt", help="Exactly this prompt, without the preset's own tags; for a prompt the user dictated")
@@ -480,6 +487,8 @@ def validate(args):
     if args.scene is not None:
         if given := [key for key in ("parquet", "query", "include", "pins") if getattr(args, key)]:
             raise CliError("invalid_arguments", f"--scene finds its posts itself; leave out --{given[0]} (--from continues a result of explore)")
+    elif args.no_post or args.leave_out:
+        raise CliError("invalid_arguments", "--no-post and --leave-out go with --scene")
     elif args.character and args.command == "random":
         raise CliError("invalid_arguments", "random takes --character together with --scene")
     most = 50 if args.command == "generate" else 100
@@ -1043,7 +1052,7 @@ def new_output(args):
 # What decides which posts are drawn and what the prompt is made of them.
 _DRAWN_BY = ("mode", "preset", "scene", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
              "no_permanent_exclude", "phrases", "count", "model", "reference", "rows", "sized_posts", "prompt",
-             "picked_people", "picked_post", "picked_tags", "picked_artists")
+             "no_post", "picked_people", "picked_post", "picked_tags", "picked_artists")
 PREVIEW_HOURS = 6
 
 
@@ -1054,7 +1063,7 @@ def draw_seed(session, args):
     asked = {**{name: getattr(args, name, None) or None for name in _DRAWN_BY}, "options": options(session)}
     key = hashlib.sha256(json.dumps(asked, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
     shown = (session.data.get("shown") or {}) if session is not None else {}
-    if args.command == "generate" and not args.dry_run and shown.get("key") == key and 0 <= time.time() - shown["time"] < PREVIEW_HOURS * 3600:
+    if args.command == "generate" and (not args.dry_run or args.leave_out) and shown.get("key") == key and 0 <= time.time() - shown["time"] < PREVIEW_HOURS * 3600:
         return shown["seed"], key, True
     return random.SystemRandom().randrange(2**32), key, False
 
@@ -1336,6 +1345,10 @@ def execute(context, source, args, secrets=(), session=None):
             base["prompt_as_shown"] = True
         elif args.command == "generate" and not made:
             base["next"] = "The same call without dry-run makes exactly this prompt"
+            if came := (info.get("made_from") or {}).get("from_the_post"):   # first in the answer: small models do not read to the end
+                info = {"check_first": {"from_a_random_post": came, "do": "Go through these tags: which things, poses or relations do not belong to what the user "
+                                        "asked for (alcohol in a library)? If any, this same call with them in --leave-out (leave_out), still the same post. Did "
+                                        "the user describe the whole picture? Then --no-post (no_post) instead"}, **info}
             base["to_user"] = TO_USER
     if args.command == "generate":
         base.update(executed=not args.dry_run, **({"workflow": pipeline} if pipeline else {}))
@@ -1361,7 +1374,8 @@ def execute(context, source, args, secrets=(), session=None):
         return {**info, **base, "count": len(items), "prompt": first["prompt"], "negative_prompt": first["negative_prompt"], "parameters": first.get("parameters"),
                 **({"size_from": first["size_from"]} if "size_from" in first else {})}
     if args.count == 1:
-        return {**items[0], **info, **base}
+        first = {"not_made_yet": "This is only a preview, there is no image. To make it: the same call without dry-run"} if args.command == "generate" and args.dry_run else {}
+        return {**first, **({"check_first": info.pop("check_first")} if "check_first" in info else {}), **items[0], **info, **base}
     return {**info, **base, "count": len(items), "items": items}
 
 

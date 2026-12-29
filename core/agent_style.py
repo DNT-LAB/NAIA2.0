@@ -26,7 +26,7 @@ FIRST, NEXT = 0.85, 0.5   # weights of an artist without one: alone or leading, 
 SCENE = "1girl, solo, cowboy shot, looking at viewer, outdoors"   # when nobody said what to draw
 _ANSWER_TAKES = 6         # seconds; a yes that comes faster was not the user's
 # What makes the picture of a round of samples; the next round takes it over.
-_SAME = ("scene", "query", "exclude", "include", "pins", "persons", "from_result", "parquet", "ratings", "ratings_given", "no_permanent_exclude", "random",
+_SAME = ("scene", "no_post", "leave_out", "query", "exclude", "include", "pins", "persons", "from_result", "parquet", "ratings", "ratings_given", "no_permanent_exclude", "random",
          "character", "character_negative", "rows", "reference", "preset", "model", "negative", "width", "height", "steps", "cfg")
 _KINDS = {"character": ("character", "character"), "style": ("style", "style"), "outfit": ("outfit", "costume"), "character+style": ("character", "character&style")}
 

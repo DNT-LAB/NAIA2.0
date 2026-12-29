@@ -227,6 +227,59 @@ class Scene(tiny.Narrow):
         self.assertEqual(self.call("options", "set", "strip_looks", "sometimes")[1]["error"]["code"], "invalid_arguments")
         self.assertEqual(self.ok("options", "reset")["options"]["characters_in"], "auto")
 
+    def test_a_described_picture_borrows_nothing(self):
+        result = self.scene("library, reading, sitting by the window", "rumia", more=("--no-post",))
+        self.assertEqual(result["made_from"]["source"], "as written")
+        body = self.body(result)
+        for tag in ("library", "reading", "sitting by the window"):
+            self.assertIn(tag, body)
+        self.assertNotIn("smile", body)
+        self.assertNotIn("book", body)
+        self.assertEqual(self.ok("options")["options"]["prompt_from"], "auto", "this call only")
+        self.assertIn("smile", self.body(self.scene("library, reading", "rumia")))
+        found = self.ok("explore", "library, reading")["result"]
+        body = self.body(self.scene("night", "rumia", more=("--no-post", "--from", found)))
+        self.assertLessEqual({"library", "reading", "night"}, set(body), "what explore found stays, its posts do not")
+        self.assertNotIn("smile", body)
+        self.assertEqual(self.call("generate", "--prompt", "1girl", "--no-post")[1]["error"]["code"], "invalid_arguments")
+
+    def test_relations_and_manners_of_drawing_of_the_post_go(self):
+        rows = [{"general": ", ".join(["2girls", "library", "smile", "sheath", "chibi only", "mother and daughter"]), "draft_protected": ["library"],
+                 "draft_extra": "", "rating": "g", "event_map_combo": True}]
+        for scene, more, stays, goes in (
+                ("library", (), {"smile", "sheath"}, {"chibi only", "mother and daughter"}),
+                ("library", ("--leave-out", "sheath"), {"smile"}, {"chibi only", "mother and daughter", "sheath"}),
+                ("library, chibi", (), {"smile", "chibi only"}, {"mother and daughter"})):
+            drawn = ([dict(rows[0])], {"source": "event map", "posts": 1}, ["chibi"] if "chibi" in scene else [])
+            with patch.object(agent_compose, "_from_event_map", return_value=drawn):
+                made = self.scene(scene, "rumia", "flandre scarlet", more=more)["made_from"]
+            self.assertLessEqual(goes, set(made["not_asked_taken_out"]), scene)
+            self.assertLessEqual(stays, set(made["from_the_post"]), scene)
+            self.assertFalse(goes & set(made["from_the_post"]))
+
+    def test_what_is_beside_the_wish(self):
+        for tag in ("chibi only", "mini person", "parent and child", "wife and wife", "step-siblings", "4koma", "white border", "english text", "graphite (medium)",
+                    "height difference", "multiple views", "father-in-law and son-in-law", "hetero"):
+            self.assertTrue(agent_compose.is_beside(tag, {"library"}), tag)
+        for tag in ("son goku", "child", "holding hands", "hug", "text focus lamp", "book", "sisters of battle", "teacher", "black and white dress", "snowman",
+                    "cover image of a dream", "back-to-back", "bed cover", "family crest", "looking at another"):
+            self.assertFalse(agent_compose.is_beside(tag, {"library"}), tag)
+        self.assertFalse(agent_compose.is_beside("mother and daughter", {"mother"}), "asked for")
+
+    def test_leaving_out_keeps_the_post_that_was_shown(self):
+        from core.secure_token_manager import SecureTokenManager
+        (self.data / "config").mkdir(exist_ok=True)
+        SecureTokenManager(self.data / "config" / "secure_tokens.json").save_token("nai_token", "pst-test-not-real")
+        call = lambda *more: self.scene("library", more=("--model", "nai:NAID5F", "--output", self.data.parent / "new.png", "--dry-run", *more), command=("generate",))
+        first = call()
+        self.assertEqual(list(first)[:2], ["not_made_yet", "check_first"], "small models do not read to the end")
+        self.assertEqual(first["check_first"]["from_a_random_post"], first["made_from"]["from_the_post"])
+        self.assertNotIn("check_first", call("--no-post"))
+        first = call()
+        gone = first["made_from"]["from_the_post"][0]
+        second = call("--leave-out", gone)
+        self.assertEqual(second["made_from"]["from_the_post"], first["made_from"]["from_the_post"][1:])
+
     def test_words_that_are_no_tag_are_reported(self):
         body = self.call("--mode", "NAI", "random", "--scene", "우주정거장뭐시기")[1]
         self.assertEqual(body["error"]["code"], "words_not_understood")
@@ -259,6 +312,8 @@ class Tool(unittest.TestCase):
         self.assertIn("--scene=library", words)
         self.assertEqual([word for word in words if word.startswith("--character=")], ["--character=rumia", "--character=3"])
         self.assertIn("--scene=", self.words(characters="rumia"), "a name alone is enough")
+        self.assertLessEqual({"--no-post", "--leave-out=sheath, arms up"}, set(self.words(scene="library", no_post=True, leave_out=["sheath", "arms up"])))
+        self.assertNotIn("--no-post", self.words(scene="library", no_post=False))
         self.assertIn("--prompt=a robot", self.words(exact_prompt="a robot"))
         for given in ({}, {"scene": "x", "exact_prompt": "y"}):
             with self.assertRaises(agent_mcp.Refused):

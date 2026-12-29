@@ -42,6 +42,9 @@ class FakeContext:
     def generation_param_schema_payload(self):
         return {"type": "schema"}
 
+    def module_state_payload(self, module_id):
+        return {"type": "module_state", "module_id": module_id}
+
 
 class UrlCredentialTests(unittest.TestCase):
     def test_userinfo_and_token_query_masked(self):
@@ -108,16 +111,18 @@ class AccessBroadcastTests(unittest.TestCase):
         raw, other = FakeSocket(), FakeSocket("10.0.0.2")
         wrapped = AgentReplySocket(raw, "call1", SimpleNamespace(), {"type": "set_no_api"})
         asyncio.run(_broadcast_access(FakeContext(), wrapped, {raw, other}, "127.0.0.1"))
-        self.assertEqual(len(raw.sent), 4)
+        # WEBUI 도 캐릭터 상태를 함께 보낸다 - 모드를 바꾸면 앞 모드의 캐릭터가 화면에 남지 않게(2026-12-29).
+        self.assertEqual(len(raw.sent), 5)
+        self.assertEqual(raw.sent[-1]["module_id"], "character")
         self.assertTrue(all(msg.get("_agent_call_id") == "call1" for msg in raw.sent))
-        self.assertEqual(len(other.sent), 4)
+        self.assertEqual(len(other.sent), 5)
         self.assertTrue(all("_agent_call_id" not in msg for msg in other.sent))
         self.assertEqual(other.sent[0]["host"], "10.0.0.2")
 
     def test_browser_requester_unchanged(self):
         raw, other = FakeSocket(), FakeSocket()
         asyncio.run(_broadcast_access(FakeContext(), raw, {raw, other}, "127.0.0.1"))
-        self.assertEqual((len(raw.sent), len(other.sent)), (4, 4))
+        self.assertEqual((len(raw.sent), len(other.sent)), (5, 5))
 
 
 if __name__ == "__main__":

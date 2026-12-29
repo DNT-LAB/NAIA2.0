@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.headless_result_service import HeadlessResultStore  # noqa: E402
+from core.headless_save_service import HeadlessSaveService  # noqa: E402
 from core.headless_viewer_binding_service import (  # noqa: E402
     HeadlessViewerBindingService,
     VIEWER_ACTIONS,
@@ -28,20 +29,6 @@ def check(name: str, ok: bool, detail: str = "") -> None:
         FAILURES.append(name)
 
 
-class FakeQuicksave:
-    """Ctrl+S 빠른 저장이 쓰는 폴더. 숏컷은 이제 이것을 그대로 쓴다."""
-
-    def __init__(self, ctx: "FakeContext") -> None:
-        self.ctx = ctx
-
-    def quicksave_directory(self) -> Path:
-        raw = str(self.ctx.auto_save_state.get("quicksave_dir") or "").strip()
-        base = Path(raw) if raw else (self.ctx.root / "output")
-        if str(self.ctx.auto_save_state.get("quicksave_folder") or "date") == "date":
-            base = base / self.ctx.session_timestamp
-        return base
-
-
 class FakeContext:
     """서비스가 쓰는 최소한의 계약만 흉내낸다."""
 
@@ -49,13 +36,14 @@ class FakeContext:
         self.root = root
         self.result_store = HeadlessResultStore()
         self.session_timestamp = "20260806_101112"
+        self.save_directory_state = {"base_path": str(root / "output")}
         self.auto_save_state = {"quicksave_dir": "", "quicksave_folder": "date"}
 
     def _save_path(self, *parts) -> Path:
         return self.root.joinpath(*[str(p) for p in parts])
 
-    def _save_service(self) -> FakeQuicksave:
-        return FakeQuicksave(self)
+    def _save_service(self) -> HeadlessSaveService:
+        return HeadlessSaveService(self)
 
 
 class FakeItem:
@@ -123,7 +111,7 @@ def main() -> int:
         svc.save({"bindings": [{"input_id": "key:F5", "action": "copy"}]})
         shared = svc.resolve_dest_dir(svc.find_binding("key:F5"))
         check("경로를 안 적으면 빠른 저장 폴더로 간다",
-              shared.resolve() == ctx._save_service().quicksave_directory().resolve(),
+              shared.resolve() == (root / "output" / ctx.session_timestamp).resolve(),
               str(shared))
         picks = root / "picks"
         ctx.auto_save_state["quicksave_dir"] = str(picks)

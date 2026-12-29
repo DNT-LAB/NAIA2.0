@@ -118,8 +118,8 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-headless.txt
 
-      - name: install headless requirements
-        run: python -m pip install -r requirements-headless.txt
+      - name: install headless requirements and test runner
+        run: python -m pip install -r requirements-headless.txt pytest
 
       # PROJECT_LAYOUT_POLICY.md 의 Validation Gates 중, 원격 checkout 에서 의미 있는 것만 돌린다.
       # 아래 4개는 로컬 전용 폴더(refactor_plans/, tests/)를 전제로 하므로 CI 에서 제외한다.
@@ -145,7 +145,11 @@ jobs:
         run: |
           for t in tools/test_*.py; do
             echo "::group::$t"
-            python "$t"
+            case "$t" in
+              tools/test_lora_autotag.py|tools/test_lora_trainer_kit.py)
+                python -m pytest -q -p no:cacheprovider "$t" ;;
+              *) python "$t" ;;
+            esac
             echo "::endgroup::"
           done
 

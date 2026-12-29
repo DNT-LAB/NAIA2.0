@@ -372,11 +372,26 @@ def _read_prompt(text: Any, keywords: dict[str, str], server_url: str) -> tuple[
     return clean, found, words_of(text, found)
 
 
+def _refuse_unread_tokens(params: dict[str, Any]) -> None:
+    """NAIA 의 기본 그래프인데 LoRA 를 걸지 않는 자리(체크포인트 등) - 표기가 글로 새어 들어가지 않게 까닭을 들어 멈춘다.
+    커스텀 워크플로는 그대로 보낸다 - `<lora:..>` 를 스스로 읽는 노드가 있을 수 있다."""
+    if params.get("comfyui_workflow_has_custom") or applies_to(params):
+        return
+    try:
+        words = token_words(params.get("input"))
+    except PromptLoraError as exc:
+        words = [exc.token]
+    if words:
+        raise ComfyLoraError("LORA_NOT_SUPPORTED", "프롬프트의 LoRA 는 ComfyUI 의 ANIMA 워크플로우에서만 적용됩니다. "
+                             f"프롬프트에서 LoRA 를 빼거나 ANIMA 로 바꿔 주세요: {', '.join(words)}")
+
+
 def prepare_request(params: dict[str, Any], server_url: str) -> dict[str, Any] | None:
     """그래프를 짓기 직전 - 이 시도가 쓸 {input, loras}. 걸 것이 없으면 None(요청은 이 기능이 없을 때와 같다)."""
     params.pop(APPLIED_KEY, None)
     params.pop(USED_KEY, None)
     if not in_use(params):
+        _refuse_unread_tokens(params)
         return None
     chain = normalize_chain(params.get(PARAM_KEY))
     try:

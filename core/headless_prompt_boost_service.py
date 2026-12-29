@@ -14,10 +14,13 @@ import random
 import re
 import sys
 import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from core.prompt_context import PromptContext
+from core.event_map.policy import is_color_only, normalize
+from core.tag_combo.noise import is_color_tag
 from core import danbooru_weight_stats as weight_stats
 from core.danbooru_weight_post import (
     DEFAULTS, effective_settings, finalize, format_weight, group_indices, is_new_design, split_prompt,
@@ -35,6 +38,68 @@ _PERSON_TAGS = frozenset({
 })
 
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+# The combo matcher carries the feature-removal color.txt vocabulary, including
+# prints and stripes. E621 also spells two-tone as two_tone and uses its own
+# names for markings, shading and patterns. Match words so "covered" survives.
+_E621_COLOR_OR_PATTERN = re.compile(
+    r"\b(?:gray|blond|amber|tan|rgb|colou?rs?|colou?red|multicoloured|monotone|monochrome|"
+    r"(?:two|three|multi)[ -]toned?|iridescent|countershade|countershading|"
+    r"patterns?|patterned|camo|floral|polka[ -]dot(?:s|ted)?|stripes?|spotted|speckled|mottled|"
+    r"markings?|pawprint|checkerboard|gingham|tartan|pinstriped)\b"
+    r"|^(?:light|lighter|darker|pale)[ -]"
+    r"(?:skin|skinned|body|hair|fur|ears|tail|face|nose|belly|breasts|balls|areolae)\b"
+)
+# Reviewed E621 names that imply a specific color or design without a color word.
+# Keep these exact: a heart gesture and a flag held in the hand are still useful.
+_E621_DESIGNS = frozenset({
+    "highlights (coloring)", "dipstick antennae", "dipstick ears", "dipstick horn", "dipstick tail",
+    "ringed tail", "tighty whities", "flag clothing", "flag design", "flag swimwear", "pokeball clothing",
+    "heart boxers", "heart clothing", "heart diaper", "heart shirt", "heart topwear", "heart underwear",
+    "star clothing", "starry diaper", "pentagram harness", "childish panties", "childish underwear",
+    "geometric background", "psychedelic background", "dotted background",
+})
+_NON_COLOR_NAMES = frozenset({
+    "black eye (injury)", "black hole", "red panda", "red fox", "dark elf", "dark room",
+    "gold (metal)", "silver (metal)", "orange (fruit)", "strawberry", "tan line", "tan lines",
+    "hand print on butt", "mole (marking)", "colored pencil", "color wheel", "game boy color",
+})
+
+
+@lru_cache(maxsize=16384)
+def is_color_or_pattern(name: str) -> bool:
+    """Only for proposed additions, before either engine spends a selection slot."""
+    tag = normalize(name)
+    if tag in _NON_COLOR_NAMES:
+        return False
+    return (tag in _E621_DESIGNS or is_color_tag(tag) or is_color_only(tag)
+            or bool(_E621_COLOR_OR_PATTERN.search(tag)))
+
+
+class _E621CandidateFilter:
+    """Use v2's pre-selection hook without modifying the shared ban list."""
+
+    def __init__(self, banned):
+        self.banned = banned
+
+    def match(self, tag: str, **ancestors) -> str | None:
+        if is_color_or_pattern(tag):
+            return "color_or_pattern"
+        return self.banned.match(tag, **ancestors)
+
+
+def _e621_debug_summary(engine):
+    # Some colors are already ineligible before match() runs. Omit them from
+    # every reason, keeping the same top 30 diagnostics for other candidates.
+    limit = 30
+    while True:
+        summary = engine.debug_summary(limit)
+        dropped = summary["dropped"]
+        visible = [row for row in dropped if not is_color_or_pattern(row["tag"])]
+        if len(visible) >= 30 or len(dropped) < limit:
+            return {**summary, "dropped": visible[:30]}
+        limit *= 2
 
 
 class HeadlessPromptBoostService:
@@ -335,7 +400,6 @@ class HeadlessPromptBoostService:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             self._e621_recommend = module.recommend_detailed
-        from core.e621_boost_v2 import is_color_or_pattern
 
         # Preserve the static engine's order. Its category and total limits
         # must count only the suggestions left after removing color variants.
@@ -380,7 +444,7 @@ class HeadlessPromptBoostService:
                     # Shared tags link the vocabularies. Only E621 additions reach the prompt.
                     # target_tags = 지금 프롬프트(가변이 넣은 태그 포함) - 근거는 아니고 '이미 있음' · 충돌 검사에만 든다
                     candidates = self._e621_v2.recommend(
-                        input_tags, banned=banned, max_shared=0, max_e621=cap,
+                        input_tags, banned=_E621CandidateFilter(banned), max_shared=0, max_e621=cap,
                         mode=mode, hidden=hidden, rating=rating, present=list(target_tags),
                     )
                     if self._e621_v2.status in ("missing", "invalid"):
@@ -388,7 +452,7 @@ class HeadlessPromptBoostService:
                         print("[e621] V2 pack unavailable; using legacy with ban filter")
                         candidates = self._legacy_e621_results(input_tags, mode) if cap else []
                     else:
-                        summary = self._e621_v2.debug_summary(30)
+                        summary = _e621_debug_summary(self._e621_v2)
                         debug.update(engine="v2", context=summary["context"], rating=rating,
                                      adult_gate=summary.get("adult_gate"), dropped=summary["dropped"])
                 else:

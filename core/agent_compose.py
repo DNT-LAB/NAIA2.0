@@ -372,13 +372,17 @@ _MADE_LIKE = re.compile(r"chibi(?: only| inset)?|mini ?(?:girl|boy|person)s?|(?:
                         r"(?:fake |magazine |album |manga |doujin )?cover(?: page)?|collage|zoom layer|(?:column )?lineup|(?:reference|character) sheet|expression chart|"
                         r"multiple views|age (?:progression|comparison)|(?:speech|thought) bubble|spoken .+|sound effects|"
                         r"(?:\w+ )?(?:text|commentary)|translation request|virtual youtuber|animated|official art|game cg")
-_SAYS_NOTHING = {"and", "only", "with", "text", "name", "style", "medium", "view", "views", "difference", "multiple"}
+# A picture of one of them: two named characters became one person with these.
+_ONE_SEEN = re.compile(r"(?:[\w-]+ )?focus|(?:\w+ )*pov(?: \w+)*|(?:head |face )?out of frame|selfie")
+_SAYS_NOTHING = {"and", "only", "with", "text", "name", "style", "medium", "view", "views", "difference", "multiple", "focus", "out", "of", "frame"}
+DESCRIBED = 5     # wishes in a scene from which on the user has described the picture, and a random post only disturbs it
 
 
-def is_beside(tag: str, asked: set[str]) -> bool:
-    """Whether a tag of a post is a relation or a manner of drawing that the words of the wish (`asked`) do not speak of."""
+def is_beside(tag: str, asked: set[str], *, together: bool = False) -> bool:
+    """Whether a tag of a post is a relation or a manner of drawing that the words of the wish (`asked`) do not speak of.
+    `together`: several characters were named, and all of them are to be seen."""
     text = _plain(tag)
-    return bool(_RELATION.fullmatch(text) or _MADE_LIKE.fullmatch(text)) and not (set(re.findall(r"\w+", text)) - _SAYS_NOTHING) & asked
+    return bool(_RELATION.fullmatch(text) or _MADE_LIKE.fullmatch(text) or together and _ONE_SEEN.fullmatch(text)) and not (set(re.findall(r"\w+", text)) - _SAYS_NOTHING) & asked
 
 
 # -- the post --
@@ -391,6 +395,24 @@ _VAGUE = {"한", "두", "세", "양", "이", "그", "손", "팔", "다른", "위
 
 
 _LIGHT = re.compile(r"(있|하|되|오|가|내리|나오|보이)(는|기)$")   # "비 오는", "혼자 있는": the verb adds nothing to look for
+
+
+# "노는" is no oar (노) and "자는" no ruler (자): what these forms of a verb mean by themselves.
+_VERBS = {tag: stems.split() for tag, stems in {
+    "playing": "노 놀", "sleeping": "자", "crying": "우 울", "smile": "웃", "running": "뛰 달리", "eating": "먹", "sitting": "앉", "standing": "서",
+    "lying": "눕", "walking": "걷", "reading": "읽", "dancing": "춤추", "drinking": "마시", "swimming": "헤엄치", "singing": "노래하"}.items()}
+_STEMS = {stem for stems in _VERBS.values() for stem in stems} | set("나여파미드도부보쓰타쉬사하오가주지끼피치")
+
+
+_OTHER_NOUN = set("사나도부가")   # 사기 is a scam, 도기 pottery
+
+
+def _verb(word: str) -> tuple[bool, str]:
+    """(whether this is a verb in the form of 노는 or 놀고, its tag if the word alone has one)."""
+    stem = word[:-1] if len(word) > 1 and word[-1] in "는고" else ""
+    if stem not in _STEMS or word[-1] == "고" and not any(stem in stems for stems in _VERBS.values()):   # "보고", "사고" are nouns too
+        return False, ""
+    return True, next((tag for tag, stems in _VERBS.items() if stem in stems), "")
 
 
 def _bare(word: str) -> str:
@@ -420,7 +442,7 @@ def _korean_tags(context: Any, source: Any, word: str, knows: Any, exact: bool =
             if word.replace(" ", "") in names:
                 named.append((names.count(word.replace(" ", "")) < 2, tag, posts))
             elif not exact and len(parts) > 1 and posts >= RARE:   # one word alone: only a tag of that name; "로시" is not russia (로시야)
-                about = f"{' '.join(names)} {entry.get('_kw_lower') or ''} {entry.get('description') or ''}"
+                about = f"{' '.join(names)} {entry.get('_kw_lower') or ''} {entry.get('description') or ''}".replace("마시멜로", "")   # drinking (마시는) is no marshmallow
                 if all(said(part, about) for part in parts):
                     covering.append((tag, posts))
         if named or covering:   # a name given twice, as group and as name, is the tag's own: 숲 is forest before nature
@@ -457,8 +479,13 @@ def _korean_parts(context: Any, source: Any, text: str, knows: Any) -> list[str]
             if set(map(_bare, part.split())) <= _VAGUE or part == text:
                 continue
             plain = " ".join(words[at:end])
-            verb = plain[:-1] + "기" if len(words[end - 1]) > 1 and plain.endswith("는") else ""   # "책 읽는" -> 책 읽기
-            wishes = [wish for wish in dict.fromkeys((part, verb)) if wish and not _LIGHT.search(wish)]
+            is_verb, alone = _verb(plain)
+            if alone and knows(alone):
+                found.append(alone)
+                at = end
+                break
+            verb = plain[:-1] + "기" if len(words[end - 1]) > 1 and plain.endswith("는") and words[end - 1][:-1] not in _OTHER_NOUN else ""   # "책 읽는" -> 책 읽기
+            wishes = [wish for wish in dict.fromkeys(("" if is_verb else part, verb)) if wish and not _LIGHT.search(wish)]
             tags = [tag] if (tag := _people_tag(plain) or _people_tag(part)) else next(filter(None, (
                 _korean_tags(context, source, wish, knows, exact=" " not in wish or not wish.endswith("기")) for wish in wishes)), [])
             if tags:
@@ -482,7 +509,7 @@ def read_words(context: Any, source: Any, text: str, knows: Any) -> list[dict[st
         row: dict[str, Any] = {"said": term, "tag": "", "or": [], "phrase": "", "parts": []}
         out.append(row)
         if not word.isascii():
-            tags = _korean_tags(context, source, word, knows)
+            tags = [alone] if (alone := _verb(word)[1]) and knows(alone) else _korean_tags(context, source, word, knows)
             if not tags:
                 row["parts"] = _korean_parts(context, source, word, knows)
                 continue
@@ -598,6 +625,22 @@ def _extra(missing: list[str], write: list[str], lost: list[str], used: list[str
     return [tag for tag in [*missing, *write] if tag not in used]
 
 
+def _same_posts(args: Any, posts: list[dict[str, Any]], record: dict[str, Any], extra: list[str]) -> list[dict[str, Any]]:
+    """The posts of the preview once more when the scene was only touched up since: an agent has read their tags and chosen what to leave out.
+    They stay when they have every tag that is asked for now, and no earlier wish was taken back."""
+    before = getattr(args, "shown_posts", None)
+    if not before or before["source"] != record["source"] or len(before["posts"]) != len(posts):
+        return posts
+    now, had = record["posts_have"], before["have"]
+    said = [_plain(text) for text in (*now, *extra)]
+    kept = all(any(f" {_plain(tag)} " in f" {text} " for text in said) for tag in had)
+    new = {_plain(tag) for tag in now} - {_plain(tag) for tag in had}
+    if not kept or any(new - {_plain(tag) for tag in _split(post["general"])} for post in before["posts"]):
+        return posts
+    record["same_post"] = "as in the preview"
+    return [{**post, "draft_protected": list(dict.fromkeys([*post["draft_protected"], *now]))} for post in before["posts"]]
+
+
 def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], chosen: dict[str, str], *, apart: bool
          ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """(source rows for the prompt pipeline, what the answer says about them). `apart`: characters have prompts of their own."""
@@ -613,7 +656,9 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
             counts = agent_explore._tag_posts(source.project_root)
             search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
             asked = ", ".join([*search, *_extra([], write, lost, search)])
-    if no_post := bool(getattr(args, "no_post", False)):   # this picture only: the user has described it, a post would only add what is not theirs
+    described = len([term for term in _split(asked) if not _COUNTED.match(_plain(term))]) >= DESCRIBED and way == "auto" and not (
+        args.include or args.from_result or args.persons or getattr(args, "leave_out", "") or getattr(args, "shown_posts", None))
+    if no_post := bool(getattr(args, "no_post", False)) or described:   # this picture only: a post would only add what is not the user's
         from core.agent_tags import prepare
         way = "written"
         prepare(context, source)
@@ -657,6 +702,12 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     if drawn is None:
         drawn = _from_archive(context, source, args, people)
     posts, record, extra = drawn
+    if described and record["source"] == "as written":
+        record["why"] = (f"The scene names {DESCRIBED} or more things, so nothing was taken from a random post. If the user wants a post all the same: "
+                         "options set prompt_from event-map")
+    elif record.get("posts_have") is not None:
+        posts = _same_posts(args, posts, record, extra)
+        args.drawn_posts = {"source": record["source"], "have": list(record["posts_have"]), "posts": [dict(post) for post in posts]}
     extra = list(dict.fromkeys([*extra, *(getattr(args, "picked_tags", None) or [])]))
     own = record["source"] == "posts of these characters"
     shows = getattr(args, "shows", None)   # what the user's reference pictures decide (agent_references)
@@ -664,6 +715,7 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     clean = chosen["strip_looks"] == "always" or (chosen["strip_looks"] == "auto" and bool(people or shows and shows.person))
     flat = any({"flat chest", "small breasts"} & {_plain(tag) for tag in _split(row["prompt"])} for row in people)
     gone: dict[str, None] = {}
+    together = sum(row["gender"] != "object" for row in people) > 1
     borrowed = way != "written" and not getattr(args, "picked_post", None)   # the user saw a picked one
     beside: dict[str, None] = {}
     unwanted = {_plain(tag) for tag in _split(getattr(args, "leave_out", "") or "")}
@@ -684,7 +736,7 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
             wanted = {_plain(tag) for tag in post["draft_protected"]}
             asked_words = {word for text in (*wanted, *extra, *(row["prompt"] for row in everyone)) for word in re.findall(r"\w+", _plain(text))}
             tags = _split(post["general"])
-            out = [tag for tag in tags if _plain(tag) not in wanted and (_plain(tag) in unwanted or is_beside(tag, asked_words))]
+            out = [tag for tag in tags if _plain(tag) not in wanted and (_plain(tag) in unwanted or is_beside(tag, asked_words, together=together))]
             beside.update(dict.fromkeys(out))
             post["general"] = ", ".join(tag for tag in tags if tag not in out)
             if len(posts) == 1:

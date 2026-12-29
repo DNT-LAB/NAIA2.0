@@ -87,6 +87,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -304,7 +305,7 @@ def parser() -> argparse.ArgumentParser:
         source.add_argument("--scene", help="What the user wants to see, without the characters' looks: \"library, reading\" (English or Korean; "
                             "empty: anything). The prompt is made from a real post with these tags. The normal way to make an image")
         sub.add_argument("--no-post", action="store_true", help="With --scene, for this call: only these tags, the characters and the preset. For a picture "
-                         "the user has described (who does what, where, clothes, light). Otherwise a random post fills in what they did not say")
+                         "the user has described (who does what, where, clothes, light). Otherwise a random post fills in what they did not say; a scene of five or more things borrows nothing anyway")
         sub.add_argument("--leave-out", default="", metavar="TAGS", help="With --scene: tags of the random post to drop because they have nothing to do with "
                          "the wish (made_from.from_the_post lists them). Relations, chibi, comic and other manners of drawing go by themselves")
         if name == "generate":
@@ -1062,9 +1063,17 @@ def draw_seed(session, args):
     from core.agent_compose import options
     asked = {**{name: getattr(args, name, None) or None for name in _DRAWN_BY}, "options": options(session)}
     key = hashlib.sha256(json.dumps(asked, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    # The same request but for words of the scene and the places of the people.
+    rest = {**asked, "scene": None, "character": [re.sub(r"\s@.*$", "", text, flags=re.DOTALL) for text in args.character or []]}
+    args.draw_rest = hashlib.sha256(json.dumps(rest, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
     shown = (session.data.get("shown") or {}) if session is not None else {}
-    if args.command == "generate" and (not args.dry_run or args.leave_out) and shown.get("key") == key and 0 <= time.time() - shown["time"] < PREVIEW_HOURS * 3600:
-        return shown["seed"], key, True
+    if args.command == "generate" and 0 <= time.time() - shown.get("time", 0) < PREVIEW_HOURS * 3600:
+        same = shown.get("key") == key
+        before, now = ({term.strip().lower() for term in (text or "").split(",") if term.strip()} for text in (shown.get("scene"), args.scene))
+        touched_up = not same and shown.get("rest") == args.draw_rest and len(before & now) * 2 >= max(1, len(before))
+        if touched_up or same and (not args.dry_run or args.leave_out):   # the very same preview again asks for another post
+            args.shown_posts = shown.get("posts")
+            return shown["seed"], key, same
     return random.SystemRandom().randrange(2**32), key, False
 
 
@@ -1201,6 +1210,7 @@ def execute(context, source, args, secrets=(), session=None):
     drawn = None
     agent_size.settle(source, args)
     if args.random_seed is None and (args.command == "random" or args.random or args.scene is not None or args.size_way == "random"):
+        said_scene = args.scene   # the names in it are taken out later
         args.random_seed, *drawn = draw_seed(session, args)
     if args.random_seed is not None:
         import numpy as np
@@ -1340,7 +1350,8 @@ def execute(context, source, args, secrets=(), session=None):
     if drawn and session is not None:
         made = args.command == "generate" and not args.dry_run
         session.update(lambda data: data.pop("shown", None) if made else data.__setitem__(
-            "shown", {"key": drawn[0], "seed": args.random_seed, "time": time.time()}))
+            "shown", {"key": drawn[0], "seed": args.random_seed, "time": time.time(), "scene": said_scene, "rest": args.draw_rest,
+                      **({"posts": posts} if (posts := getattr(args, "drawn_posts", None)) and args.count <= 10 else {})}))
         if made and drawn[1]:
             base["prompt_as_shown"] = True
         elif args.command == "generate" and not made:

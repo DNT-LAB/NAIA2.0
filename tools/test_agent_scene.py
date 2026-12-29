@@ -266,6 +266,72 @@ class Scene(tiny.Narrow):
             self.assertFalse(agent_compose.is_beside(tag, {"library"}), tag)
         self.assertFalse(agent_compose.is_beside("mother and daughter", {"mother"}), "asked for")
 
+    def test_nobody_is_lost_when_several_are_named(self):
+        for tag in ("solo focus", "female pov", "pov", "reflection focus", "head out of frame"):
+            self.assertTrue(agent_compose.is_beside(tag, {"library"}, together=True), tag)
+            self.assertFalse(agent_compose.is_beside(tag, {"library"}), "one person may be seen like that")
+        self.assertFalse(agent_compose.is_beside("pov", {"pov"}, together=True), "asked for")
+        post_ = {"general": "2girls, library, smile, solo focus, female pov", "draft_protected": ["library"], "draft_extra": "", "rating": "g", "event_map_combo": True}
+        for people, gone in ((("rumia", "flandre scarlet"), True), (("rumia",), False), (("rumia", "object, cup"), False)):
+            with patch.object(agent_compose, "_from_event_map", return_value=([dict(post_)], {"source": "event map", "posts": 1}, [])):
+                made = self.scene("library", *people)["made_from"]
+            self.assertEqual("solo focus" not in made["from_the_post"], gone, people)
+
+    def test_a_scene_of_many_wishes_borrows_nothing(self):
+        many = "library, reading, night, candle light, sitting by the window"
+        made = self.scene(many, "rumia")["made_from"]
+        self.assertEqual((made["source"], "why" in made), ("as written", True))
+        self.assertEqual(self.scene("library, reading, night, sitting", "rumia")["made_from"]["source"], "event map")
+        self.assertEqual(self.scene("1girl, solo, library, reading, night, sitting")["made_from"]["source"], "event map", "the head count is no wish")
+        self.assertEqual(self.scene(many, "rumia", more=("--leave-out", "smile"))["made_from"]["source"], "event map", "who leaves out wants a post")
+        self.ok("options", "set", "prompt_from", "event-map")
+        self.assertEqual(self.scene(many, "rumia")["made_from"]["source"], "event map", "the user's own choice")
+
+    def test_a_verb_is_no_thing_of_the_same_sound(self):
+        for word, tag in (("노는", "playing"), ("놀고", "playing"), ("자는", "sleeping"), ("우는", "crying")):
+            self.assertEqual(agent_compose._verb(word), (True, tag))
+        for word in ("개는", "새는", "고양이는", "보고", "사고", "노", "자", "는", ""):
+            self.assertFalse(agent_compose._verb(word)[0], word)
+        found = []
+        with patch.object(agent_compose, "_korean_tags", side_effect=lambda context, source, word, *rest, **more: found.append(word) or {"노": ["oar"], "해변": ["beach"], "사기": ["scam"]}.get(word, [])):
+            read = lambda text: agent_compose._korean_parts(None, None, text, lambda tag: True)
+            self.assertEqual(read("해변에서 노는"), ["beach", "playing"])
+            found.clear()
+            self.assertEqual(read("해변에서 사는"), ["beach"])
+            self.assertFalse([word for word in found if "사기" in word], "사기 is a scam, not living somewhere")
+
+    def test_drinking_is_no_marshmallow(self):
+        from types import SimpleNamespace
+        words = {"marshmallow": {"keywords_kr": "<마시멜로>", "description": "설탕, 물, 젤라틴 등으로 만든 과자."}, "drinking water": {"keywords_kr": "<음수>", "description": "물을 마시는 행위."}}
+        with patch("core.agent_characters._korean", return_value=[[("marshmallow", 1274), ("drinking water", 900)]]):
+            found = agent_compose._korean_tags(SimpleNamespace(kr_tags_raw=words), None, "물 마시는", lambda tag: True)
+        self.assertEqual(found, ["drinking water"])
+
+    def test_a_touched_up_scene_keeps_the_post_of_the_preview(self):
+        from core.secure_token_manager import SecureTokenManager
+        (self.data / "config").mkdir(exist_ok=True)
+        SecureTokenManager(self.data / "config" / "secure_tokens.json").save_token("nai_token", "pst-test-not-real")
+        def call(scene, *more, who=("rumia",)):
+            return self.scene(scene, *who, more=("--model", "nai:NAID5F", "--output", self.data.parent / "new.png", "--dry-run", *more), command=("generate",))["made_from"]
+
+        def drawn(which, have):
+            row = {"general": ", ".join(which), "draft_protected": list(have), "draft_extra": "", "rating": "g", "event_map_combo": True}
+            return patch.object(agent_compose, "_from_event_map", return_value=([row], {"source": "event map", "posts": 3, "posts_have": list(have)}, []))
+        first, other = ["1girl", "library", "book", "smile"], ["1girl", "library", "tree", "reading"]
+        with drawn(first, ["library"]):
+            self.assertNotIn("same_post", call("library"))
+        with drawn(other, ["library"]):
+            made = call("library, by the big window", who=("rumia @ B3",))
+            self.assertEqual((made["same_post"], made["from_the_post"]), ("as in the preview", ["book", "smile"]))
+            self.assertEqual(call("library, by the big window", "--leave-out", "smile", who=("rumia @ B3",))["from_the_post"], ["book"], "and again")
+        with drawn(other, ["library", "reading"]):
+            self.assertNotIn("same_post", call("library, by the big window, reading"), "the post of the preview does not have it")
+        with drawn(first, ["beach"]):
+            self.assertNotIn("same_post", call("beach"), "something else")
+        with drawn(other, ["library"]):
+            call("library, night")
+            self.assertNotIn("same_post", call("library, night", who=("flandre scarlet",)), "somebody else")
+
     def test_leaving_out_keeps_the_post_that_was_shown(self):
         from core.secure_token_manager import SecureTokenManager
         (self.data / "config").mkdir(exist_ok=True)

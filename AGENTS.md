@@ -12,7 +12,9 @@ Two ways to make an image, by what the user said; write `--scene` in English, as
 
 - **A short wish** ("도서관에서 책 읽는 그림"): `generate --scene "library, reading" --character "NAME" --dry-run`. A random real post fills in the rest. Read `check_first`, drop what has nothing to do with the wish with `--leave-out "sake, cup"`, then the same call without `--dry-run`.
   "해변에서 노는 그림", "카페에서 이야기하는 그림" are short wishes too: without the post such a picture stays plain. When unsure, take this way.
-- **A described picture** (the user named at least three of: who does what, where, clothes, light, things): `generate --no-post --scene "..." --character "NAME @ B3" ...`. Nothing from a random post.
+- **A described picture** (the user named at least three of: who does what, where, clothes, light, things): `generate --no-post --scene "..." --character "NAME @ B3" ...`. Nothing from a random post. A scene of five or more things goes this way by itself (`made_from.why`).
+
+After a preview the scene may be touched up: as long as the post fits, it stays the same one (`made_from.same_post`).
 
 The CLI session can use the app's last saved settings. An open app alone does not select live control. Applying an existing LoRA is ordinary generation.
 

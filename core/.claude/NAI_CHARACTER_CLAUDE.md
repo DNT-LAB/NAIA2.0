@@ -100,6 +100,42 @@ HeadlessSettings 는 `NAICharacterData` 를 거치지 않고 정규화 리스트
 
 ---
 
+### ComfyUI(ANIMA 포함) · WEBUI - 슬롯을 프롬프트에 끼운다 (사용자 지정 2026-12-29)
+
+캐릭터를 따로 싣는 칸이 없다. `core/comfyui_character_prompt.py` 가 **보내기 직전**(와일드카드 전개 뒤)에 끼운다.
+
+| 켜진 캐릭터 | 작가 태그 뒤 | 프리픽스 끝 |
+|---|---|---|
+| 1명 | `(이름:w)` | `(main character: 성별, 나머지:w)` |
+| 1명 + 붙여쓰기(`join_character`) | `(main character: 성별, 이름, 나머지:w)` | - |
+| 2~6명 | `(first character: 성별, 이름, 나머지:w), (second character: ...)` | - |
+
+- 작가 태그가 없으면 인원수 태그 뒤 -> 프리픽스 끝 -> 맨 앞. 이름 = 사전의 캐릭터, 없으면 첫 태그.
+- 가중치는 슬롯에 있다: `name_weight` · `rest_weight` · `char_weight`. 안쪽 괄호의 숫자는 ComfyUI 에서만 미리 곱해 적는다
+  (WEBUI 는 겹친 괄호를 스스로 곱한다 - `NESTED_MODES`).
+- 모드 판정은 `inserts_into_prompt(mode)` 하나로 한다.
+- 로컬 줄에는 작품명 가중치(`copyright_part`)도 [이름:0.75] · [전체:0.75] 도 없다(사용자 지시 2026-12-29) - 슬롯의 가중치 칸으로만 조절한다.
+- TOOLS & ASSISTANTS 의 캐릭터 줄은 NAI 에만 둔다(`launcherModes`) - 로컬은 퀵 패널 [Manage] · Ctrl+P 로 연다.
+- 성별 = `female` · `male` · `other` - "main character: 이름" 을 한 이름으로 읽는 모델이 있어 사이에 넣는다. 슬롯에 적은 girl · boy ·
+  other 가 먼저(그 태그를 대신한다) -> `data/character_analysis.json` -> 없으면 female. 1명이고 나머지 태그가 없으면 이름만 넣는다.
+- 퀵 패널 톱니의 옵션 둘(모드별 캐릭터 설정에 저장): `plain_character` = 괄호 · 숫자 없이 태그만, `unlabeled_character` = 성별과
+  `main character:` 류의 머리말 없이. 끼우는 모양만 바꾸는 값은 `OPTION_KEYS` 에 더한다 - 저장 · 상태 · 명령이 함께 따라온다.
+- 톱니의 셋째 옵션 `signature_character`(주요 특징만 넣기 · 기본 꺼짐) = 사전에서 **꺼낼 때** 대표 특징만 고른다. 이미 적힌 슬롯은 안 고친다.
+  - 고르는 규칙은 `core/character_signature_tags.py` 하나뿐이다(35% 미만은 안 쓴다 · 오드아이는 낱말을 남긴다 · 작품명은 뺀다).
+  - 옵션은 화면이 보내지 않고 서버가 모드 설정에서 읽는다(`_signature_on`). 화면은 슬롯에 넣을 줄이라는 표시(`slot_line`)만 보낸다.
+  - 랜덤 풀은 만들 때의 옵션을 기억한다(`roster["signature"]`). 옵션을 바꾸면 `sync_session_signature` 가 살아 있는 풀을 다시 적는다.
+  - 풀은 1만 7천 명까지 간다 - 사람마다 명단을 훑는 `_session_line_for` 를 반복문에서 부르지 않는다(8초).
+- 자동완성 카드의 [Copy All (자연어 기반)] = 같은 규칙으로 고른 태그를 문장으로(`signature_sentence` · 응답의 `character_details.sentence`).
+  본문에는 쉼표를 쓰지 않는다. 옵션과 무관하게 모든 모드에서 나온다.
+- 상한은 `max_character_slots(mode)` - ComfyUI · WEBUI 6 · NAI 25.
+- **네거티브는 한 명만**(`negative_slot`) - 켜진 것 중 맨 앞. 전체 네거티브 뒤에 붙는다.
+- 두 번 끼우지 않기: 결과의 `_inserted_characters` 에 끼우기 전 글이 있다. 다시 생성은 되돌린 뒤 지금 슬롯을 끼우고,
+  [그대로 다시] 는 `_keep_inserted_characters` 로 보낸 글 그대로 간다.
+- 자기 글이 전부인 요청(`_LOCAL_OWN_PROMPT_KEYS`)에는 안 끼운다. **새 요청 종류를 만들면 여기부터 본다.**
+- 모드를 바꾸면 서버가 캐릭터 상태를 보내야 한다(`session_commands` · `api_control_commands`) - 안 보내면 앞 모드의 캐릭터가 남는다.
+
+---
+
 ## 3. Character Reference
 
 ### 진입점 — 직접 조립하지 말 것

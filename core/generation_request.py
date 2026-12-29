@@ -43,7 +43,13 @@ def restore_executed_character_params(params: dict, *, this_image: bool = False)
     strip_session_pool_controls(params)
     if not (params.get("_session_pool_executed") or this_image):
         return
-    if str(params.get("api_mode") or "").upper() != "NAI":
+    api_mode = str(params.get("api_mode") or "").upper()
+    from core.comfyui_character_prompt import inserts_into_prompt
+
+    if inserts_into_prompt(api_mode) and isinstance(params.get("_inserted_characters"), dict):
+        # ComfyUI · WEBUI 는 캐릭터가 이미 프롬프트에 끼워져 있다 - 그 글 그대로 보낸다(core/comfyui_character_prompt.py)
+        params["_keep_inserted_characters"] = True
+    if api_mode != "NAI":
         return
     for source, target in (
         ("_executed_characters", "characters"),

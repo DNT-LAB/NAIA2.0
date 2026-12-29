@@ -328,7 +328,7 @@ export function createCharacterPanel({
     void fetch('/api/character-viewer/detail', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({group, character, variant: '',
+      body: JSON.stringify({group, character, variant: '', slot_line: true,
                             options: {hide_charname: false, cosplay_enabled: false}}),
     })
       .then(res => res.json())
@@ -461,12 +461,29 @@ export function createCharacterPanel({
   // ⚠️ 서버 에코가 **포커스된 textarea 를 갈아치우면** 태그 자동완성이 고르기 전에
   //    닫힌다. 구조가 그대로면 다시 그리지 않고 미뤄 둔다.
 
+  // ComfyUI(ANIMA 포함) - 캐릭터를 프롬프트 글에 끼우는 모드(2026-12-29). 퀵 패널과 같은 규칙으로 보인다:
+  // 슬롯마다 가중치 줄 · 네거티브는 서버가 정한 한 슬롯만 · [붙여쓰기]는 켜진 캐릭터가 한 명일 때만.
+  const inserting = state => !!state?.prompt_insert;
+  const liveCount = state => (state?.characters || []).filter(item => slotState(item) === 'active' && !item.muted).length;
+
+  /** 네거티브 칸을 가진 슬롯. 슬롯 칸에 치는 중에는 옮기지 않는다(다시 그리면 치던 칸이 사라진다). */
+  let negativeSlot = '';
+  function negativeSlotOf(state) {
+    if (!inserting(state)) return '';
+    const active = document.activeElement;
+    if (!negativeSlot || !(active && ['TEXTAREA', 'INPUT'].includes(active.tagName) && active.closest('.cw-slot'))) {
+      negativeSlot = String(state.negative_slot_uuid || '');
+    }
+    return negativeSlot;
+  }
+
   /** 슬롯 칸이 바뀌었는가. 여기가 그대로면 왼쪽은 안 건드린다. */
   function slotsSignature(state) {
     const chars = state?.characters || [];
     return [
       state?.activated ? 1 : 0,
       Number(state?.max_slots) || 0,
+      inserting(state) ? `I${state.join_character ? 1 : 0}${state.plain_character ? 1 : 0}${negativeSlotOf(state)}` : '',
       chars.length,
       chars.map(item => [
         item.slot_uuid, slotState(item), item.muted ? 1 : 0,
@@ -479,7 +496,7 @@ export function createCharacterPanel({
   function workSignature(state) {
     const chars = state?.characters || [];
     return [
-      tab, query, groupQuery,
+      inserting(state) ? 1 : 0, tab, query, groupQuery,
       // 에셋 탭의 고른 것·검색어·불러온 수도 작업 영역의 일부다.
       assetQuery, assetPicked, assetVariation, assetLoading ? 1 : 0,
       (assetRows || []).length, assetDetail ? assetDetail.variation : '~',
@@ -540,7 +557,7 @@ export function createCharacterPanel({
   function focusedCharacterTextarea() {
     const active = document.activeElement;
     if (!active) return null;
-    if (active.tagName === 'TEXTAREA' && active.closest('.cw-slot')) return active;
+    if ((active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') && active.closest('.cw-slot')) return active;
     if (active.closest && active.closest('.cw-work')
         && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return active;
     return null;
@@ -1085,7 +1102,7 @@ export function createCharacterPanel({
         // ⚠️ 옵션을 **못 박는다**. 안 넘기면 Characters 탭에 저장된 값을 읽어,
         //    거기서 `hide_charname` 을 켜 뒀으면 여기서도 이름 대신 `original` 이
         //    나온다. 워크스페이스는 늘 캐릭터 이름을 넣는다.
-        body: JSON.stringify({group, character, variant: variant || '',
+        body: JSON.stringify({group, character, variant: variant || '', slot_line: true,
                               options: {hide_charname: false, cosplay_enabled: false}}),
       });
       const data = await res.json().catch(() => ({}));
@@ -1258,8 +1275,20 @@ export function createCharacterPanel({
 
   // ── 왼쪽: 활성 슬롯 (전부 펼침) ─────────────────────────────────────────
 
-  function renderSlot(character, index, ordinal) {
+  /** 가중치 줄(ComfyUI). 한 명이면 이름 · 나머지를 따로, 붙여쓰기거나 두 명 이상이면 한 칸이다. */
+  function renderWeights(character, index, state) {
+    if (!inserting(state) || state.plain_character) return '';
+    const split = liveCount(state) === 1 && !state.join_character;
+    const cell = (key, label) => `<label class="cq-weight"><span>${label}</span>`
+      + `<input type="number" min="0" max="2" step="0.05" value="${escAttr(String(character[key] ?? 1))}"`
+      + ` data-cw-weight="${key}_${index}" data-cw-uuid="${escAttr(character.slot_uuid || '')}" aria-label="${label} 가중치"></label>`;
+    return `<div class="cq-weights"><span class="cq-weights-t">가중치</span>${split
+      ? cell('name_weight', '이름') + cell('rest_weight', '나머지') : cell('char_weight', '캐릭터')}</div>`;
+  }
+
+  function renderSlot(character, index, ordinal, state) {
     const muted = !!character.muted;
+    const negative = !inserting(state) || String(character.slot_uuid || '') === negativeSlotOf(state);
     return `
       <div class="cw-slot${muted ? ' is-muted' : ''}" data-cw-slot="${index}">
         <!-- 머리줄을 끌면 슬롯끼리 순서를 바꾼다(같은 사이 자리에 놓는다). -->
@@ -1288,13 +1317,14 @@ export function createCharacterPanel({
                칠하기는 autoGrow 와 같은 자리에서 한다. -->
           <div class="pc-cmt-wrap"><textarea class="cw-input" data-cw-field="char_prompt_${index}" data-cw-uuid="${escAttr(character.slot_uuid || '')}" data-cw-min="prompt"${character.session_wildcard && SESSION_TOKEN.test(character.prompt || '') ? ` data-cw-lock="${escAttr(String(character.prompt).match(SESSION_TOKEN)[0])}"` : ''}
             rows="2" placeholder="캐릭터 프롬프트">${escHtml(character.prompt || '')}</textarea><div class="pc-cmt" aria-hidden="true"></div></div>
-          <div class="pc-cmt-wrap"><textarea class="cw-input is-uc" data-cw-field="char_uc_${index}" data-cw-uuid="${escAttr(character.slot_uuid || '')}" data-cw-min="uc"
-            rows="1" placeholder="캐릭터 네거티브 (UC)">${escHtml(character.uc || '')}</textarea><div class="pc-cmt" aria-hidden="true"></div></div>
+          ${negative ? `<div class="pc-cmt-wrap"><textarea class="cw-input is-uc" data-cw-field="char_uc_${index}" data-cw-uuid="${escAttr(character.slot_uuid || '')}" data-cw-min="uc"
+            rows="1" placeholder="${inserting(state) ? '네거티브 (전체 네거티브 뒤에 붙습니다)' : '캐릭터 네거티브 (UC)'}">${escHtml(character.uc || '')}</textarea><div class="pc-cmt" aria-hidden="true"></div></div>` : ''}
+          ${renderWeights(character, index, state)}
         </div>
       </div>`;
   }
 
-  function renderSlots(activeSlots, total, maxSlots) {
+  function renderSlots(activeSlots, total, maxSlots, state) {
     // ⚠️ 상한은 **서버가 준 값**을 쓴다. 프런트가 자기 숫자를 들고 있으면 둘이
     //    어긋나 "눌리는데 안 늘어나는" 버튼이 된다(백엔드는 조용히 거절한다).
     //
@@ -1314,7 +1344,7 @@ export function createCharacterPanel({
       data-cw-gap="${ordinal}" data-cw-label="C${ordinal + 1}"></div>`;
     const body = activeSlots.length
       ? gap(0) + activeSlots.map(({character, index}, i) =>
-          renderSlot(character, index, i + 1) + gap(i + 1)).join('')
+          renderSlot(character, index, i + 1, state) + gap(i + 1)).join('')
       : '<div class="cw-slots-empty">활성 슬롯이 없습니다.<br>히스토리에서 담거나 새로 추가하세요.</div>';
     return `
       <!-- ⚠️ 칸 **전체**가 드롭 대상이다(사용자 지정 2026-09-02). 프롬프트 칸 위에
@@ -1803,7 +1833,7 @@ export function createCharacterPanel({
     const view = appliedState(state);
     const rows = view.items.map((item, i) =>
       `<div class="cw-applied-item"><span class="cw-applied-key">C${i + 1}</span><span>${escHtml(item.prompt)}</span></div>`
-      + (item.uc.trim()
+      + (item.uc.trim() && !(inserting(state) && i)       // ComfyUI 는 첫 캐릭터의 네거티브만 나간다
         ? `<div class="cw-applied-item is-uc"><span class="cw-applied-key">UC${i + 1}</span><span>${escHtml(item.uc)}</span></div>`
         : '')).join('');
     return `
@@ -1837,6 +1867,11 @@ export function createCharacterPanel({
             <input type="checkbox" ${state.reroll_on_generate ? 'checked' : ''} data-cw-reroll="1">
             <span>Generate 때 와일드카드 재굴림</span>
           </label>
+          ${inserting(state) && liveCount(state) === 1 ? `<label class="cw-tool-row cw-reroll" style="margin-left:8px"
+            title="켜면 이름과 나머지 태그를 작가 태그 뒤에 한 덩어리로 넣습니다. 끄면 이름은 작가 태그 뒤에, 나머지 태그는 프리픽스 뒤에 넣습니다.">
+            <input type="checkbox" ${state.join_character ? 'checked' : ''} data-cw-join="1">
+            <span>붙여쓰기</span>
+          </label>` : ''}
           <span class="cw-sp"></span>
           <button type="button" class="cw-chip" data-cw-refresh="1"
             title="캐릭터 와일드카드를 지금 다시 굴립니다 - 결과는 [적용 상태] 에 보입니다.">Refresh Preview</button>
@@ -1890,7 +1925,7 @@ export function createCharacterPanel({
     const scroller = column.querySelector('.cw-slots-scroll');
     const keep = scroller ? scroller.scrollTop : 0;
     const parsed = document.createElement('div');
-    parsed.innerHTML = renderSlots(activeSlots, chars.length, Number(state.max_slots) || 0);
+    parsed.innerHTML = renderSlots(activeSlots, chars.length, Number(state.max_slots) || 0, state);
     const next = parsed.querySelector('.cw-slots');
     if (!next) return;
     column.innerHTML = next.innerHTML;
@@ -1929,6 +1964,10 @@ export function createCharacterPanel({
 
   function draw(state) {
     const nextState = state || {};
+    // [주요 특징만 넣기] 가 바뀌었다 - 사전 상세가 들고 있는 줄은 옛 꼴이다.
+    if (dexPicked && lastState && !!lastState.signature_character !== !!nextState.signature_character) {
+      void loadDexDetail(dexPicked.group, dexPicked.character, dexVariant);
+    }
     // 편집하던 캐릭터가 보관함에서 빠졌다(다른 창에서 지웠다 · 슬롯으로 올렸다) - 칸을 닫는다. 서명을 내기
     // **전**에 한다(편집 중인 uuid 가 서명에 들어 있다).
     if (editingUuid && Array.isArray(nextState.characters) && !storedCharacter(editingUuid, nextState)) {
@@ -1992,10 +2031,10 @@ export function createCharacterPanel({
     const groups = groupsOf(nextState);
 
     moduleBody.innerHTML = `
-      <div class="mod-character-shell">
+      <div class="mod-character-shell${inserting(nextState) ? ' is-insert' : ''}">
         ${renderHead(nextState, storedSlots.length)}
         <div class="cw-body">
-          ${renderSlots(activeSlots, chars.length, Number(nextState.max_slots) || 0)}
+          ${renderSlots(activeSlots, chars.length, Number(nextState.max_slots) || 0, nextState)}
           ${renderWork(nextState, storedSlots, groups)}
         </div>
       </div>`;
@@ -2065,6 +2104,17 @@ export function createCharacterPanel({
         setModuleParam('character', field.dataset.cwField, field.value, {slotUuid: field.dataset.cwUuid || ''});
         return;
       }
+      const weight = event.target.closest('[data-cw-weight]');
+      if (weight) {
+        const value = Number.parseFloat(weight.value);           // 지우고 다시 치는 중이면 보내지 않는다
+        if (Number.isFinite(value)) {
+          setModuleParam('character', weight.dataset.cwWeight, Math.min(2, Math.max(0, value)),
+            {slotUuid: weight.dataset.cwUuid || ''});
+        }
+        return;
+      }
+      const join = event.target.closest('[data-cw-join]');
+      if (join) { setModuleParam('character', 'join_character', String(join.checked)); return; }
       const dexSearch = event.target.closest('[data-cw-dex-search]');
       if (dexSearch) { dexQuery = dexSearch.value; scheduleDexSearch(); return; }
       const assetSearch = event.target.closest('[data-cw-asset-search]');

@@ -61,6 +61,7 @@ export function createTokenDisplay({
       }
       return `Estimated Tokens : ${main + character} (Main ${main} + Character ${character})`;
     }
+    if (character) return `Estimated Tokens : ${main + character} (Main ${main} + Character ${character})`;
     return `Estimated Tokens : ${main}`;
   }
 
@@ -89,7 +90,7 @@ export function createTokenDisplay({
         && lastMainTokenSourceText === promptEdit.value
         && lastMainTokenMode === mode;
       const main = hasExactMain ? lastMainTokenCount : estimateTokenCount(promptEdit.value, mode);
-      const character = mode === 'NAI'
+      const character = ['NAI', 'COMFYUI', 'WEBUI'].includes(mode)
         ? (lastCharacterTokenCount || estimateTokenCount(lastCharacterPromptText, mode))
         : 0;
       promptTokenLabel.textContent = formatPromptTokenLabel(main, character, mode);

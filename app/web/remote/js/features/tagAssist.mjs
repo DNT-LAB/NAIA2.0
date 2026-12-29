@@ -2028,7 +2028,11 @@ export function createTagAssistController({
       pcTags.forEach(t => allTags.push(t.tag));
       if (cd.breast_size_top) allTags.push(cd.breast_size_top);
       chTags.forEach(t => allTags.push(t.tag));
+      // 대표 특징을 문장으로(서버가 만든다). 로컬은 괄호가 가중치라 태그를 넣을 때와 같이 이스케이프한다.
+      const sentence = getMode() === 'NAI' ? String(cd.sentence || '')
+        : String(cd.sentence || '').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
       html += `<div class="char-copy-row"><button class="char-copy-btn" data-tags="${escHtml(allTags.join(', '))}">\u{1F4CB} Copy All</button>` +
+        (sentence ? `<button class="char-copy-btn" data-tags="${escHtml(sentence)}" title="${escHtml(sentence)}">\u{1F4CB} Copy All (자연어 기반)</button>` : '') +
         `<small class="char-sample-count">${cd.total_rows || 0} samples</small></div>`;
     }
     const tooltipRoot = tagLookupReadOnly ? ensurePromptInfoTooltip() : tagTooltip;
@@ -2106,8 +2110,7 @@ export function createTagAssistController({
         });
       });
     }
-    const copyBtn = tooltipRoot.querySelector('.char-copy-btn');
-    if (copyBtn) {
+    tooltipRoot.querySelectorAll('.char-copy-btn').forEach(copyBtn => {
       copyBtn.addEventListener('click', e => {
         e.preventDefault();
         e.stopPropagation();
@@ -2115,7 +2118,7 @@ export function createTagAssistController({
           showToast(copied ? 'Copied to clipboard' : 'Copy failed', copied ? 'success' : 'error');
         });
       });
-    }
+    });
   }
 
   function normalizeAutocompleteQuery(stripped, allowTriggers) {

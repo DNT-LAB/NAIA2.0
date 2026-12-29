@@ -1270,6 +1270,8 @@ def execute(context, source, args, secrets=(), session=None):
         raise CliError("invalid_arguments", "--character-negative needs separate character prompts, which this engine, model or option does not have")
     moves = agent_places.moved(context, source, args, session) if getattr(args, "moves", None) else []
     params = overrides(args)
+    if people and args.mode != "NAI":
+        params["_skip_character_late_binding"] = True   # these people are in the prompt already; the app's own character slots stay out
     pipeline = None
     if args.command == "generate" and args.mode == "COMFYUI":
         agent_workflow.select(context, args.workflow if args.workflow in agent_workflow.CHOICES

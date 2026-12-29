@@ -2792,8 +2792,12 @@ function applyVirtualNegative(session) {
 }
 let interactiveStateRestored = false;
 
-/** 빠른 캐릭터 패널을 보일지. NAI 모드이면서 Interactive 가 꺼져 있을 때만 쓴다.
- *  캐릭터 프롬프트는 NAID4+ 전용이라 WEBUI/ComfyUI 에서는 자리만 차지한다. */
+/** 캐릭터 프롬프트를 쓰는 모드인가. ComfyUI(ANIMA 포함) · WEBUI 는 생성할 때 프롬프트에 끼운다(2026-12-29). */
+function modeHasCharacters(mode = currentMode || modeSelect?.value || 'NAI') {
+  return ['NAI', 'COMFYUI', 'WEBUI'].includes(String(mode).toUpperCase());
+}
+
+/** 빠른 캐릭터 패널을 보일지. 캐릭터를 쓰는 모드이면서 Interactive 가 꺼져 있을 때만 쓴다. */
 function syncCharacterQuickPanelVisibility(interactiveActive) {
   syncRefVibePillVisibility();
   if (!characterQuickPanel) return;
@@ -2807,7 +2811,7 @@ function syncCharacterQuickPanelVisibility(interactiveActive) {
   //    분리 창(detached)에는 결과 뷰어 자체가 없으니 아예 띄우지 않는다.
   const rightTab = document.querySelector('.right-tab-btn.active')?.dataset.rightTab || 'result';
   const onResult = !isDetachedShell && rightTab === 'result';
-  characterQuickPanel.setVisible(!active && mode === 'NAI' && onResult);
+  characterQuickPanel.setVisible(!active && modeHasCharacters(mode) && onResult);
   // 패널이 켜지고 꺼질 때마다 인셋 배지 자리가 달라진다(꺼지면 좌상단으로 복귀).
   watchQuickPanelForInsetBadge();
   positionReferenceInsetBadge();
@@ -2923,7 +2927,7 @@ const promptHighlighterReady = import('./js/features/promptHighlighter.mjs?v=202
   .catch(error => {
     console.error('Failed to initialize prompt highlighter module', error);
   });
-const tokenDisplayReady = import('./js/features/tokenDisplay.mjs?v=20261105-ipm2')
+const tokenDisplayReady = import('./js/features/tokenDisplay.mjs?v=20261229-webuichar')
   .then(({createTokenDisplay}) => {
     tokenDisplayControl = createTokenDisplay({
       promptEdit,
@@ -3360,7 +3364,7 @@ const automationPanelReady = import('./js/features/automationPanel.mjs?v=2026053
   .catch(error => {
     console.error('Failed to initialize automation panel module', error);
   });
-const characterPanelReady = import('./js/features/characterPanel.mjs?v=20261021-head1')
+const characterPanelReady = import('./js/features/characterPanel.mjs?v=20261229-signature')
   .then(({createCharacterPanel}) => {
     characterPanel = createCharacterPanel({
       document,
@@ -3378,7 +3382,7 @@ const characterPanelReady = import('./js/features/characterPanel.mjs?v=20261021-
 // ⚠️ `?v=` 는 이 파일을 고칠 때마다 **함께 바꾼다.** 안 바꾸면 브라우저가 옛
 //    모듈을 계속 쓴다 - 서버가 새 코드를 줘도 import 는 URL 로 캐시된다(실측:
 //    ResizeObserver 를 넣었는데 새로고침해도 안 붙었다).
-const characterQuickPanelReady = import('./js/features/characterQuickPanel.mjs?v=20261213-audit')
+const characterQuickPanelReady = import('./js/features/characterQuickPanel.mjs?v=20261229-signature')
   .then(({createCharacterQuickPanel}) => {
     characterQuickPanel = createCharacterQuickPanel({
       document, escHtml,
@@ -8701,7 +8705,7 @@ function setNaiHighlightMode(mode) {
   // 구도 / 시점 제어 창의 글 칸은 모드마다 가중치 문법이 다르다(NAI `w::tag ::` · 그 밖 `(tag:w)`).
   if (viewpointControl) viewpointControl.refresh();
   extraPromptHighlighters.forEach(extra => extra.setMode(mode));
-  // 캐릭터 프롬프트는 NAID4+ 전용 - 모드가 바뀌면 빠른 패널도 따라 사라진다.
+  // 모드가 바뀌면 빠른 패널도 따라 나타나고 사라진다(슬롯은 모드마다 따로다).
   syncCharacterQuickPanelVisibility();
 }
 
@@ -8804,7 +8808,7 @@ const characterWindowActions = new Proxy({}, {
 });
 function ensureCharacterWindow() {
   if (!characterWindowReady) {
-    characterWindowReady = import('./js/features/characterWindow.mjs?v=20261023-hid1')
+    characterWindowReady = import('./js/features/characterWindow.mjs?v=20261229-signature')
       .then(({createCharacterWindow}) => {
         characterWindow = createCharacterWindow({
           document, window, escHtml, showToast,
@@ -11996,7 +12000,7 @@ function syncMode(mode) {
   const naiOnlyModules = ['character', 'character_reference', 'vibe_transfer'];
   naiOnlyModules.forEach(mid => {
     const btn = document.querySelector(`.module-btn[data-module="${mid}"]`);
-    if (btn) btn.classList.toggle('nai-only-disabled', !isNai);
+    if (btn) btn.classList.toggle('nai-only-disabled', !(isNai || (mid === 'character' && modeHasCharacters(mode))));
   });
   // **마지막 방어선.** setMode 가 막지만 백엔드 브로드캐스트·세션 복원처럼 프론트를
   // 거치지 않는 경로가 있다. NAI 가 아닌데 Interactive 가 살아 있으면 강제로 끈다 —
@@ -13704,7 +13708,7 @@ function openDanbooruBrowserTool() {
   });
 }
 
-const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261223-train')
+const moduleLauncherReady = import('./js/features/moduleLauncher.mjs?v=20261229-webuichar')
   .then(({createModuleLauncher}) => {
     moduleLauncherControl = createModuleLauncher({
       document,
@@ -13967,7 +13971,7 @@ function isAnimaArtistMode() {
 let characterStateRefreshTimer = null;
 let lastFrozenCharacterPins = null;
 function scheduleCharacterStateRefresh() {
-  if (!modeSelect || modeSelect.value !== 'NAI') return;
+  if (!modeSelect || !modeHasCharacters(modeSelect.value)) return;
   if (characterStateRefreshTimer) clearTimeout(characterStateRefreshTimer);
   characterStateRefreshTimer = setTimeout(() => {
     characterStateRefreshTimer = null;
@@ -14326,7 +14330,8 @@ function openModule(moduleId, options = {}) {
   }
   // NAI 전용 모듈 가드
   if (['character', 'character_reference', 'vibe_transfer'].includes(moduleId) && modeSelect.value !== 'NAI'
-      && !(moduleId === 'character_reference' && isAnimaManagedMode())) {
+      && !(moduleId === 'character_reference' && isAnimaManagedMode())
+      && !(moduleId === 'character' && modeHasCharacters(modeSelect.value))) {
     showToast('This module is only available in NAI mode', 'error');
     return;
   }
@@ -17488,7 +17493,7 @@ paintTouchPlacementSetting();
 import('./js/features/refHoverCard.mjs?v=20261125-refhover')
   .then(({createRefHoverCard}) => createRefHoverCard({document, window, fetchFn: window.fetch.bind(window), escHtml}))
   .catch(error => console.warn('[refHoverCard] load failed', error));
-const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261229-epochs')
+const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261229-sentence')
   .then(({createTagAssistController}) => {
     tagAssist = createTagAssistController({
       document,

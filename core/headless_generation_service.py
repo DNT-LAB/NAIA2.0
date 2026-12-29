@@ -15,6 +15,7 @@ from typing import Any
 
 import pandas as pd
 
+from core import comfyui_character_prompt
 from core.auto_generation_flags import apply_interactive_generation_gate, is_special_request
 from core.generation_access_policy import access_policy, generation_dispatch, generation_operation
 from core.event_stream_vibe import (
@@ -667,11 +668,19 @@ class HeadlessGenerationService:
         if params.get("_remote_queue_source") == "E621":
             from core.e621_prompt_composer import clean_prompt
             params["input"] = clean_prompt(params.get("input", ""))
+        # ComfyUI · WEBUI - 캐릭터 슬롯을 프롬프트에 끼운다(사용자 지정 2026-12-29 · core/comfyui_character_prompt.py). 프리픽스 끝은
+        # 전개가 지우는 주석(`#랜덤프롬프트`)뿐이라 전개 앞에서 표를 해 둔다.
+        inserts = comfyui_character_prompt.inserts_into_prompt(params.get("api_mode"))
+        kept = inserts and comfyui_character_prompt.keep_record(params)
+        if inserts and not kept:
+            comfyui_character_prompt.rewind(params)
         with pipeline_swap_lock(self.context):
             from core.danbooru_weight_reroll import reroll
 
             reroll(self.context, params)
+            mark = comfyui_character_prompt.mark_prefix_end(params) if inserts and not kept else None
             self._expand_input_wildcards(params)
+            prefix_end = comfyui_character_prompt.take_prefix_end(params, mark)
         selected = params.get("_session_pool_character")
         temporary = params.get("_temporary_character")
         if isinstance(selected, dict) or isinstance(temporary, dict):
@@ -687,7 +696,8 @@ class HeadlessGenerationService:
                               "uc": [str(temporary.get("uc") or "")],
                               "character_ids": ["character-window-c1"], "character_positions": [None]}
             # 눈 구도 동기화(사용자 지정 12-07) - 비-NAI 는 이 캐릭터 글이 메인에 합쳐진다. NAI 는 api_service 가 슬롯에서.
-            if params.get("api_mode") != "NAI":
+            # 끼우는 모드는 끼우는 쪽(insert_into_request)이 같은 판정으로 숨긴다.
+            if params.get("api_mode") != "NAI" and not inserts:
                 from core.eye_composition_sync import request_decision, strip_caption
 
                 if request_decision(self.context, params):
@@ -697,7 +707,11 @@ class HeadlessGenerationService:
             params["_session_pool_executed"] = True
             # Native character captions exist only in NAI. SD providers use the same
             # captured slot order as literal prompt/UC additions for this one request.
-            if params.get("api_mode") != "NAI":
+            if inserts:
+                comfyui_character_prompt.insert_into_request(
+                    self.context, params, {**characters, "settings": selected.get("settings") if isinstance(selected, dict) else None},
+                    prefix_end)
+            elif params.get("api_mode") != "NAI":
                 params["input"] = ", ".join(filter(None, [str(params.get("input") or ""), *characters["characters"]]))
                 params["negative_prompt"] = ", ".join(filter(None, [str(params.get("negative_prompt") or ""), *characters["uc"]]))
                 params["_executed_characters"] = list(characters["characters"])
@@ -705,6 +719,8 @@ class HeadlessGenerationService:
                 params["_executed_characters_uc"] = list(characters["uc"])
             if isinstance(selected, dict):
                 record_session_pool_request_pick(self.context, selected)
+        elif inserts and not kept and not self._owns_characters(params, str(params["api_mode"]).upper()):
+            comfyui_character_prompt.insert_into_request(self.context, params, self._slot_characters(params), prefix_end)
         request.mark_processing()
         api_service = self._api_service()
         api_result = api_service.call_generation_api(
@@ -732,6 +748,8 @@ class HeadlessGenerationService:
         # 그림이 된다(2026-08-28 라이브 실행에서 확인). 원본도 결과를 잘라 저장한다.
         _isq_crop_result(api_result, params)
         strip_session_pool_controls(params)
+        if inserts:
+            comfyui_character_prompt.finish_record(params)
         api_result["generation_params"] = params
         api_result["source_row"] = request.source_row
         # 읽기 전용 생성 추적(파이프라인 단계 델타 + 적용된 와일드카드)을 이 이미지에 붙인다.
@@ -1405,6 +1423,32 @@ class HeadlessGenerationService:
         "_inpaint_session_characters",
     )
 
+    # 프롬프트에 끼우는 모드에서는 이 요청들도 자기 글이 전부다 - NAI 처럼 캐릭터를 따로 싣지 않아 위 열쇠로는 안 보인다. 메인 슬롯을
+    # 끼우면 Characters 창의 캐릭터 · 작가 썸네일에 남의 캐릭터가 섞인다.
+    _LOCAL_OWN_PROMPT_KEYS = ("character_viewer_request", "interactive_mode_request", "artist_thumb_request",
+                              "_literal_input", comfyui_character_prompt.KEEP_KEY)
+
+    def _owns_characters(self, params: dict[str, Any], api_mode: str) -> bool:
+        """요청이 캐릭터를 직접 정했나 - 메인 캐릭터 슬롯을 읽지 않는다."""
+        keys = self._EXPLICIT_CHARACTER_KEYS
+        if comfyui_character_prompt.inserts_into_prompt(api_mode):
+            keys = keys + self._LOCAL_OWN_PROMPT_KEYS
+        return any(params.get(key) for key in keys)
+
+    def _slot_characters(self, params: dict[str, Any]) -> dict[str, Any]:
+        """프롬프트에 끼우는 요청의 캐릭터 - 이야기가 얼린 것이 먼저, 없으면 메인 슬롯(NAI 와 같은 차례 · 같은 굴림)."""
+        from core.api_service import resolve_slot_characters
+
+        getter = getattr(getattr(self.context, "event_stream_runtime", None), "get_frozen_character_params", None)
+        if callable(getter):
+            try:
+                frozen = getter()
+            except Exception:
+                frozen = None
+            if frozen and frozen.get("characters"):
+                return {**frozen, "settings": None}
+        return resolve_slot_characters(self.context, params)
+
     def _capture_queued_characters(self, params: dict[str, Any], api_mode: str,
                                    shared_capture: dict | None = None, *, share_roll: bool = False) -> None:
         """누른 순간의 캐릭터 설정을 요청에 떠 둔다(사용자 제보 2026-11-02).
@@ -1417,7 +1461,7 @@ class HeadlessGenerationService:
         from core.character_settings import QUEUED_CHARACTER_CAPTURE_KEY, capture_queued_characters
 
         params.pop(QUEUED_CHARACTER_CAPTURE_KEY, None)
-        if api_mode != "NAI" or any(params.get(key) for key in self._EXPLICIT_CHARACTER_KEYS):
+        if api_mode not in ("NAI", *comfyui_character_prompt.MODES) or self._owns_characters(params, api_mode):
             return
         if shared_capture is not None:
             # 시퀀스의 뒤 컷 - 첫 컷과 **같은 사본 객체**를 든다. 첫 컷이 굴리면 그 값을 사본에 적고(`shared_roll`)

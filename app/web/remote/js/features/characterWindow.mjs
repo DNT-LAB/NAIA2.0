@@ -506,7 +506,7 @@ export function createCharacterWindow({
     try {
       const res = await fetch('/api/character-viewer/detail', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({group: mine.group, character: mine.character, variant,
+        body: JSON.stringify({group: mine.group, character: mine.character, variant, slot_line: true,
                               options: {hide_charname: false, cosplay_enabled: false, auto_copyright: true}}),
       });
       const data = await res.json().catch(() => ({}));
@@ -521,6 +521,7 @@ export function createCharacterWindow({
     const actions = getActions() || {};
     if (kind === 'more') { const m = el('[data-chw-more]'); if (m) m.hidden = !m.hidden; return; }
     if (kind === 'copy') {
+      await loadLine();                  // 고른 뒤에 톱니의 [주요 특징만 넣기] 를 바꿨을 수 있다
       try { await navigator.clipboard.writeText(selectedLine || s.character); showToast('프롬프트 줄을 복사했습니다.', 'info'); }
       catch (_) { showToast('복사하지 못했습니다.', 'error'); }
       return;

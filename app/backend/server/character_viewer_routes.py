@@ -67,15 +67,20 @@ from core.character_settings import SESSION_POOL_LOCK as _HIDE_LOCK
 
 # ── 랜덤 슬롯 출력 옵션(사용자 지시 2026-10-19) - 뽑힌 캐릭터 줄에서 무엇을 낼지 ──────────────────────────────
 #   parens         캐릭터 이름 뒤 괄호를 전부 걷는다(`hoshino (armed) (blue archive)` -> `hoshino`)
-#   drop_copyright 작품명 조각(`0.5::작품 ::` · `-1::blue archive ::` · SD `(작품:0.5)` · 그대로 쓴 작품명)을 뺀다
+#   drop_copyright 작품명 조각(`0.5::작품 ::` · `-1::blue archive ::` · 그대로 쓴 작품명 - 로컬은 늘 이것)을 뺀다
 #   drop_name      캐릭터 이름을 뺀다(그림에서 캐릭터를 되찾을 수 없다 - 사용자 이해)
 #   drop_features  색 · 특징을 뺀다([이름+작품만] = 이것 · [이름만] = 이것 + drop_copyright)
-#   name_weight    캐릭터 이름 조각만 가중치 0.75 로 가둔다([이름:0.75] · 사용자 지시 2026-11-30) - NAI `0.75::이름 ::` ·
-#                  SD `(이름:0.75)`. 다른 옵션과 함께 켤 수 있다 · [캐릭터명 제거] 와는 하나만.
+#   name_weight    캐릭터 이름 조각만 가중치 0.75 로 가둔다([이름:0.75] · 사용자 지시 2026-11-30) - NAI `0.75::이름 ::`.
+#                  다른 옵션과 함께 켤 수 있다 · [캐릭터명 제거] 와는 하나만.
 #   all_weight     [전체:0.75](사용자 지시 2026-11-30) - 이름 조각과 특징 묶음을 **따로** 0.75 로 가둔다 · 작품명 조각은 그대로:
 #                  `girl, 0.75::mutsuki (blue archive) ::, -1::blue archive ::, 0.75::grey hair, purple eyes, … ::`.
 #                  [이름:0.75] 와는 하나만(둘 다 오면 전체).
+#   ⚠️ 가중치 옵션 둘은 NAI 만(사용자 지시 2026-12-29) - 로컬은 슬롯의 가중치 칸 하나로 조절한다. 로컬 줄에는 가중치를 적지 않는다.
 SESSION_OPTION_KEYS = ("parens", "drop_copyright", "drop_name", "drop_features", "name_weight", "all_weight")
+WEIGHT_OPTION_KEYS = ("name_weight", "all_weight")
+# [주요 특징만 넣기](톱니 · 사용자 결정 2026-12-29) - 화면의 출력 옵션이 아니라 풀이 만들어진 꼴이다(`roster["signature"]`).
+# 줄에서 작품명을 뺀다. [이름+작품만] 은 작품명을 달라는 것이므로 그때는 남긴다.
+SIGNATURE_OPTION = "signature"
 NAME_WEIGHT = 0.75
 _NAI_WEIGHTED = re.compile(r"^-?[\d.]+::.+::$")
 _SD_WEIGHTED = re.compile(r"^\(.+:-?[\d.]+\)$")
@@ -87,9 +92,9 @@ def transform_session_line(line: str, owner: tuple[str, str] | None, options: di
     """풀의 원래 줄(`girl, 이름, [작품], 색, 특징…`) -> 옵션을 건 줄. 옵션이 없으면 그대로.
 
     series = 이름에 든 작품(엔트리 `work_in_name` 이면 그 `copyright`). 괄호를 걷으면 이름에서 작품이 사라지므로 작품명 조각을 **양수**
-    `0.5::작품 ::`(SD `(작품:0.5)`)로 바꾼다(사용자 결정 2026-10-19 - `serina, 0.5::blue archive ::`). [작품명 제거] 면 안 붙인다.
+    `0.5::작품 ::`(로컬은 작품명 그대로)로 바꾼다(사용자 결정 2026-10-19 - `serina, 0.5::blue archive ::`). [작품명 제거] 면 안 붙인다.
     """
-    if not options or not any(options.get(key) for key in SESSION_OPTION_KEYS):
+    if not options or not any(options.get(key) for key in (*SESSION_OPTION_KEYS, SIGNATURE_OPTION)):
         return line
     pieces = [piece.strip() for piece in str(line or "").split(",") if piece.strip()]
     lead = [pieces.pop(0)] if pieces and pieces[0].lower() in ("girl", "boy", "other") else []
@@ -103,6 +108,8 @@ def transform_session_line(line: str, owner: tuple[str, str] | None, options: di
         head = pieces[0]
         if _NAI_WEIGHTED.match(head) or _SD_WEIGHTED.match(head) or head.replace("\\", "").lower() in plain_works:
             copyright_part = pieces.pop(0)
+    if options.get(SIGNATURE_OPTION) and not options.get("drop_features"):
+        copyright_part = None
     if options.get("parens"):
         bare = name
         while True:
@@ -112,15 +119,13 @@ def transform_session_line(line: str, owner: tuple[str, str] | None, options: di
             bare = stripped
         if bare.strip() and bare.strip() != name and series:
             # 이름에서 작품이 빠졌다 - 작품명 조각(대개 음수)을 양수 0.5 로. 없었으면(SD 등) 새로 단다.
-            is_nai = bool(lead)
-            copyright_part = (f"0.5::{series} ::" if is_nai
-                              else f"({series.replace('(', chr(92) + '(').replace(')', chr(92) + ')')}:0.5)")
+            copyright_part = f"0.5::{series} ::" if lead else CharacterViewerService._escape_sd_tag(series)
         name = bare.strip() or name
     out = list(lead)
 
     def boxed(text: str) -> str:
-        # NAI 줄은 머리말(girl/boy/other)로 시작한다 - 괄호 제거의 작품명 조각과 같은 판정
-        return f"{NAME_WEIGHT:g}::{text} ::" if lead else f"({text}:{NAME_WEIGHT:g})"
+        # NAI 줄만 머리말(girl/boy/other)로 시작한다 - 괄호 제거의 작품명 조각과 같은 판정. 로컬 줄은 가두지 않는다.
+        return f"{NAME_WEIGHT:g}::{text} ::" if lead else text
 
     every = bool(options.get("all_weight"))
     if not options.get("drop_name"):
@@ -154,10 +159,22 @@ def _work_in_name(service: CharacterViewerService, owner: tuple[str, str]) -> st
     return "" if work == CharacterViewerService.ORIGINAL_GROUP else work
 
 
-def _rebuild_session_pool(roster: dict[str, Any], manager: Any) -> int:
-    """풀을 원래 줄에서 다시 만든다 - 지금 풀에 있는 캐릭터(`present`)만, 지금 옵션으로. 출력 줄 -> 캐릭터 명단도 늘린다
-    (같은 줄이 둘 이상의 캐릭터에서 나오면 그 줄은 None = 모른다). 돌려주는 값 = 풀의 수."""
-    options = roster.get("options") or {}
+def _line_options(roster: dict[str, Any]) -> dict[str, Any]:
+    """풀의 줄에 거는 옵션 전부 - 슬롯 아래 출력 옵션 + 풀이 만들어진 꼴."""
+    return {**(roster.get("options") or {}), SIGNATURE_OPTION: bool(roster.get("signature"))}
+
+
+def _signature_on(context: WebSessionContext, mode: str) -> bool:
+    """그 모드의 톱니에서 [주요 특징만 넣기] 를 켰는가(로컬만)."""
+    from core.comfyui_character_prompt import MODES, SIGNATURE_KEY
+
+    return mode in MODES and bool(context._character_service().settings_for(mode).get(SIGNATURE_KEY))
+
+
+def _output_lines(roster: dict[str, Any]) -> list[tuple[int, str]]:
+    """풀이 낼 줄을 원래 줄에서 만든다 - 지금 풀에 있는 캐릭터(`present`)만, 지금 옵션으로. 출력 줄 -> 캐릭터 명단도 늘린다
+    (같은 줄이 둘 이상의 캐릭터에서 나오면 그 줄은 None = 모른다)."""
+    options = _line_options(roster)
     present = roster.get("present") or set()
     pin = tuple(roster.get("pin") or ())
     if pin and pin not in present:
@@ -180,16 +197,22 @@ def _rebuild_session_pool(roster: dict[str, Any], manager: Any) -> int:
         if not pin or identity == pin:
             pool.append((100, text))
     roster["lines"] = lines
+    return pool
+
+
+def _rebuild_session_pool(roster: dict[str, Any], manager: Any) -> int:
+    """풀을 다시 만들어 와일드카드에 건다. 돌려주는 값 = 풀의 수."""
+    pool = _output_lines(roster)
     if pool:
         manager.session_wildcards[roster["key"]] = pool
-    return len(present)
+    return len(roster.get("present") or set())
 
 
 def _session_line_for(roster: dict[str, Any], identity: tuple[str, str]) -> str:
     """그 캐릭터가 지금 옵션으로 나가는 줄 - [📌 고정] 이 이 줄로 슬롯을 만든다."""
     for line, owner in roster.get("source") or []:
         if tuple(owner) == tuple(identity):
-            return transform_session_line(line, tuple(owner), roster.get("options") or {},
+            return transform_session_line(line, tuple(owner), _line_options(roster),
                                           (roster.get("series") or {}).get(tuple(owner), ""),
                                           (roster.get("works") or {}).get(tuple(owner), ""))
     return ""
@@ -215,8 +238,19 @@ def _session_candidates(service: CharacterViewerService, payload: dict[str, Any]
     return listed.get("all_items") or []
 
 
+def _slot_options(signature: bool = False) -> dict[str, Any]:
+    """슬롯에 담는 줄의 옵션(Find · 풀 · Characters 창 [생성]) - Characters 탭의 저장 옵션을 읽지 않게 못 박는다."""
+    return {"hide_charname": False, "cosplay_enabled": False, "auto_copyright": True, "signature_tags": signature}
+
+
+def _source_line(service: CharacterViewerService, identity: tuple[str, str], mode: str, signature: bool) -> str:
+    """풀의 원래 줄. 대표 특징이어도 작품명은 남긴다 - 빼는 것은 `transform_session_line` 이 한다."""
+    options = {**_slot_options(), "signature_tags": "work" if signature else ""}
+    return str(service.build_prompt(*identity, "", options, mode).get("character_prompt") or "").strip()
+
+
 def _build_session_entries(service: CharacterViewerService, items: list[dict[str, Any]],
-                           mode: str) -> list[tuple[str, tuple[str, str]]]:
+                           mode: str, signature: bool = False) -> list[tuple[str, tuple[str, str]]]:
     entries = []
     seen = set()
     for item in items:
@@ -224,9 +258,7 @@ def _build_session_entries(service: CharacterViewerService, items: list[dict[str
         if identity in seen or service.is_hidden(*identity):
             continue
         seen.add(identity)
-        built = service.build_prompt(*identity, "", {"hide_charname": False, "cosplay_enabled": False,
-                                                    "auto_copyright": True}, mode)
-        prompt = str(built.get("character_prompt") or "").strip()
+        prompt = _source_line(service, identity, mode, signature)
         if prompt:
             entries.append((prompt, identity))
     return entries
@@ -284,7 +316,8 @@ def _unique_session_key(context: WebSessionContext) -> str:
 
 
 def _install_session_pool(context: WebSessionContext, service: CharacterViewerService,
-                          entries: list[tuple[str, tuple[str, str]]], mode: str) -> dict[str, Any]:
+                          entries: list[tuple[str, tuple[str, str]]], mode: str,
+                          signature: bool = False) -> dict[str, Any]:
     """호출자는 _HIDE_LOCK 보유. Find 전체 생성과 한 명 추가가 공유하는 설치 경로."""
     from core.character_settings import _SESSION_SNAPSHOT_LOCK
 
@@ -295,12 +328,13 @@ def _install_session_pool(context: WebSessionContext, service: CharacterViewerSe
             raise _SessionPoolError(400, "담을 캐릭터가 없습니다.")
         key = _unique_session_key(context)
         roster = {"key": key, "pool_id": f"{key}#{_uuid.uuid4().hex[:12]}", "mode": mode,
-                  "present": {identity for _, identity in kept}, "options": {}}
+                  "present": {identity for _, identity in kept}, "options": {}, "signature": signature}
         _extend_session_roster(service, roster, kept)
+        lines = [line for _, line in _output_lines(roster)]
         # 슬롯 서비스는 commit -> snapshot 순서다. snapshot을 먼저 잡고 서비스를 부르지 않는다.
         with _SESSION_SNAPSHOT_LOCK:
             state, made = slots.set_session_wildcard_slot(
-                key, f"랜덤 · {len(kept):,}명", [line for line, _ in kept], expected_mode=mode)
+                key, f"랜덤 · {len(kept):,}명", lines, expected_mode=mode)
             if state is None:
                 raise _SessionPoolError(409, "만드는 사이 API 모드가 바뀌었습니다. 다시 눌러 주세요.")
             if not made:
@@ -328,10 +362,35 @@ def _refresh_session_pool(context: WebSessionContext, roster: dict[str, Any], ma
         return count
 
 
+def sync_session_signature(context: WebSessionContext) -> bool:
+    """[주요 특징만 넣기] 가 바뀌었다 - 살아 있는 랜덤 풀의 줄을 새 꼴로 다시 만든다. 바꿨으면 True.
+
+    구성 · 고정 · 출력 옵션은 그대로다. 줄 만들기(1만 명이면 몇 초)는 잠금 밖에서 하고, 그사이 풀이나 옵션이 바뀌었으면 다시 한다.
+    """
+    service = character_viewer_service(context)
+    while True:
+        with _HIDE_LOCK:
+            roster, _ = _session_roster(context)
+            if roster is None:
+                return False
+            mode, source = str(roster["mode"]), roster.get("source") or []
+            wanted = _signature_on(context, mode)
+            if wanted == bool(roster.get("signature")):
+                return False
+        fresh = [(_source_line(service, tuple(identity), mode, wanted), tuple(identity)) for _, identity in source]
+        with _HIDE_LOCK:
+            now, manager = _session_roster(context)
+            if now is not roster or roster.get("source") is not source or _signature_on(context, mode) != wanted:
+                continue
+            roster.update(source=fresh, signature=wanted)
+            _refresh_session_pool(context, roster, manager)
+            return True
+
+
 def _session_save_lines(service: CharacterViewerService, roster: dict[str, Any]) -> list[str]:
     """[와일드카드로 저장] 이 쓸 줄 - 지금 풀에 있는 캐릭터(숨긴 것은 빠진다)를 **지금 출력 옵션**으로(사용자 결정 2026-10-19).
     풀(`_rebuild_session_pool`)과 같은 줄이다 - 저장한 파일을 쓰면 세션 슬롯과 같은 분포가 나온다."""
-    options = roster.get("options") or {}
+    options = _line_options(roster)
     present = roster.get("present") or set()
     lines: list[str] = []
     for line, identity in roster.get("source") or []:
@@ -561,9 +620,10 @@ def register_character_viewer_routes(
         mode = session_context.get_api_mode()
 
         def install() -> dict[str, Any]:
-            entries = _build_session_entries(service, _session_candidates(service, payload), mode)
+            signature = _signature_on(session_context, mode)
+            entries = _build_session_entries(service, _session_candidates(service, payload), mode, signature)
             with _HIDE_LOCK:
-                return _install_session_pool(session_context, service, entries, mode)
+                return _install_session_pool(session_context, service, entries, mode, signature)
 
         try:
             roster = await run_in_thread(install)
@@ -610,7 +670,8 @@ def register_character_viewer_routes(
                     if identity is not None:
                         counts[identity] = counts.get(identity, 0) + 1
                 members = []
-                for _, identity in roster["source"]:
+                options = _line_options(roster)
+                for line, identity in roster["source"]:
                     if identity not in roster["present"]:
                         continue
                     try:
@@ -618,7 +679,10 @@ def register_character_viewer_routes(
                     except KeyError:
                         data = None
                     member = {"group": identity[0], "character": identity[1],
-                              "line": _session_line_for(roster, identity), "picks": counts.get(identity, 0),
+                              # 줄은 여기서 바로 만든다 - 사람마다 `_session_line_for` 로 명단을 훑으면 1만 7천 명에 8초다.
+                              "line": transform_session_line(line, identity, options, roster["series"].get(identity, ""),
+                                                             roster["works"].get(identity, "")),
+                              "picks": counts.get(identity, 0),
                               "gender": service.prompt_head(data) if data is not None else None,
                               "danbooru_posts": data.get("danbooru_posts") if data is not None else None,
                               "hidden": service.is_hidden(*identity)}
@@ -667,8 +731,10 @@ def register_character_viewer_routes(
                     if payload.get("key"):
                         raise _SessionPoolError(409, "랜덤 슬롯이 새로 바뀌었습니다. 다시 눌러 주세요.")
                     mode = session_context.get_api_mode()
-                    entries = _build_session_entries(service, [{"group": identity[0], "character": identity[1]}], mode)
-                    roster = _install_session_pool(session_context, service, entries, mode)
+                    signature = _signature_on(session_context, mode)
+                    entries = _build_session_entries(service, [{"group": identity[0], "character": identity[1]}],
+                                                     mode, signature)
+                    roster = _install_session_pool(session_context, service, entries, mode, signature)
                     return {"ok": True, "created": True, "key": roster["pool_id"], "count": 1}
                 if action in ("add", "merge") and str(roster["mode"]) != str(session_context.get_api_mode()):
                     raise _SessionPoolError(409, "랜덤 슬롯을 만든 API 모드가 아닙니다. 그 모드에서 추가해 주세요.")
@@ -697,7 +763,8 @@ def register_character_viewer_routes(
                     wanted = {(item["group"], item["character"]) for item in items
                               if not service.is_hidden(item["group"], item["character"])} - present
                     entries = _build_session_entries(service, [item for item in items
-                        if (item["group"], item["character"]) in wanted - known], roster["mode"])
+                        if (item["group"], item["character"]) in wanted - known], roster["mode"],
+                        bool(roster.get("signature")))
                     # 목록/프롬프트를 만드는 동안 모드를 바꾼 요청도 쓰기 전에 거절한다.
                     if str(roster["mode"]) != str(session_context.get_api_mode()):
                         raise _SessionPoolError(409, "만드는 사이 API 모드가 바뀌었습니다. 다시 눌러 주세요.")
@@ -911,8 +978,7 @@ def register_character_viewer_routes(
         try:
             detail = await run_in_thread(
                 character_viewer_service(session_context).build_detail, group, character,
-                str(payload.get("variant") or ""),
-                {"hide_charname": False, "cosplay_enabled": False, "auto_copyright": True}, mode)
+                str(payload.get("variant") or ""), _slot_options(_signature_on(session_context, mode)), mode)
         except KeyError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
         except Exception as exc:
@@ -1134,6 +1200,8 @@ def register_character_viewer_routes(
                     raise KeyError("랜덤 슬롯이 없습니다.")
                 if pool_key != roster["pool_id"]:
                     raise ValueError("랜덤 슬롯이 새로 바뀌었습니다. 다시 눌러 주세요.")
+                if (roster.get("mode") or session_context.get_api_mode()) != "NAI":
+                    options.update(dict.fromkeys(WEIGHT_OPTION_KEYS, False))
                 roster["options"] = options
                 # 풀을 다시 만들고 판을 올리며 스냅샷을 버리는 것을 한 잠금 안에서 - 그 전에 시작한 굴림이 옛 줄을 되살리지 못한다
                 # (Codex 리뷰 17 · 31 · 32 · 33차). 버리는 것은 풀을 만든 모드의 스냅샷이다.
@@ -1375,14 +1443,19 @@ def register_character_viewer_routes(
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
+        mode = session_context.get_api_mode()
+        options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+        if payload.get("slot_line") is True:
+            # 슬롯에 담거나 복사할 줄이다 - [주요 특징만 넣기] 를 화면이 아니라 서버의 설정으로 본다(Characters 탭의 줄은 그대로).
+            options = {**options, "signature_tags": _signature_on(session_context, mode)}
         try:
             return await run_in_thread(
                 character_viewer_service(session_context).build_detail,
                 str(payload.get("group") or ""),
                 str(payload.get("character") or ""),
                 str(payload.get("variant") or ""),
-                payload.get("options") if isinstance(payload.get("options"), dict) else {},
-                session_context.get_api_mode(),
+                options,
+                mode,
             )
         except KeyError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)

@@ -481,6 +481,15 @@ async def handle_module_command(
         from app.backend.server.websocket_broadcast import broadcast_json
 
         await broadcast_json(clients, module_state)
+        if str(command.get("key") or "").strip() == "signature_character":
+            # [주요 특징만 넣기] - 살아 있는 랜덤 풀의 줄도 새 꼴로. 1만 명이면 1~2초라 스위치를 먼저 알리고 만든다.
+            # 풀이 바뀌면 굴린 값을 버리므로 상태를 한 번 더 보낸다.
+            import asyncio
+
+            from app.backend.server.character_viewer_routes import sync_session_signature
+
+            if await asyncio.to_thread(sync_session_signature, context):
+                await broadcast_json(clients, context.module_state_payload("character"))
     else:
         await _send_json(ws, module_state)
     if other_module_state is not None:

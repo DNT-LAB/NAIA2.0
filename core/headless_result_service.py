@@ -264,6 +264,12 @@ class HeadlessResultStore:
                 value = executed.get(key)
                 if isinstance(value, list) and value:
                     params[key] = list(value)
+            # ComfyUI · WEBUI 에서 프롬프트에 끼운 캐릭터 기록(끼우기 전 글) - 다시 생성할 때 두 번 끼우지 않으려고 쓴다
+            # (core/comfyui_character_prompt.py). 요청 원본의 옛 값은 실행본으로 바꾼다.
+            for key in ("_inserted_characters", "_keep_inserted_characters"):
+                params.pop(key, None)
+            if isinstance(executed.get("_inserted_characters"), dict):
+                params["_inserted_characters"] = dict(executed["_inserted_characters"])
             # 세션 풀 줄 동작으로 만든 그림인지 - 이 그림의 파생 요청만 실행본 캐릭터로 묶는다
             # (restore_executed_character_params). 리플레이 원본에 남은 값은 실행본 기준으로 재설정.
             params.pop("_session_pool_executed", None)

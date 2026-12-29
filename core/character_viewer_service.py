@@ -1356,6 +1356,7 @@ class CharacterViewerService:
           `display_name` 이 이름에 붙인다).
         · 이름 끝 괄호가 그 작품(`work_in_name`)이면 음수로 - `-0.7::mega man (series) ::` · BA 는 `-1::blue archive ::`.
         · 그 밖에는(의상 · 작가 괄호만 있는 이름 포함 - `gawr gura (2nd costume)`) 게시물 수 구간의 가중치(`copyright_weight`).
+        · 로컬(ComfyUI · WEBUI)은 가중치 없이 작품명만 적는다(사용자 지시 2026-12-29) - 가중치는 캐릭터 슬롯의 칸 하나로 조절한다.
         """
         group = str(group_key or "").strip()
         work = str(data.get("copyright") or group).strip()
@@ -1365,13 +1366,11 @@ class CharacterViewerService:
             weight = self.NEGATIVE_COPYRIGHT.get(work.lower(), self.SERIES_TAIL_WEIGHT)
             # 음수 가중치는 NAI 구문에서만 뜻이 있다.
             return f"{weight:g}::{work} ::" if is_nai else ""
+        if not is_nai:
+            return self._escape_sd_tag(work)
         posts = data.get("danbooru_posts")
         weight = self.copyright_weight(int(posts) if isinstance(posts, (int, float)) else None)
-        if weight == 1.0:
-            return work if is_nai else self._escape_sd_tag(work)
-        if is_nai:
-            return f"{weight:g}::{work} ::"
-        return f"({self._escape_sd_tag(work)}:{weight:g})"
+        return work if weight == 1.0 else f"{weight:g}::{work} ::"
 
     def display_name(self, group_key: str, name: str, data: dict[str, Any]) -> str:
         """original 캐릭터는 `이름 (작가)` 로 불러야 나온다(usami taiga -> usami taiga (fu-ta))."""
@@ -1396,6 +1395,9 @@ class CharacterViewerService:
 
         is_nai = str(api_mode or "NAI").upper() == "NAI"
         cosplay_mode = bool(current.get("cosplay_enabled"))
+        # [주요 특징만 넣기](로컬 · 2026-12-29) - 색 · 특징을 대표만 고르고 작품명을 뺀다. "work" 면 작품명은 남긴다(랜덤 풀의
+        # 원래 줄 - 출력 옵션 [이름+작품만] 이 쓴다). 부르는 쪽이 준 값만 본다 - Characters 탭의 저장 옵션에는 없다.
+        signature = "" if is_nai or cosplay_mode else (options or {}).get("signature_tags") or ""
         cosplay_parts = self._split_tags(current.get("cosplay_name", "")) if cosplay_mode else []
         cosplay_char = cosplay_parts[0] if cosplay_parts else ""
         cosplay_extra = cosplay_parts[1:] if len(cosplay_parts) > 1 else []
@@ -1439,6 +1441,9 @@ class CharacterViewerService:
                 if tag not in self.TAG_EXCLUDE:
                     cosplay_excluded_pc.append(tag)
         else:
+            if signature:
+                tags.extend(self._escape_sd_tag(tag) for tag in self._signature(group_key, data, [*pc_items, *ch_items]))
+                pc_items = ch_items = []
             for entry in pc_items:
                 tag = entry.get("tag", "")
                 if tag not in self.TAG_EXCLUDE:
@@ -1468,7 +1473,7 @@ class CharacterViewerService:
             prefix_parts.append(char_name)
             # 이름 숨김 · 코스프레에는 붙이지 않는다(이름 자리가 그 캐릭터가 아니다).
             if (current.get("auto_copyright") and group_key and not current.get("hide_charname")
-                    and not (cosplay_mode and cosplay_char)):
+                    and signature in ("", "work") and not (cosplay_mode and cosplay_char)):
                 part = self.copyright_part(group_key, name, data, is_nai)
                 if part:
                     prefix_parts.append(part)
@@ -1480,6 +1485,20 @@ class CharacterViewerService:
             "cosplay_excluded_pc": cosplay_excluded_pc,
             "options": current,
         }
+
+    def _signature(self, group_key: str, data: dict[str, Any], entries: list[dict[str, Any]]) -> list[str]:
+        """대표 특징(core/character_signature_tags.py). 게시물 비율은 사전 항목에만 있다."""
+        from core.character_signature_tags import signature_tags
+
+        shares = {str(entry.get("tag") or ""): float(entry.get("pct", 0) or 0) for entry in entries}
+        return signature_tags(shares, self.prompt_head(data), f"{group_key} {data.get('copyright') or ''}")
+
+    def signature_sentence(self, group_key: str, name: str, data: dict[str, Any]) -> str:
+        """`이름, she has …` - 자동완성 카드의 [Copy All (자연어 기반)]. 괄호는 화면이 모드에 맞춰 이스케이프한다."""
+        from core.character_signature_tags import signature_sentence
+
+        colors, features, _ = self._variant_items(data, None)
+        return signature_sentence(name, self._signature(group_key, data, [*colors, *features]), self.prompt_head(data))
 
     @staticmethod
     def prompt_head(data: dict[str, Any] | None) -> str:

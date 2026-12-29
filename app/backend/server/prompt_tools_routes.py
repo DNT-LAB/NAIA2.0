@@ -500,7 +500,8 @@ def tag_lookup_info(context: WebSessionContext, tag: str, *, recommend: bool = F
         try:
             from app.backend.server.character_viewer_routes import character_viewer_service
 
-            match = character_viewer_service(context).find_by_tag(tag)
+            viewer = character_viewer_service(context)
+            match = viewer.find_by_tag(tag)
             if match is not None:
                 group_key, cdata = match
                 distribution = ((cdata.get("breast_size") or {}).get("distribution") or [])
@@ -516,6 +517,7 @@ def tag_lookup_info(context: WebSessionContext, tag: str, *, recommend: bool = F
                     "characteristics": cdata.get("characteristics", []),
                     "breast_size_top": bs_top,
                     "total_rows": cdata.get("total_rows", 0),
+                    "sentence": viewer.signature_sentence(group_key, str(result.get("tag") or tag).replace("_", " "), cdata),
                 }
         except Exception:
             pass

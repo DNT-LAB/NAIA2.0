@@ -52,9 +52,10 @@ async def _broadcast_access(context, ws, clients, client_host):
             await _send_json(client, {"type": "prompt_sync", "prompt": context.prompt_text,
                                      "negative": context.negative_prompt_text,
                                      "negative_prompt": context.negative_prompt_text, "force": True})
-            if context.get_api_mode() == "NAI":
-                for module in ("character", "character_reference", "vibe_transfer"):
-                    await _send_json(client, context.module_state_payload(module))
+            modules = {"NAI": ("character", "character_reference", "vibe_transfer"), "COMFYUI": ("character",),
+                       "WEBUI": ("character",)}
+            for module in modules.get(context.get_api_mode(), ()):
+                await _send_json(client, context.module_state_payload(module))
         except (RuntimeError, ConnectionError):
             continue
 

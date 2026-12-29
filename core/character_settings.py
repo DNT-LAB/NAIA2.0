@@ -88,6 +88,13 @@ HISTORY_LIMIT = 500
 MAX_CHARACTER_SLOTS_HINT = 25
 
 
+def max_character_slots(mode: str = "NAI") -> int:
+    """그 모드의 활성 슬롯 상한. ComfyUI · WEBUI 는 캐릭터를 프롬프트 글 하나에 끼우므로 6명까지다(사용자 지정 2026-12-29)."""
+    from core.comfyui_character_prompt import MAX_CHARACTERS, inserts_into_prompt
+
+    return MAX_CHARACTERS if inserts_into_prompt(mode) else MAX_CHARACTER_SLOTS_HINT
+
+
 def _as_used_at(value: Any) -> float:
     try:
         return max(0.0, float(value))
@@ -281,6 +288,10 @@ def _normalize_character_settings_with_migration(raw: dict | None) -> tuple[dict
     settings = default_character_settings()
     settings["is_active"] = bool(data.get("is_active", settings["is_active"]))
     settings["reroll_on_generate"] = bool(data.get("reroll_on_generate", settings["reroll_on_generate"]))
+    # ComfyUI 삽입(core/comfyui_character_prompt.py) - [붙여쓰기] 와 설정 메뉴의 둘. 슬롯 가중치 셋은 아래 프레임에 있다.
+    from core.comfyui_character_prompt import OPTION_KEYS, WEIGHT_KEYS, clean_weight
+
+    settings.update({key: bool(data.get(key, False)) for key in OPTION_KEYS})
     stored_groups = data.get("groups")
     frames = data.get("character_frames", [])
     normalized_frames = []
@@ -333,6 +344,8 @@ def _normalize_character_settings_with_migration(raw: dict | None) -> tuple[dict
                 #    날 조용히 다른 캐릭터를 가리킨다. "자기보다 낮은 번호만" 은 화면에서
                 #    거는 제약이고, 저장은 안정 uuid 로 한다.
                 "connect_to": str(frame.get("connect_to") or ""),
+                # ComfyUI 삽입 가중치 - 이름 · 나머지(1명) · 전체(붙여쓰기 · 2명 이상)
+                **{weight: clean_weight(frame.get(weight)) for weight in WEIGHT_KEYS},
                 # 즐겨찾기 · 그룹 (사용자 지정 2026-09-01, 캐릭터 워크스페이스).
                 #
                 # ⚠️ `cold` 는 **동작이 없는 세 번째 상태**였다 - `is_enabled` 는
@@ -2607,6 +2620,8 @@ def character_state_from_settings(
         if settings is not None
         else load_character_settings(mode, save_root=save_root)
     )
+    from core.comfyui_character_prompt import OPTION_KEYS, WEIGHT_KEYS, inserts_into_prompt, negative_slot
+
     frames = normalized.get("character_frames", [])
     characters = []
     for idx, frame in enumerate(frames):
@@ -2643,7 +2658,12 @@ def character_state_from_settings(
             "used_at": _as_used_at(frame.get("used_at")),
             # 세션 와일드카드 슬롯(Find 랜덤 와일드카드) - 화면이 랜덤 캐릭터 디버그 줄을 붙인다.
             "session_wildcard": bool(frame.get("session_wildcard")),
+            **{weight: frame.get(weight, 1.0) for weight in WEIGHT_KEYS},
         })
+
+    # ComfyUI · WEBUI - 캐릭터를 프롬프트에 끼우는 모드(화면이 가중치 줄 · [붙여쓰기] 를 보인다). 네거티브는 한 슬롯만 맡는다.
+    inserts = inserts_into_prompt(mode)
+    carrier = negative_slot(frames) if inserts else None
 
     # SSOT: the preview reads the stored roll snapshot for this mode — it NEVER
     # re-rolls. Opening the panel / any get_module_state / any set_param echo must
@@ -2677,7 +2697,10 @@ def character_state_from_settings(
         "cold_count": sum(1 for item in characters if item.get("slot_state") == "cold"),
         # 화면이 [+ Add] 를 잠그는 잣대. 백엔드가 SSOT 다 - 프런트가 자기 숫자를
         # 들고 있으면 둘이 어긋나 "눌리는데 안 늘어나는" 버튼이 된다.
-        "max_slots": MAX_CHARACTER_SLOTS_HINT,
+        "max_slots": max_character_slots(mode),
+        "prompt_insert": inserts,
+        **{key: bool(normalized.get(key)) for key in OPTION_KEYS},
+        "negative_slot_uuid": characters[carrier]["slot_uuid"] if carrier is not None else "",
         # 사용자가 만든 그룹(빈 것 포함). 화면의 그룹 탭·필터 칩·"그룹에 전달" 이 읽는다.
         "groups": list(normalized.get("groups") or []),
         # 그룹마다 배경 색조(0-359). 만들 때 무작위로 배정하고 그대로 지킨다.

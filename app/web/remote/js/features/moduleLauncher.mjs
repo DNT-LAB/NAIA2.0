@@ -72,10 +72,11 @@ const MODULE_REGISTRY = {
   },
   character: {
     label: 'Character',
-    title: 'NAID4 Character',
+    title: 'Character',
     category: 'character_tools',
     action: 'module',
-    modes: ['NAI'],
+    modes: ['NAI', 'COMFYUI', 'WEBUI'],       // ComfyUI(ANIMA 포함) · WEBUI 는 프롬프트에 끼운다(2026-12-29)
+    launcherModes: ['NAI'],                   // 줄은 NAI 에만 둔다(사용자 지시 2026-12-29) - 다른 모드는 퀵 패널 [Manage] · Ctrl+P 로 연다
     shortcut: 'P',
     badgeId: 'badgeChar',
     categoryBadgeLabel: 'C',
@@ -551,8 +552,14 @@ export function createModuleLauncher({
     return true;
   }
 
+  /** 런처에 줄을 보이나. 모듈을 쓸 수 있는 모드(isVisibleInMode)보다 좁을 수 있다. */
+  function isListedInMode(moduleId) {
+    const listed = MODULE_REGISTRY[moduleId]?.launcherModes;
+    return isVisibleInMode(moduleId) && (!listed || listed.includes(getMode()));
+  }
+
   function visibleCategoryModules(category) {
-    return category.moduleIds.filter(isVisibleInMode);
+    return category.moduleIds.filter(isListedInMode);
   }
 
   function renderModuleButton(moduleId, extraClass = '') {
@@ -858,7 +865,7 @@ export function createModuleLauncher({
     if (!root) return;
     root.querySelectorAll('.module-btn[data-module]').forEach(button => {
       const moduleId = button.dataset.module;
-      const visible = isVisibleInMode(moduleId);
+      const visible = isListedInMode(moduleId);
       const blocked = isBlocked(moduleId);
       button.classList.toggle('hidden', !visible);
       button.classList.toggle('nai-only-disabled', blocked);

@@ -42,6 +42,7 @@ function isNarrowViewport() {
 // `#주석` 을 연노랑으로 물들이는 층(사용자 지정 2026-10-11) - 워크스페이스와 한 벌을 나눠 쓴다.
 import {SESSION_TOKEN, attachSessionKeyGuard} from './sessionKeyGuard.mjs?v=20261019-sk2';
 import {paintCommentLayer} from './promptCommentLayer.mjs?v=20261011-cmt5';
+import {INSERT_OPTIONS, createCharacterInsertOptions} from './characterInsertOptions.mjs?v=20261229-signature';
 import {createSessionPoolWindow} from './sessionPoolWindow.mjs?v=20261213-audit';
 
 export function createCharacterQuickPanel({
@@ -84,6 +85,13 @@ export function createCharacterQuickPanel({
   const openSlots = new Set();       // 동시에 여러 개 펼칠 수 있다 - Set 이다
   let pendingAddOpen = null;         // + Add 직전의 활성 슬롯 수(에코를 기다린다)
   let lastState = null;
+  // 머리줄의 톱니 = 캐릭터 삽입 옵션(ANIMA · COMFYUI)
+  const insertOptions = createCharacterInsertOptions({
+    document, window,
+    getButton: () => (mount ? mount.querySelector('[data-cq-insopt]') : null),
+    getState: () => lastState,
+    setOption: (key, on) => setModuleParam('character', key, String(on)),
+  });
   let lastSignature = '';
   // [Refresh] 를 누르고 결과를 기다리는 슬롯 - {uuid, index, before, at}. 응답(module_state)이
   // 오면 그 슬롯에 뽑힌 값을 툴팁으로 잠깐 보인다(사용자 지정 2026-09-24).
@@ -564,7 +572,18 @@ export function createCharacterQuickPanel({
     //    예외는 **select 까지만** 넓힌다. 체크박스(활성화)는 preventDefault 로도
     //    정상 동작하므로 넣을 이유가 없고, 넣으면 포커스를 뺏어 위 규칙을 깬다.
     mount.addEventListener('mousedown', event => {
-      if (!event.target.closest('textarea, select')) event.preventDefault();
+      if (!event.target.closest('textarea, select, [data-cq-weight]')) event.preventDefault();
+      panelHeld = true;
+    });
+    document.addEventListener('mouseup', () => {
+      if (!panelHeld) return;
+      panelHeld = false;
+      settleNegativeSlot();
+    }, true);
+    // 가중치 칸을 떠나면 서버가 자른 값으로 맞춘다 · 네거티브 담당이 바뀌어 있으면 이때 옮긴다.
+    mount.addEventListener('focusout', event => {
+      if (event.target.closest('[data-cq-weight]')) setTimeout(() => { if (lastState) syncValues(lastState); }, 0);
+      settleNegativeSlot();
     });
     mount.addEventListener('click', onClick);
     // 랜덤 슬롯 칸의 `__키__` 를 지킨다(공용 - Manage 창도 같은 것을 쓴다). 되돌리면 서버에도 되돌린 글을 보낸다.
@@ -748,6 +767,8 @@ export function createCharacterQuickPanel({
    *  값은 표시 번호가 아니라 **slot_uuid** 다 - 번호는 ▼·비활성화로 밀린다. */
   function connectControl(character, index, ordinal, slots) {
     if (ordinal <= 1) return '';
+    // ComfyUI 에는 Connect 를 내지 않는다(예전에 걸어 둔 것이 있으면 풀 수 있게 남긴다).
+    if (insertsIntoPrompt() && !character.connect_to) return '';
     // ⚠️ **원본 역할인 슬롯에는 Connect 를 주지 않는다.** 주면 C3→C2 를 걸어 둔 뒤
     //    C2→C1 을 걸 수 있고, 그 순간 사슬 금지 규칙에 걸려 C3 의 링크가 조용히
     //    사라진다(백엔드 `_prune_character_links`). 애초에 고를 수 없게 해서 그
@@ -938,6 +959,47 @@ export function createCharacterQuickPanel({
     return slots.findIndex(item => String(item.character.slot_uuid || '') === link) + 1;
   }
 
+  // ── ComfyUI(ANIMA 포함) - 캐릭터를 프롬프트 글에 끼우는 모드(2026-12-29 · core/comfyui_character_prompt.py) ──
+  // 화면이 다른 곳 넷: POS 자리에 [붙여쓰기] · 슬롯마다 가중치 줄 · 네거티브는 한 슬롯만 · 개수 옆에 상한.
+  function insertsIntoPrompt(state = lastState) {
+    return !!(state && state.prompt_insert && !state.virtual);
+  }
+
+  function liveCount(state = lastState) {
+    return activeSlots(state).filter(({character}) => !character.muted).length;
+  }
+
+  /** 네거티브 칸을 가진 슬롯의 uuid(서버가 정한다). 칸에 치는 중에는 옮기지 않는다 - 빈 슬롯에 첫 글자를 치면 담당이
+   *  바뀔 수 있는데, 그때 다시 그리면 치던 칸이 사라진다. 손을 뗀 뒤(`settleNegativeSlot`) 옮긴다. */
+  let negativeSlot = '';
+  let panelHeld = false;
+  function negativeSlotOf(state) {
+    if (!insertsIntoPrompt(state)) return '';
+    const active = document.activeElement;
+    const typing = !!(active && active.dataset && active.dataset.cqField && mount && mount.contains(active));
+    if (!typing || !negativeSlot) negativeSlot = String(state.negative_slot_uuid || '');
+    return negativeSlot;
+  }
+  function settleNegativeSlot() {
+    setTimeout(() => {
+      if (!panelHeld && insertsIntoPrompt()
+          && negativeSlot !== String(lastState.negative_slot_uuid || '')) render(null);
+    }, 0);
+  }
+
+  /** 가중치 줄. 한 명이면 이름 · 나머지를 따로, 붙여쓰기거나 두 명 이상이면 한 칸이다. 값은 `syncValues` 가 넣는다. */
+  function weightHtml(character, index) {
+    if (!insertsIntoPrompt() || lastState.plain_character) return '';
+    const split = liveCount() === 1 && !lastState.join_character;
+    const cell = (key, label, guide) => `<label class="cq-weight" data-naia-guide="${guide}"><span>${label}</span>`
+      + `<input type="number" min="0" max="2" step="0.05" data-cq-weight="${key}" data-cq-windex="${index}"`
+      + ` data-cq-uuid="${escAttr(character.slot_uuid || '')}" aria-label="${label} 가중치"></label>`;
+    return `<div class="cq-weights"><span class="cq-weights-t">가중치</span>${split
+      ? cell('name_weight', '이름', '작가 태그 뒤에 들어가는 캐릭터 이름의 가중치입니다.')
+        + cell('rest_weight', '나머지', '프리픽스 뒤에 들어가는 나머지 태그의 가중치입니다.')
+      : cell('char_weight', '캐릭터', '작가 태그 뒤에 들어가는 이 캐릭터 전체의 가중치입니다.')}</div>`;
+  }
+
   function slotHtml(character, index, ordinal, activeCount, slots) {
     const isOpen = openSlots.has(index);
     // 연결 중이면 두 칸의 뜻이 바뀐다 - 대체가 아니라 **덧붙이기**다(사용자 지정).
@@ -959,7 +1021,9 @@ export function createCharacterQuickPanel({
       + `<div class="pc-cmt" aria-hidden="true"></div></div>`;
     const body = isOpen
       ? field('prompt', '', linked ? '추가할 캐릭터 프롬프트' : '캐릭터 프롬프트')
-        + field('uc', ' is-neg', linked ? '추가할 캐릭터 네거티브' : '캐릭터 네거티브')
+        + (!insertsIntoPrompt() ? field('uc', ' is-neg', linked ? '추가할 캐릭터 네거티브' : '캐릭터 네거티브')
+          : String(character.slot_uuid || '') === negativeSlot ? field('uc', ' is-neg', '네거티브 (전체 네거티브 뒤에 붙습니다)') : '')
+        + weightHtml(character, index)
         // 랜덤 슬롯 출력 옵션 2줄(사용자 지시 2026-10-19) - 내용은 `paintSessionOptions` 가 채운다.
         + (character.session_wildcard ? '<div class="cq-sopt" data-cq-sopt="1"></div>' : '')
       : '';
@@ -1092,6 +1156,7 @@ export function createCharacterQuickPanel({
       + `${state && state.reroll_on_generate ? 1 : 0}`
       + `${posModeOf(state)}${posEditing ? 1 : 0}${posBlockedByRandom() ? 'R' : '-'}`
       + `${posPolicy(state)}`
+      + (insertsIntoPrompt(state) ? `I${['join_character', ...INSERT_OPTIONS.map(o => o.key)].map(key => (state[key] ? 1 : 0)).join('')}${negativeSlotOf(state)}` : '')
       + `${res ? `${res.w}x${res.h}` : '-'}#${slots}`;
   }
 
@@ -1126,6 +1191,12 @@ export function createCharacterQuickPanel({
       if (!character) return;
       const next = slotLabel(character, ordinalOf.get(index) || 1, sourceOrdinalOf(character, labelSlots));
       if (element.textContent !== next) element.textContent = next;
+    });
+    mount.querySelectorAll('[data-cq-weight]').forEach(element => {
+      if (document.activeElement === element) return;            // 치는 중 - 화면 쪽이 진실이다
+      const character = chars[Number(element.dataset.cqWindex)];
+      const next = String(character?.[element.dataset.cqWeight] ?? 1);
+      if (element.value !== next) element.value = next;
     });
     mount.querySelectorAll('[data-cq-field]').forEach(element => {
       const key = element.dataset.cqField || '';
@@ -1233,6 +1304,16 @@ export function createCharacterQuickPanel({
       setModuleParam('character', 'activated', String(toggle.checked));
       return;
     }
+    const weight = event.target.closest('[data-cq-weight]');
+    if (weight) {
+      // 지우고 다시 치는 중(빈 칸 · `1.`)이면 보내지 않는다. 범위(0~2)는 서버도 자른다.
+      const value = Number.parseFloat(weight.value);
+      if (Number.isFinite(value)) {
+        setModuleParam('character', `${weight.dataset.cqWeight}_${weight.dataset.cqWindex}`,
+          Math.min(2, Math.max(0, value)), {slotUuid: weight.dataset.cqUuid || ''});
+      }
+      return;
+    }
     const element = event.target.closest('[data-cq-field]');
     if (!element) return;
     if (element.dataset.cqLock && !event.isComposing && keyGuard && keyGuard.check(element)) return;
@@ -1322,6 +1403,11 @@ export function createCharacterQuickPanel({
       render(lastState, true);
       return;
     }
+    if (event.target.closest('[data-cq-join]')) {
+      setModuleParam('character', 'join_character', String(!lastState?.join_character));
+      return;
+    }
+    if (event.target.closest('[data-cq-insopt]')) { insertOptions.toggle(); return; }
     if (event.target.closest('[data-cq-posmode]')) {
       // Connect 가 걸려 있으면 POS 는 CUSTOM 에 못 박힌다(백엔드 정규화가 강제한다).
       // 여기서 막지 않으면 눌러도 값이 되돌아와 "버튼이 고장났다" 로 보인다.
@@ -1356,6 +1442,7 @@ export function createCharacterQuickPanel({
     if (event.target.closest('[data-cq-find]')) { if (findEl) closeFind(); else openFind(); return; }
     if (event.target.closest('[data-cq-feat]')) { toggleFeat(); return; }
     if (event.target.closest('[data-cq-add]')) {
+      if (slotsAreFull()) { showToast(`활성 캐릭터 슬롯은 최대 ${lastState.max_slots}개입니다.`, 'info'); return; }
       // 지금 활성 슬롯 수를 적어 둔다 - 에코가 이보다 늘면 그게 새 슬롯이다.
       pendingAddOpen = activeSlots(lastState).length;
       setModuleParam('character', 'add_character', 'true');
@@ -1501,6 +1588,7 @@ export function createCharacterQuickPanel({
     .map(member => `${member.group}\u0000${member.character}`));
   // 줄을 누르면 그 아래 [이 캐릭터를 Favorite로 | 이 캐릭터 숨김](사용자 지시 2026-10-19) - 슬롯 추가는 [+ 슬롯] 단추만.
   let findExpand = '';                  // 펼친 줄 = `그룹\u0000캐릭터`
+  let findCopy = null;                  // 펼친 줄의 [복사] 글 = {key, local, text} - [+ 슬롯] 이 담는 글과 같다
   let findActBusy = false;
   let findDexMoreLoading = false;
   let findDexError = '';
@@ -1989,6 +2077,7 @@ export function createCharacterQuickPanel({
       // 창 안 · 패널(Find 단추 포함 - 단추는 스스로 열고 닫는다)은 바깥이 아니다. 패널의 ✔ 를 누르며 여러 명을
       // 담는 동안 창이 닫히면 매번 다시 열어야 한다.
       if (findEl?.contains(event.target) || mount?.contains(event.target)) return;
+      if (insertOptions.contains(event.target)) return;      // 톱니 메뉴는 패널의 것이다 - 켜고 끄며 [복사] 글을 견준다
       closeFind();
     };
     document.addEventListener('mousedown', findDismiss, true);
@@ -2394,14 +2483,16 @@ export function createCharacterQuickPanel({
           + `<span class="cq-find-tag" data-cqf-slot="1">${busy ? '담는 중…' : '+ 슬롯'}</span></button>`
           + (findExpand === key
             ? `<div class="cq-find-acts" data-cqf-acts="1">`
-              // 셋 - ★ Favorite | + 풀 | 숨김(사용자 결정 2026-10-21 · 300px 창이라 글자를 줄였다).
+              // 넷 - ★ FAV | + 풀 | 숨김 | 복사(사용자 지시 2026-12-29 · 300px 창이라 글자를 줄였다).
               + `<button type="button" class="cq-find-act${row.favorite ? ' is-on' : ''}" data-cqf-act="fav"${actOff}`
-              + ` title="${row.favorite ? '즐겨찾기에서 빼기' : '즐겨찾기에 추가'}">${row.favorite ? '★ 해제' : '★ Favorite'}</button>`
+              + ` title="${row.favorite ? '즐겨찾기에서 빼기' : '즐겨찾기에 추가'}">${row.favorite ? '★ 해제' : '★ FAV'}</button>`
               + `<button type="button" class="cq-find-act is-pool${pooled ? ' is-on' : ''}" data-cqf-act="pool"${actOff}`
               + ` data-cqf-pool-op="${pooled ? 'remove' : 'add'}" data-cqf-pool-key="${escAttr(poolActive() ? poolInfo.key || '' : '')}"`
               + ` title="${pooled ? '이 풀에서 빼기(숨김 아님)' : poolActive() ? '지금 랜덤 풀에 넣기' : '이 캐릭터로 새 랜덤 풀(1명) 만들기'}">`
               + `${poolBusy === key ? '…' : pooled ? '✓ 풀' : '+ 풀'}</button>`
-              + `<button type="button" class="cq-find-act is-hide" data-cqf-act="hide"${actOff} title="이 캐릭터 숨김(검색 · 랜덤에서 빠집니다)">숨김</button></div>`
+              + `<button type="button" class="cq-find-act is-hide" data-cqf-act="hide"${actOff} title="이 캐릭터 숨김(검색 · 랜덤에서 빠집니다)">숨김</button>`
+              // 툴팁 = 복사될 글(syncFindCopyTip). 여기 싣지 않는다 - 글이 도착할 때 줄이 새로 그려져 누르던 단추가 바뀐다.
+              + `<button type="button" class="cq-find-act" data-cqf-act="copy" aria-label="프롬프트 복사">복사</button></div>`
             : '');
       }).join('') + (findDexMoreLoading ? empty('더 불러오는 중…') : '');
     }
@@ -2412,6 +2503,7 @@ export function createCharacterQuickPanel({
       list.innerHTML = html;
       list.scrollTop = keepScroll;
     }
+    void syncFindCopyTip();
     renderFindFoot();
     positionFind();
   }
@@ -2559,6 +2651,7 @@ export function createCharacterQuickPanel({
       void togglePool(group, character, act.dataset.cqfPoolOp || '', act.dataset.cqfPoolKey || '');
       return;
     }
+    if (act && act.dataset.cqfAct === 'copy') { void copyFindPrompt(); return; }
     if (act) { void findRowAction(act.dataset.cqfAct); return; }
     const dex = event.target.closest('[data-cqf-char]');
     if (!dex) return;
@@ -2659,7 +2752,79 @@ export function createCharacterQuickPanel({
     }
   }
 
-  /** 펼친 줄의 [Favorite] · [숨김]. 목록은 다시 받지 않고 그 줄만 고친다(이어 붙인 쪽 · 스크롤 자리 유지). */
+  /** 사전 캐릭터의 프롬프트 줄 - [+ 슬롯] 과 [복사] 가 같은 글을 쓴다. */
+  async function fetchDexPrompt(group, character, variant = '') {
+    const res = await fetch('/api/character-viewer/detail', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      // 옵션을 못 박는다 - 안 넘기면 Characters 탭에 저장된 값(이름 숨김 등)을 읽는다(Manage 와 같은 까닭).
+      // slot_line = 슬롯에 담을 줄이다 - 톱니의 [주요 특징만 넣기] 를 서버가 건다.
+      body: JSON.stringify({group, character, variant, slot_line: true,
+                            options: {hide_charname: false, cosplay_enabled: false, auto_copyright: true}}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '상세를 불러오지 못했습니다.');
+    return String(data.prompt?.character_prompt || '').trim();
+  }
+
+  /** 펼친 줄의 [복사] 글. 한 번 받은 것을 쓰고, 로컬 · NAI 나 [주요 특징만 넣기] 가 바뀌면 줄의 꼴이 달라 다시 받는다. */
+  function loadFindCopy() {
+    const key = findExpand;
+    const local = insertsIntoPrompt() ? (lastState?.signature_character ? 'signature' : 'full') : '';
+    if (findCopy && findCopy.key === key && findCopy.local === local) return findCopy.ready;
+    const entry = {key, local, text: '', ready: null};
+    entry.ready = fetchDexPrompt(...key.split('\u0000')).then(text => { entry.text = text; return text; }, error => {
+      if (findCopy === entry) findCopy = null;           // 다음에 다시 받는다
+      throw error;
+    });
+    findCopy = entry;
+    return entry.ready;
+  }
+
+  /** [복사] 의 툴팁 = 복사될 글(사용자 지시 2026-12-29). 줄을 펼칠 때 받아 두고, 도착 전에 마우스를 올렸으면 그때 띄운다. */
+  async function syncFindCopyTip() {
+    if (!findExpand) { findCopy = null; return; }
+    if (!findEl?.querySelector('[data-cqf-act="copy"]')) return;
+    let text = '';
+    try { text = await loadFindCopy(); } catch (_) { return; }     // 실패는 누를 때 알린다
+    if (!findCopy || findCopy.key !== findExpand || findCopy.text !== text) return;
+    const button = findEl?.querySelector('[data-cqf-act="copy"]');
+    if (!button || !text || button._cqfTip === text) return;
+    button._cqfTip = text;
+    button.title = text;
+    // 앱 툴팁은 마우스가 들어올 때의 글만 띄운다 - 이미 올라가 있으면(글이 도착한 뒤) 다시 알린다.
+    setTimeout(() => {
+      if (button.isConnected && button.matches(':hover')) {
+        button.dispatchEvent(new PointerEvent('pointerover', {bubbles: true, pointerType: 'mouse'}));
+      }
+    }, 0);
+  }
+
+  async function copyFindPrompt() {
+    const character = findExpand.split('\u0000')[1] || '';
+    if (!character) return;
+    try {
+      const text = await loadFindCopy();
+      if (!text) { showToast('복사할 프롬프트가 없습니다.', 'info'); return; }
+      let ok = false;
+      try { await navigator.clipboard.writeText(text); ok = true; } catch (_) { ok = false; }
+      if (!ok) {                                         // http 로 접속한 기기에는 clipboard 가 없다
+        const scratch = document.createElement('textarea');
+        scratch.value = text;
+        scratch.setAttribute('readonly', '');
+        scratch.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+        document.body.append(scratch);
+        scratch.select();
+        try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+        scratch.remove();
+      }
+      showToast(ok ? `${character} - 프롬프트를 복사했습니다` : '브라우저가 복사를 막았습니다.', ok ? 'success' : 'error');
+    } catch (error) {
+      showToast(error.message || String(error), 'error');
+    }
+  }
+
+  /** 펼친 줄의 [FAV] · [숨김]. 목록은 다시 받지 않고 그 줄만 고친다(이어 붙인 쪽 · 스크롤 자리 유지). */
   async function findRowAction(kind) {
     if (findActBusy || !findExpand) return;
     const [group, character] = findExpand.split('\u0000');
@@ -2727,16 +2892,7 @@ export function createCharacterQuickPanel({
     findPicking = key;
     renderFindList();
     try {
-      const res = await fetch('/api/character-viewer/detail', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        // 옵션을 못 박는다 - 안 넘기면 Characters 탭에 저장된 값(이름 숨김 등)을 읽는다(Manage 와 같은 까닭).
-        body: JSON.stringify({group, character, variant,
-                              options: {hide_charname: false, cosplay_enabled: false, auto_copyright: true}}),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || '상세를 불러오지 못했습니다.');
-      const prompt = String(data.prompt?.character_prompt || '').trim();
+      const prompt = await fetchDexPrompt(group, character, variant);
       if (!prompt) { showToast('담을 프롬프트가 없습니다.', 'info'); return; }
       const dup = duplicateOrdinal(prompt, '');
       if (!dup && slotsAreFull()) { showToast(`활성 캐릭터 슬롯은 최대 ${lastState.max_slots}개입니다.`, 'info'); return; }
@@ -2995,6 +3151,7 @@ export function createCharacterQuickPanel({
     if (!box) return;
     const o = soptShown();
     const preset = o.drop_features ? (o.drop_copyright ? 'no' : 'nc') : '';
+    const local = insertsIntoPrompt();
     // 첫 조회 전(풀 키를 모른다)에만 막는다 - 보내는 중에는 막지 않는다(누른 것은 모아 두었다가 이어서 보낸다).
     const locked = !rollInfo || !rollInfo.key;
     const btn = (key, label, on) => `<button type="button" class="cq-sopt-btn${on ? ' is-on' : ''}" data-cq-sopt-k="${key}"`
@@ -3008,10 +3165,11 @@ export function createCharacterQuickPanel({
       + `</div><div class="cq-sopt-row">`
       + btn('nc', '이름+작품만', preset === 'nc')
       + btn('no', '이름만', preset === 'no')
+      // 가중치 단추 둘은 NAI 만(사용자 지시 2026-12-29) - 로컬은 슬롯의 가중치 칸 하나로 조절한다.
       // 캐릭터 이름 조각만 0.75 로 가둔다(사용자 지시 2026-11-30) - 다른 단추와 함께 켜진다 · [캐릭터명 제거] 와는 하나만.
-      + btn('nw', '이름:0.75', !!o.name_weight && !o.all_weight)
+      + (local ? '' : btn('nw', '이름:0.75', !!o.name_weight && !o.all_weight)
       // 이름 조각 · 특징 묶음을 따로 0.75 로(작품명 조각은 그대로) - [이름:0.75] 와 하나만(사용자 지시 2026-11-30).
-      + btn('aw', '전체:0.75', !!o.all_weight)
+      + btn('aw', '전체:0.75', !!o.all_weight))
       // 지금 풀(숨김 뺀 인원 · 지금 옵션의 줄)을 와일드카드 파일로(사용자 지시 2026-10-19).
       + `<button type="button" class="cq-sopt-btn cq-sopt-save" data-cq-wcsave="1"${locked ? ' disabled' : ''}`
       + ` title="지금 랜덤 풀(숨긴 캐릭터 빼고)을 와일드카드 파일로 저장합니다">와일드카드로 저장</button>`
@@ -3437,7 +3595,8 @@ export function createCharacterQuickPanel({
     // Rnd Res 가 켜지면 CUSTOM 을 **AUTO 로 되돌린다.** 좌표가 살아 있으면 다음
     // 생성에서 다른 비율의 캔버스에 그대로 실려 나가 구도가 어긋난다.
     // ⚠️ 한 번만 보낸다 - 에코마다 쏘면 서버와 핑퐁이 된다.
-    if (posBlockedByRandom()) {
+    const inserting = insertsIntoPrompt(current);
+    if (posBlockedByRandom() && !inserting) {
       if (posEditing) setPosEditing(false);
       else if (posPeek) setPosPeek(false);
       if (posModeOf(current) === 'custom' && !randomPosForced) {
@@ -3448,7 +3607,8 @@ export function createCharacterQuickPanel({
       randomPosForced = false;
     }
     // V3(위치 규칙 none)는 위치도 캐릭터 캡션도 안 나간다 - POS 를 걷고, 편집 중이면 나간다.
-    const noPos = posPolicy(current) === 'none';
+    const storedOnly = posPolicy(current) === 'none';
+    const noPos = storedOnly || inserting;
     if (noPos && posEditing) setPosEditing(false);
     else if (noPos && posPeek) setPosPeek(false);
     const posMode = posBlockedByRandom() ? 'auto' : posModeOf(current);
@@ -3460,7 +3620,7 @@ export function createCharacterQuickPanel({
     //    자리를 잃는다(사용자 제보: "프롬 적는데 자꾸 스크롤이 맨 위로 갱신된다").
     //    실측: 해상도 하나만 바꿔도 284 -> 0. 자리는 여기서 쥐고 아래에서 되돌린다.
     const keepScroll = mount.querySelector('.cq-grid')?.scrollTop || 0;
-    mount.innerHTML = `<div class="cq-box${open ? ' is-open' : ''}${noPos ? ' is-stored-only' : ''}">`
+    mount.innerHTML = `<div class="cq-box${open ? ' is-open' : ''}${storedOnly ? ' is-stored-only' : ''}">`
       + `<div class="cq-head-row">`
       + `<button type="button" class="cq-head" data-cq-head="1"`
       + ` aria-expanded="${open ? 'true' : 'false'}">`
@@ -3484,7 +3644,12 @@ export function createCharacterQuickPanel({
       // 편집 버튼이 생긴다 - RAND 의 자리는 누를 시점에 아직 존재하지 않는다.
       // Connect 중에는 CUSTOM 에 못 박힌다 - 자물쇠를 붙여 "왜 안 바뀌는가" 를
       // 누르기 전에 알려 준다(누르면 토스트가 이유를 말한다).
-      + (noPos
+      + (inserting && liveCount(current) === 1
+        ? `<button type="button" class="cq-pos cq-join${current.join_character ? ' is-on' : ''}" data-cq-join="1"`
+          + ` aria-pressed="${current.join_character ? 'true' : 'false'}"`
+          + ` data-naia-guide="켜면 이름과 나머지 태그를 작가 태그 뒤에 한 덩어리로 넣습니다.\\n끄면 이름은 작가 태그 뒤에, 나머지 태그는 프리픽스 뒤에 넣습니다.">붙여쓰기</button>`
+        : '')
+      + (storedOnly
         ? `<span class="cq-pos is-none" data-naia-guide="V3 는 캐릭터 프롬프트와 위치를 쓰지 않습니다.\n캐릭터는 보관만 되고, V4.5 / V5 로 바꾸면 다시 실립니다.">보관만 (V3)</span>`
         : '')
       + (noPos ? '' : `<button type="button" class="cq-pos is-${posMode}${posLocked ? ' is-locked' : ''}"`
@@ -3495,7 +3660,12 @@ export function createCharacterQuickPanel({
       + (custom
           ? `<button type="button" class="cq-pos cq-pos-edit" data-cq-posedit="1">POS</button>`
           : '')
-      + `<span class="cq-count">${slots.length}</span>`
+      + `<span class="cq-count">${slots.length}${inserting ? `/${current.max_slots}` : ''}</span>`
+      // 톱니 = 캐릭터 삽입 옵션. 안에 켜진 것이 있으면 물든다(닫혀 있으면 안 보이므로 - 확장 기능과 같다).
+      + (inserting && open
+        ? `<button type="button" class="cq-insopt${INSERT_OPTIONS.some(o => current[o.key]) ? ' has-on' : ''}" data-cq-insopt="1"`
+          + ` aria-haspopup="true" aria-expanded="${insertOptions.isOpen() ? 'true' : 'false'}" aria-label="캐릭터 삽입 옵션">&#9881;</button>`
+        : '')
       + `</div><div class="cq-body">${body}</div></div>`
       // [Find] - 패널 **바깥**, Manage 옆(오른쪽 아래 모서리)에 뜬다(사용자 지정 2026-10-15). 상자는 overflow 로
       // 자르므로 상자의 형제로 둔다. 가상(인페인트 세션) · 좁은 화면 · 접힘에는 내지 않는다.
@@ -3512,6 +3682,7 @@ export function createCharacterQuickPanel({
             + `필터${featCount() ? ` · ${featCount()}` : ''}</button></div>`
           : '');
     lastSignature = nextSignature;
+    insertOptions.sync();
     // Find 창은 body 에 떠 있다 - 단추가 사라졌으면 닫고, 남았으면 새 상태로 목록(중복 표)을 고치고 다시 붙인다.
     if (findEl) {
       if (findAvailable(current)) renderFindList(); else closeFind();
@@ -3528,6 +3699,7 @@ export function createCharacterQuickPanel({
       const grid = mount.querySelector('.cq-grid');
       if (grid) grid.scrollTop = keepScroll;
     }
+    void syncFindCopyTip();             // 모드 · [주요 특징만 넣기] 가 바뀌면 [복사] 글도 새로 받는다
     syncViewerShift();
     if (posEditing) renderStage();      // 좌표가 서버에서 돌아오면 원도 맞춘다
   }

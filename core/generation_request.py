@@ -53,6 +53,10 @@ def restore_executed_character_params(params: dict, *, this_image: bool = False)
     ):
         if isinstance(params.get(source), list):
             params[target] = list(params[source])
+    # AI's Choice 로 함께 보낸 좌표도 이 그림의 것으로 - 없던 그림이면 앞선 값을 남기지 않는다(core/nai_auto_centers_option.py).
+    params.pop("_replay_character_centers", None)
+    if isinstance(params.get("_executed_character_centers"), list):
+        params["_replay_character_centers"] = [dict(center) for center in params["_executed_character_centers"]]
     # `ref:` 를 부른 캐릭터는 풀기 전 글로 - 실행본은 호출을 푼 글이라 레퍼런스 그림이 빠진다(2026-11-30).
     # 같은 그림은 다시 생성 경로가 실은 고정(`_ref_pins`)이 맞춘다.
     for source, target in (("_executed_characters_source", "characters"), ("_executed_characters_uc_source", "uc")):

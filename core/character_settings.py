@@ -630,7 +630,9 @@ def resolved_character_positions(settings: dict | None,
            Custom      : v4_prompt.use_coords = true
 
        좌표가 boy 를 x=0.3(왼쪽)에 두라고 했는데 AI's Choice 결과에서는 오른쪽에
-       나왔다 - 정말로 무시된다. 공홈에 맞추기로 결정(사용자 지시 2026-08-28).
+       나왔다 - 그 자리에 놓이지는 않는다. 공홈에 맞추기로 결정(사용자 지시 2026-08-28).
+       ⚠️ 다만 V5 는 이때도 centers 값에 따라 **그림이 달라진다**(실측 2026-12-29). 공홈처럼 저장 좌표를
+          함께 보내는 옵션은 `core/nai_auto_centers_option.py` 가 따로 싣는다 - 여기서는 계속 빈 목록이다.
 
     ⚠️ 2026-08-23 의 걱정("화면의 원과 실제 배치가 갈린다")은 지금 구조에서는 안
        일어난다 - POS 무대(엿보기·편집)를 여는 `[data-cq-posedit]` 버튼이

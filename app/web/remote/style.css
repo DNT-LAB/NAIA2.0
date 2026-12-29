@@ -21844,7 +21844,9 @@ body.detached-module .mod-grid-3 {
 .settings-group { padding: 4px 6px 14px; }
 .settings-group-title { color: var(--text-primary); font-size: 13px; font-weight: 600; margin: 0 0 10px; }
 .settings-toggle-row { display: flex; flex-direction: column; gap: 6px; }
-.settings-toggle-row .opt-toggle.settings-toggle { flex: 0 0 auto; align-self: flex-start; }
+.settings-toggle-row .opt-toggle.settings-toggle { flex: 0 0 auto; align-self: flex-start; max-width: 100%; }
+/* 좁은 창(PC 최소 768px)에서 긴 이름이 줄 밖으로 삐져나와 잘렸다(2026-12-29) - 모자랄 때만 줄을 바꾼다. */
+.settings-toggle-row .settings-toggle .opt-label { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
 /* 한 묶음에 줄이 둘 이상이면(화면: E · A 숨기기) 줄 사이를 띄운다 - 묶음 사이(14px)보다 조금 좁게. */
 .settings-toggle-row + .settings-toggle-row { margin-top: 12px; }
 .settings-action-btn { flex: 0 0 auto; align-self: flex-start; }

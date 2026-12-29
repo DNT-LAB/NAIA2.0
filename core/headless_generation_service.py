@@ -641,6 +641,7 @@ class HeadlessGenerationService:
         params.pop("_executed_character_ids", None)
         params.pop("_executed_characters_uc", None)
         params.pop("_executed_character_positions", None)
+        params.pop("_executed_character_centers", None)
         params.pop("_executed_characters_source", None)
         params.pop("_executed_characters_uc_source", None)
         # Storyteller Use Vibe: 정지 후 실행되는 큐 잔존 페이지가 휘발성 스트림 vibe를

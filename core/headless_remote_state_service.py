@@ -7,7 +7,7 @@ from typing import Any
 from core import comfyui_return_format
 from core import local_generation_timeout
 from core import nai_inpaint_request_options
-from core import nai_newline_option
+from core import nai_auto_centers_option, nai_newline_option
 from core.nai_model_contract import resolve_nai_model_for_context
 
 
@@ -24,6 +24,9 @@ REMOTE_OPTION_DEFAULTS = {
     # NAI 요청에 프롬프트의 줄바꿈을 그대로 싣고 `#주석` 은 줄바꿈으로 바꾼다(사용자 지시 2026-12-29).
     # 기본 꺼짐 = 예전처럼 둘 다 지운다(core/nai_newline_option.py).
     nai_newline_option.OPTION_KEY: False,
+    # POS 가 AI's Choice 일 때도 캐릭터 칸의 저장 좌표를 centers 에 싣는다(사용자 지시 2026-12-29 · use_coords 는 false 그대로).
+    # 기본 꺼짐 = 예전처럼 전원 0.5/0.5(core/nai_auto_centers_option.py).
+    nai_auto_centers_option.OPTION_KEY: False,
     # Auto Gen 중 태그 필터 풀이 소진됐을 때 **되살리지 않고 멈춘다**(사용자 지정
     # 2026-08-31). 기본 꺼짐 = 검색 시점 스냅샷으로 되살려 계속 돈다.
     "stop_autogen_on_tag_exhaust": False,

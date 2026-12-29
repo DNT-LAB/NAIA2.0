@@ -24,6 +24,7 @@ from core import local_generation_timeout
 from core import nai_inpaint_request_options
 from core.wildcard_processor import request_character_overrides
 from core.anima_engine.prompt_loras import split_lora_lines
+from core import nai_auto_centers_option
 from core.nai_newline_option import clean_prompt as clean_prompt_keeping_newlines, keeps_newlines
 from core import comfyui_loras
 from core.ref_prompt_resolver import RefPromptError
@@ -1617,6 +1618,7 @@ class APIService:
                 # 정규화 형식: characters=[str], ucs=[str], positions=[{'x','y'}]
                 char_source = None
                 characters, ucs, character_positions, character_ids = [], [], [], []
+                _resolve_settings = None        # 누른 순간의 캐릭터 설정 사본(아래 5-1) - 좌표도 여기서 읽는다
 
                 if (isinstance(params.get("_session_pool_characters"), dict)
                         and not params.get("_inpaint_session_characters")):
@@ -1796,7 +1798,6 @@ class APIService:
                                     _reroll_on_generate = read_reroll_on_generate(self.app_context, _char_mode)
                                 _prefer_snapshot = not _reroll_on_generate
                                 _resolve_kwargs = {}
-                                _resolve_settings = None
                                 # 사본으로 풀 때는 풀 확인부터 전개까지 풀 · 편집이 끼지 못한다(`queued_resolution_lock`).
                                 with (queued_resolution_lock(self.app_context) if _capture is not None
                                       else contextlib.nullcontext()):
@@ -1933,6 +1934,9 @@ class APIService:
 
                 # 공통 적용: 정규화된 캐릭터 데이터를 v4_prompt에 추가
                 if characters:
+                    # AI's Choice 에서도 보낼 저장 좌표(옵션 · 기본 꺼짐 -> 빈 목록). id 를 번호로 채우기 전에 찾는다.
+                    auto_centers = nai_auto_centers_option.request_centers(
+                        self.app_context, params, char_source, len(characters), character_ids, _resolve_settings)
                     character_ids = [str(value) for value in character_ids if str(value).strip()]
                     if len(character_ids) < len(characters):
                         character_ids.extend(str(index + 1) for index in range(len(character_ids), len(characters)))
@@ -1974,10 +1978,12 @@ class APIService:
                         i < len(given_centers) and given_centers[i] is not None
                         for i in range(len(characters))
                     )
+                    auto_centers = [] if coords_given else [_normalized_center(p) for p in auto_centers]
                     api_parameters['use_coords'] = coords_given
                     api_parameters['v4_prompt']['use_coords'] = coords_given
                     for i, prompt in enumerate(characters):
-                        centers = [given_centers[i] if coords_given else default_center]
+                        centers = [given_centers[i] if coords_given
+                                   else (auto_centers[i] if auto_centers else None) or default_center]
                         api_parameters['v4_prompt']['caption']['char_captions'].append({
                             'char_caption': prompt,
                             'centers': centers
@@ -2004,6 +2010,9 @@ class APIService:
                     #    텍스트만 꺼내고 `centers` 를 버린다(utils/image_info.py).
                     #    다른 `_executed_*` 와 같이 리플레이 때 벗겨지므로(late binding)
                     #    재생 의미는 그대로다 - 기록 전용이다.
+                    if any(auto_centers):       # AUTO 로 보낸 좌표 - CUSTOM 과 섞이지 않게 다른 이름으로 남긴다
+                        params[nai_auto_centers_option.EXECUTED_KEY] = [
+                            dict(center or default_center) for center in auto_centers]
                     if coords_given:
                         params['_executed_character_positions'] = [
                             dict(center) for center in given_centers[:len(characters)]

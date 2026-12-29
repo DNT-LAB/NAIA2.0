@@ -1906,7 +1906,7 @@ def register_result_display_routes(
             overrides["_raw_input"] = prompt
             overrides["_remote_queue_source"] = "Result Reopen"
         elif queue_mode == "current_character":
-            for key in ("characters", "uc", "character_positions", "character_ids"):
+            for key in ("characters", "uc", "character_positions", "character_ids", "_replay_character_centers"):
                 overrides.pop(key, None)
             overrides["_remote_queue_source"] = "Result Current Character"
         else:

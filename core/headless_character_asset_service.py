@@ -3667,7 +3667,7 @@ class HeadlessCharacterAssetService:
             "reference_inset_tag_required",
             "_executed_characters", "_executed_character_ids", "_executed_characters_uc",
             "_executed_characters_source", "_executed_characters_uc_source",
-            "_executed_character_positions",
+            "_executed_character_positions", "_executed_character_centers", "_replay_character_centers",
         ):
             overrides.pop(key, None)
         overrides.update({

@@ -88,11 +88,12 @@ HISTORY_LIMIT = 500
 MAX_CHARACTER_SLOTS_HINT = 25
 
 
-def max_character_slots(mode: str = "NAI") -> int:
-    """그 모드의 활성 슬롯 상한. ComfyUI · WEBUI 는 캐릭터를 프롬프트 글 하나에 끼우므로 6명까지다(사용자 지정 2026-12-29)."""
+def max_enabled_characters(mode: str) -> int:
+    """그 모드에서 **켜 둘 수 있는** 캐릭터 수(0 = 따로 없음 - 슬롯 상한만). ComfyUI · WEBUI 는 캐릭터를 프롬프트 글
+    하나에 끼우므로 6명까지다. 슬롯은 더 만들어 두고 골라 켤 수 있다(사용자 지정 2026-12-29)."""
     from core.comfyui_character_prompt import MAX_CHARACTERS, inserts_into_prompt
 
-    return MAX_CHARACTERS if inserts_into_prompt(mode) else MAX_CHARACTER_SLOTS_HINT
+    return MAX_CHARACTERS if inserts_into_prompt(mode) else 0
 
 
 def _as_used_at(value: Any) -> float:
@@ -2697,7 +2698,8 @@ def character_state_from_settings(
         "cold_count": sum(1 for item in characters if item.get("slot_state") == "cold"),
         # 화면이 [+ Add] 를 잠그는 잣대. 백엔드가 SSOT 다 - 프런트가 자기 숫자를
         # 들고 있으면 둘이 어긋나 "눌리는데 안 늘어나는" 버튼이 된다.
-        "max_slots": max_character_slots(mode),
+        "max_slots": MAX_CHARACTER_SLOTS_HINT,
+        "max_enabled": max_enabled_characters(mode),
         "prompt_insert": inserts,
         **{key: bool(normalized.get(key)) for key in OPTION_KEYS},
         "negative_slot_uuid": characters[carrier]["slot_uuid"] if carrier is not None else "",

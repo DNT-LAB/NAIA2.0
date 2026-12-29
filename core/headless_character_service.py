@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-from core.character_settings import max_character_slots
+from core.character_settings import max_enabled_characters
 from core.comfyui_character_prompt import OPTION_KEYS, clean_weight
 
 # 이 서버가 켜진 시각 - "이번 세션에 히스토리로 내려온 것" 의 잣대(사용자 지정 2026-09-24).
@@ -149,9 +149,10 @@ def _seed_missing_positions(settings: dict) -> None:
 MAX_CHARACTER_SLOTS = 25
 
 
-def _slots_full(frames: list, mode: str) -> bool:
-    """활성 슬롯이 그 모드의 상한(NAI 25 · ComfyUI · WEBUI 6)에 닿았나 - 슬롯을 늘리는 문은 모두 이것으로 막는다."""
-    return _active_slot_count(frames) >= max_character_slots(mode)
+def _slots_full(frames: list) -> bool:
+    """활성 슬롯이 상한에 닿았나 - 슬롯을 늘리는 문은 모두 이것으로 막는다. 로컬 모드의 '6명' 은 슬롯 수가 아니라
+    **켜 둔 수**의 상한이다(사용자 지정 2026-12-29) - 그쪽은 `_limit_enabled` 가 저장할 때 지킨다."""
+    return _active_slot_count(frames) >= MAX_CHARACTER_SLOTS
 
 
 def _is_stored_keepsake(frame: Any) -> bool:
@@ -357,7 +358,48 @@ class HeadlessCharacterService:
             )
         # 고치기 **전** 의 슬롯 상태를 한 번 적어 둔다 - 저장 때 "활성에서 내려온 것" 을 가르는 기준.
         self._slot_states().setdefault(mode_key, self._state_map(cache[mode_key]))
+        self._enabled_slots().setdefault(mode_key, self._enabled_set(cache[mode_key]))
         return cache[mode_key]
+
+    def _enabled_slots(self) -> dict[str, set[str]]:
+        slots = getattr(self.context, "_character_enabled_slots", None)
+        if not isinstance(slots, dict):
+            slots = {}
+            self.context._character_enabled_slots = slots
+        return slots
+
+    @staticmethod
+    def _enabled_set(settings: Any) -> set[str]:
+        """켜 둔 슬롯의 uuid."""
+        from core.character_settings import _frame_uuid
+
+        frames = settings.get("character_frames") if isinstance(settings, dict) else None
+        return {str(_frame_uuid(frame) or "") for frame in (frames or [])
+                if isinstance(frame, dict) and _state_of(frame) == "active" and not frame.get("is_muted")}
+
+    def _limit_enabled(self, mode_key: str, normalized: dict[str, Any]) -> int:
+        """저장 직전, 정규화 뒤: 켜 둔 슬롯이 그 모드의 상한(ComfyUI · WEBUI 6명)을 넘으면 넘친 만큼 **끈다**. 끈 수를 돌려준다.
+
+        슬롯을 켜는 길이 여럿이라(추가 · ✔ · 보관함 · 끌어 놓기 · 에셋 · 일괄 적용) 한 곳에서 지킨다. 방금 켠 것부터
+        끈다 - 이미 쓰던 여섯은 그대로다. 슬롯과 글은 남는다.
+        """
+        from core.character_settings import _frame_uuid
+
+        limit = max_enabled_characters(mode_key)
+        live = [frame for frame in normalized.get("character_frames") or []
+                if isinstance(frame, dict) and frame.get("is_enabled")]
+        over = len(live) - limit if limit else 0
+        if over <= 0:
+            return 0
+        before = self._enabled_slots().get(mode_key, set())
+        live.sort(key=lambda frame: str(_frame_uuid(frame) or "") not in before)    # 안정 정렬 - 방금 켠 것이 뒤로 간다
+        for frame in live[-over:]:
+            frame["is_muted"], frame["is_enabled"] = True, False
+        return over
+
+    @staticmethod
+    def _limit_notice(mode: str) -> str:
+        return f"캐릭터는 {max_enabled_characters(mode)}명까지 켤 수 있어 꺼 둔 채로 두었습니다. 다른 캐릭터를 끄고 켜 주세요."
 
     def _slot_states(self) -> dict[str, dict[str, str]]:
         states = getattr(self.context, "_character_slot_states", None)
@@ -414,12 +456,15 @@ class HeadlessCharacterService:
                 print(f"[Character] history duplicates removed: {dropped}", flush=True)
         self._slot_states()[mode_key] = self._state_map(normalized)
 
-    def save_settings(self, mode: str, settings: dict[str, Any]) -> None:
+    def save_settings(self, mode: str, settings: dict[str, Any]) -> int:
+        """저장한다. 켜 둔 수의 상한 때문에 끈 슬롯 수를 돌려준다(`_limit_enabled`)."""
         from core.character_settings import normalize_character_settings, write_character_settings_file
 
         mode_key = str(mode or "NAI").upper()
         demoted = self._stamp_demoted(mode_key, settings)
         normalized = normalize_character_settings(settings)
+        limited = self._limit_enabled(mode_key, normalized)
+        self._enabled_slots()[mode_key] = self._enabled_set(normalized)
         # POS 씨앗은 **여기서만** 뿌린다. 프레임을 바꾸는 길이 여럿이라
         # (set_param · 캐릭터 에셋 적용 · 앞으로 생길 것들) 호출부마다 걸면
         # 언젠가 한 곳이 빠지고, 빠진 그 길이 CUSTOM 을 통째로 무효로 만든다.
@@ -435,6 +480,7 @@ class HeadlessCharacterService:
         # 읽는 순간 정규화가 버린다(`LIVE_SESSION_WILDCARDS`).
         path = self.context._save_path(f"CharacterModule_{mode_key}.json")
         write_character_settings_file(path, mode_key, normalized)
+        return limited
 
     def _sync_session_wildcard(self) -> None:
         """세션 와일드카드는 그것을 쓰는 슬롯이 있는 동안만 산다 - 어느 모드에도 세션 슬롯이 없으면 비운다."""
@@ -493,7 +539,7 @@ class HeadlessCharacterService:
             # 세션 슬롯은 **하나만**(초기판) - 앞의 것은 히스토리로 보내지 않고 뺀다.
             frames[:] = [frame for frame in frames
                          if not (isinstance(frame, dict) and frame.get("session_wildcard"))]
-            if not _slots_full(frames, mode):
+            if not _slots_full(frames):
                 frames.append({
                     "prompt": f"__{wildcard}__",
                     "uc": "",
@@ -701,9 +747,7 @@ class HeadlessCharacterService:
         } for i in range(len(prompts)) if prompts[i].strip()]
         if not fresh:
             raise ValueError("no character prompts to apply")
-        # 그 모드의 상한을 넘는 것은 히스토리에 넣는다 - NAI 그림의 여덟 명을 ComfyUI(6명)에 얹을 때.
-        for frame in fresh[max_character_slots(api_mode):]:
-            frame["slot_state"], frame["is_enabled"] = "inactive", False
+        # 로컬 모드에 여섯 명 넘게 얹으면 넘친 것은 꺼진 슬롯으로 남는다(`_limit_enabled`).
 
         # ⚠️ **버릴 것을 고른다.** 덮어씌우기가 버리는 것은 **지금 슬롯(활성)** 뿐이고, 보관함은 어느 쪽이든
         #    그대로 지나간다.
@@ -782,8 +826,8 @@ class HeadlessCharacterService:
             # ⚠️ **여기도 상한을 본다**(Codex BLOCK 1). `add_character` 만 막고 있어서
             #    에셋 [새 슬롯으로 추가] 로 26번째가 들어갔다. 조용히 넘기지 말고
             #    말하고 멈춘다 - 라우트가 400 으로 되돌린다.
-            if _slots_full(frames, self.context.get_api_mode()):
-                raise ValueError(f"활성 캐릭터 슬롯은 최대 {max_character_slots(self.context.get_api_mode())}개입니다.")
+            if _slots_full(frames):
+                raise ValueError(f"활성 캐릭터 슬롯은 최대 {MAX_CHARACTER_SLOTS}개입니다.")
             frames.append({
                 "prompt": str(prompt or ""),
                 "uc": str(uc or ""),
@@ -804,7 +848,7 @@ class HeadlessCharacterService:
                 or (str(first.get("prompt") or "") == new_prompt and str(first.get("uc") or "") == new_uc)
             )
             if not reuse:
-                if _slots_full(frames, self.context.get_api_mode()):
+                if _slots_full(frames):
                     # 슬롯이 가득이면 맨 끝 칸이 히스토리로 내려간다(지워지지 않는다). 적용을 거절하면
                     # 사용자는 슬롯을 하나 비우고 다시 눌러야 한다 - 같은 일을 손으로 시키는 것이다.
                     last = [item for item in frames if isinstance(item, dict) and _state_of(item) == "active"][-1]
@@ -840,16 +884,18 @@ class HeadlessCharacterService:
             metadata.pop("conditional_character_overrides", None)
             metadata.pop("_conditional_character_slots", None)
             metadata.pop("conditional_character_skips", None)
-        self.save_settings(api_mode, settings)
+        limited = self.save_settings(api_mode, settings)
         from core.character_settings import clear_character_roll_snapshot
 
         clear_character_roll_snapshot(context, api_mode)
         state = self.state()
+        # 라우트가 이 둘을 응답에 옮겨 화면이 '적용됨' 대신 이 문구를 띄운다(상태는 모두에게 가는 것이 아니다 -
+        # REST 응답이라 부른 창만 본다).
         if duplicate is not None:
-            # 라우트가 이 둘을 응답에 옮겨 화면이 '적용됨' 대신 이 문구를 띄운다(상태는 모두에게 가는 것이 아니다 -
-            # REST 응답이라 부른 창만 본다).
             state["deduped_into"] = duplicate[0]
             state["dedupe_notice"] = dedupe_notice
+        if limited:
+            state["dedupe_notice"] = self._limit_notice(api_mode)
         return state
 
     def set_param(self, key: str, value: Any, *, slot_uuid: str = "") -> dict[str, Any] | None:
@@ -887,6 +933,10 @@ class HeadlessCharacterService:
             frames = settings.setdefault("character_frames", [])
             sessions = [frame for frame in frames
                         if isinstance(frame, dict) and frame.get("session_wildcard") and _state_of(frame) == "active"]
+            # 랜덤 슬롯이 꺼지면서 자리가 난다. 그래도 켤 자리가 없으면 고정하지 않는다 - 꺼진 채 고정되면 뜻이 없다.
+            limit = max_enabled_characters(mode)
+            others = self._enabled_set({"character_frames": [
+                frame for frame in frames if not any(frame is session for session in sessions)]})
             # 같은 글의 활성 슬롯 가운데 **따로 서고 얼지 않은** 첫 슬롯을 다시 쓴다 - 첫 중복만 보면 그것이 자식 · 얼린 슬롯일 때
             # 뒤의 쓸 수 있는 슬롯을 놓쳐 누를 때마다 같은 캐릭터가 늘었다(Codex 리뷰 27차).
             mark = _set_mark(prompt, "")
@@ -896,16 +946,18 @@ class HeadlessCharacterService:
                              and _set_mark(frame.get("prompt"), frame.get("uc")) == mark
                              and not str(frame.get("connect_to") or "").strip()
                              and str(_frame_uuid(frame) or "") not in frozen), None)
+            if limit and len(others - {str(_frame_uuid(reusable) or "") if reusable is not None else ""}) >= limit:
+                return self._state_with_notice(self._limit_notice(mode)), False
             if reusable is not None:
                 target = reusable
                 _adopt_new_head(target, prompt)
-            elif not _slots_full(frames, self.context.get_api_mode()):
+            elif not _slots_full(frames):
                 target = {"prompt": str(prompt or ""), "uc": "", "is_enabled": True, "is_muted": False,
                           "slot_state": "active", "custom_name": str(custom_name or "")}
                 frames.append(target)
             else:
                 return self._state_with_notice(
-                    f"활성 캐릭터 슬롯이 꽉 차 고정하지 못했습니다(최대 {max_character_slots(self.context.get_api_mode())}개)."), False
+                    f"활성 캐릭터 슬롯이 꽉 차 고정하지 못했습니다(최대 {MAX_CHARACTER_SLOTS}개)."), False
             target["is_muted"] = False
             target["is_enabled"] = True
             target["from_scene"] = False
@@ -1060,7 +1112,7 @@ class HeadlessCharacterService:
             if duplicate is not None:
                 # 같은 캐릭터가 이미 슬롯에 있다 - 넣지 않고 그 슬롯을 켠다. 상한보다 먼저 본다(자리를 안 먹는다).
                 dedupe_notice, invalidate_snapshot = self._wake_duplicate(frames, duplicate)
-            elif not _slots_full(frames, mode):
+            elif not _slots_full(frames):
                 muted = bool(seed.get("muted"))
                 made = {
                     "prompt": str(seed.get("prompt") or ""),
@@ -1202,7 +1254,7 @@ class HeadlessCharacterService:
                         # 보관함(즐겨찾기·그룹)에서 끌어왔다 - 원본은 두고 **사본**을 꽂는다
                         # (사용자 결정 2026-09-13, ↩ 와 같은 규칙). 사본은 링크가 없으니
                         # 자식도 없다. 상한은 ↩ 와 같은 잣대로 막는다.
-                        if _slots_full(frames, mode):
+                        if _slots_full(frames):
                             return None
                         frame = _clone_for_restore(frame)
                         party = [frame]
@@ -1250,7 +1302,7 @@ class HeadlessCharacterService:
                     #       막지 않는다(자리 이동·자식 동반 이동이 그 길을 쓴다).
                     _was = str(frame.get("slot_state") or "") == "active"
                     if (requested == "active" and not _was
-                            and _slots_full(frames, mode)):
+                            and _slots_full(frames)):
                         return None
                     # ⚠️ 자식도 같은 무리로 옮긴다. 원본만 비활성으로 내리면 정렬이
                     #    원본을 자식 **뒤로** 보내고, 그러면 "앞만 가리킨다" 규칙에
@@ -1431,7 +1483,8 @@ class HeadlessCharacterService:
             metadata.pop("conditional_character_overrides", None)
             metadata.pop("_conditional_character_slots", None)
             metadata.pop("conditional_character_skips", None)
-        self.save_settings(mode, settings)
+        if self.save_settings(mode, settings):
+            dedupe_notice = self._limit_notice(mode)        # 켰다는 말보다 켜지 못했다는 말이 먼저다
         # SSOT snapshot maintenance (after save so the roll sees the latest frames).
         if refresh_slot:
             from core.character_settings import roll_character_slot

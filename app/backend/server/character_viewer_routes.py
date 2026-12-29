@@ -635,6 +635,9 @@ def register_character_viewer_routes(
         from core.character_settings import read_reroll_on_generate
 
         return {"ok": True, "wildcard": roster["key"], "count": len(roster["present"]),
+                # 이미 여섯 명이 켜져 있으면(로컬 모드) 새 랜덤 슬롯은 꺼진 채로 들어간다 - 화면이 그렇게 말한다.
+                "off": any(isinstance(frame, dict) and frame.get("session_wildcard") and frame.get("is_muted")
+                           for frame in session_context._character_service().settings_for(mode).get("character_frames") or []),
                 "reroll_on_generate": bool(read_reroll_on_generate(session_context, mode))}
 
     async def session_pool_payload(req: Request) -> dict[str, Any]:

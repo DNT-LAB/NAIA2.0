@@ -24484,6 +24484,13 @@ body:has(#resultViewer.is-cq-posedit) #naiUsagePill { display: none !important; 
   background: rgba(255,255,255,0.04);
 }
 .cq-slot-head { flex: 1; min-width: 0; background: transparent; }
+/* 이름 지우기 - 제목 바로 뒤에 붙는다(제목이 남는 폭을 다 먹으면 ✕ 가 Refresh 옆으로 가 '슬롯 제거' 로 읽힌다). */
+.cq-slot-head:has(> .cq-unname) > .cq-slot-title { flex: 0 1 auto; }
+.cq-unname {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; margin-left: 4px; border-radius: 4px; color: var(--text-dim); font-size: 8px;
+}
+.cq-unname:hover { color: rgb(232,150,150); background: rgba(212,98,98,0.16); }
 .cq-slot-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 17px; height: 17px; margin-right: 3px; padding: 0; cursor: pointer;
@@ -24494,7 +24501,7 @@ body:has(#resultViewer.is-cq-posedit) #naiUsagePill { display: none !important; 
 }
 .cq-slot-btn:hover { border-color: rgba(124,106,239,0.55); color: var(--text-primary); background: rgba(124,106,239,0.16); }
 .cq-slot-btn.is-danger:hover { border-color: rgba(212,98,98,0.6); color: rgb(232,150,150); background: rgba(212,98,98,0.16); }
-/* C1 은 지울 수 없다 - 눌리지 않는다는 것이 보여야 한다. */
+/* 마지막 하나 남은 슬롯은 지울 수 없다 - 눌리지 않는다는 것이 보여야 한다. */
 .cq-slot-btn:disabled { opacity: 0.28; cursor: default; }
 .cq-slot-btn:disabled:hover { border-color: rgba(255,255,255,0.14); color: var(--text-dim); background: rgba(255,255,255,0.05); }
 /* [Refresh] - 이 슬롯의 와일드카드를 지금 다시 굴린다(사용자 지정 2026-09-24).

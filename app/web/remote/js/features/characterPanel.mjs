@@ -1353,7 +1353,8 @@ export function createCharacterPanel({
       <div class="cw-slots" data-cw-drop="${GRP_SLOT}">
         <div class="cw-slots-head">
           <span>슬롯</span><span class="cw-sp"></span>
-          <span>${used}${maxSlots ? ` / ${maxSlots}` : ''}</span>
+          <span>${inserting(state) ? `켜짐 ${activeSlots.filter(({character}) => !character.muted).length} / ${state.max_enabled}`
+            : `${used}${maxSlots ? ` / ${maxSlots}` : ''}`}</span>
         </div>
         <div class="cw-slots-scroll">
           ${body}

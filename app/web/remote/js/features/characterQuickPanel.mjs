@@ -952,6 +952,18 @@ export function createCharacterQuickPanel({
     return hint ? `${tag} · ${hint}` : tag;
   }
 
+  /** 지울 수 있는 이름이 붙었나. 랜덤 슬롯의 이름(랜덤 · N명)은 서버가 붙인 것이고, 인페인트 세션에는 이름 명령이 없다. */
+  function hasOwnName(character) {
+    return !!String(character.custom_name || '').trim() && !character.session_wildcard && !(lastState && lastState.virtual);
+  }
+
+  /** 활성 목록에서 한 칸이 빠진다 - 뒤 슬롯의 펼침을 한 칸씩 당긴다(안 당기면 옆 슬롯이 대신 펼쳐진다). */
+  function dropOpenSlot(index) {
+    const kept = [...openSlots].filter(at => at !== index).map(at => (at > index ? at - 1 : at));
+    openSlots.clear();
+    kept.forEach(at => openSlots.add(at));
+  }
+
   /** 이 슬롯이 물려받는 원본의 1-based 번호. 연결이 없거나 못 찾으면 0. */
   function sourceOrdinalOf(character, slots) {
     const link = String(character.connect_to || '');
@@ -1034,12 +1046,12 @@ export function createCharacterQuickPanel({
     // 머리는 **줄**이다 - <button> 안에 <button> 을 넣으면 마크업이 깨지고
     // 안쪽을 눌러도 바깥 토글이 먼저 먹는다(바깥 CHARACTER 머리와 같은 이유).
     //
-    // C1 은 지울 수 없다(사용자 지정). 마지막 활성 하나는 남아야 하고, 그 자리가
-    // C1 이다. ▼ 도 활성이 하나뿐이면 내주지 않는다 - 내리면 활성이 0이 된다.
+    // 마지막 활성 하나는 남긴다 - 그때만 − 와 ▼ 를 내주지 않는다. C1 이라도 다른 슬롯이 있으면 뺀다
+    // (사용자 지정 2026-12-29 - 예전에는 C1 을 늘 막아, C2 를 쓰는 동안 안 쓰는 C1 을 치울 수 없었다).
     // 가상(인페인트 세션)은 C1 도 지울 수 있다(사용자 지정 2026-11-05 통합) - 세션 캐릭터 0명 = 캐릭터 없이 인페인트.
     // ▼(목록에서 내리기)는 가상에 없다 - 켬/끔은 ✔/✘ 가, 지우기는 − 가 맡는다.
     const isVirtual = !!(lastState && lastState.virtual);
-    const canRemove = ordinal > 1 || isVirtual;
+    const canRemove = activeCount > 1 || isVirtual;
     const canDeactivate = activeCount > 1 && !isVirtual;
     // ✔/✘ 가 캐럿 자리를 받는다(사용자 지정). 캐럿은 뜻이 없었다 - 머리줄 전체가
     // 이미 접고 펴는 버튼이라 화살표는 상태 표시일 뿐이었고, 그 자리가 NAI 공식
@@ -1060,7 +1072,12 @@ export function createCharacterQuickPanel({
       + `<button type="button" class="cq-slot-head" data-cq-toggle="${index}"`
       + ` aria-expanded="${isOpen ? 'true' : 'false'}">`
       + `<span class="cq-slot-title" data-cq-label="${index}">`
-      + `${escHtml(slotLabel(character, ordinal, sourceOrdinalOf(character, slots || [])))}</span></button>`
+      + `${escHtml(slotLabel(character, ordinal, sourceOrdinalOf(character, slots || [])))}</span>`
+      // 붙인 이름은 글을 바꿔도 남는다 - 여기서 지우면 제목이 프롬프트 앞머리로 돌아간다(사용자 제보 2026-12-29).
+      + (hasOwnName(character)
+          ? `<span class="cq-unname" data-cq-unname="${index}" role="button" title="붙인 이름을 지웁니다(프롬프트는 그대로)">&#10005;</span>`
+          : '')
+      + `</button>`
       + connectSourceBadge(character, slots || [])
       + connectControl(character, index, ordinal, slots || [])
       // [Refresh] = 이 슬롯의 와일드카드를 **지금** 다시 굴린다(사용자 지정 2026-09-24).
@@ -1137,7 +1154,7 @@ export function createCharacterQuickPanel({
       .map(({index, character}) =>
         [index, String((character && character.slot_uuid) || ''),
          openSlots.has(index) ? 1 : 0, character && character.muted ? 1 : 0,
-         String((character && character.connect_to) || '')].join('~'))
+         String((character && character.connect_to) || ''), character && hasOwnName(character) ? 1 : 0].join('~'))
       .join('|');
     // `activated` 도 넣는다 - 모듈 팝업에서 끄면 이쪽 체크도 따라와야 한다.
     // ⚠️ POS 는 **모드 이름**을 넣는다. 불리언으로 넣으면 CUSTOM->RAND 전환이
@@ -1363,14 +1380,14 @@ export function createCharacterQuickPanel({
     // 밀어 주면 저절로 재정렬된다 - 여기서 따로 손대지 않는다.
     const down = event.target.closest('[data-cq-down]');
     if (down) {
-      openSlots.delete(Number(down.dataset.cqDown));
+      dropOpenSlot(Number(down.dataset.cqDown));
       setModuleParam('character', `char_slot_state_${down.dataset.cqDown}`, 'inactive');
       return;
     }
     const del = event.target.closest('[data-cq-del]');
     if (del) {
       if (del.disabled) return;
-      openSlots.delete(Number(del.dataset.cqDel));
+      dropOpenSlot(Number(del.dataset.cqDel));
       setModuleParam('character', `remove_character_${del.dataset.cqDel}`, 'true');
       return;
     }
@@ -1379,6 +1396,11 @@ export function createCharacterQuickPanel({
       const index = Number(mute.dataset.cqMute);
       const slot = activeSlots(lastState).find(item => item.index === index);
       const nextMuted = !(slot && slot.character.muted);
+      const maxLive = insertsIntoPrompt() ? Number(lastState.max_enabled) || 0 : 0;
+      if (!nextMuted && maxLive && liveCount() >= maxLive) {
+        showToast(`캐릭터는 ${maxLive}명까지 켤 수 있습니다. 다른 캐릭터를 끄고 켜 주세요.`, 'info');
+        return;
+      }
       // 끄면 접고, 켜면 편다(사용자 지정). 끈 슬롯의 입력칸은 쓸 일이 없으니
       // 자리를 돌려주고, 다시 켜는 것은 대개 거기에 뭘 쓰려는 것이다.
       if (nextMuted) openSlots.delete(index); else openSlots.add(index);
@@ -1394,6 +1416,13 @@ export function createCharacterQuickPanel({
       if (connectMenuClosedFrom === connect) { connectMenuClosedFrom = null; return; }
       connectMenuClosedFrom = null;
       openConnectMenu(connect, Number(connect.dataset.cqConnect));
+      return;
+    }
+    const unname = event.target.closest('[data-cq-unname]');       // 토글 단추 안에 있다 - 토글보다 먼저 본다
+    if (unname) {
+      const index = Number(unname.dataset.cqUnname);
+      const uuid = String(((lastState && lastState.characters) || [])[index]?.slot_uuid || '');
+      setModuleParam('character', `char_slot_name_${index}`, '', {slotUuid: uuid});
       return;
     }
     const toggle = event.target.closest('[data-cq-toggle]');
@@ -2525,7 +2554,8 @@ export function createCharacterQuickPanel({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || '랜덤 와일드카드를 만들지 못했습니다.');
       showToast(`랜덤 와일드카드 슬롯 · ${Number(data.count).toLocaleString()}명 - 이 세션에만 있고 기록에 남지 않습니다`
-        + (data.reroll_on_generate ? '' : ' (생성 때 재굴림이 꺼져 있으면 Random 마다 바뀝니다)'), 'success');
+        + (data.off ? '. 켜 둔 캐릭터가 이미 최대라 꺼 둔 채로 담았습니다'
+          : data.reroll_on_generate ? '' : ' (생성 때 재굴림이 꺼져 있으면 Random 마다 바뀝니다)'), data.off ? 'info' : 'success');
     } catch (error) {
       showToast(error.message || String(error), 'error');
     } finally {
@@ -3660,7 +3690,7 @@ export function createCharacterQuickPanel({
       + (custom
           ? `<button type="button" class="cq-pos cq-pos-edit" data-cq-posedit="1">POS</button>`
           : '')
-      + `<span class="cq-count">${slots.length}${inserting ? `/${current.max_slots}` : ''}</span>`
+      + `<span class="cq-count">${inserting ? `${liveCount(current)}/${current.max_enabled}` : slots.length}</span>`
       // 톱니 = 캐릭터 삽입 옵션. 안에 켜진 것이 있으면 물든다(닫혀 있으면 안 보이므로 - 확장 기능과 같다).
       + (inserting && open
         ? `<button type="button" class="cq-insopt${INSERT_OPTIONS.some(o => current[o.key]) ? ' has-on' : ''}" data-cq-insopt="1"`

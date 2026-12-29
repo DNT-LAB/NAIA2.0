@@ -127,7 +127,10 @@ HeadlessSettings 는 `NAICharacterData` 를 거치지 않고 정규화 리스트
   - 풀은 1만 7천 명까지 간다 - 사람마다 명단을 훑는 `_session_line_for` 를 반복문에서 부르지 않는다(8초).
 - 자동완성 카드의 [Copy All (자연어 기반)] = 같은 규칙으로 고른 태그를 문장으로(`signature_sentence` · 응답의 `character_details.sentence`).
   본문에는 쉼표를 쓰지 않는다. 옵션과 무관하게 모든 모드에서 나온다.
-- 상한은 `max_character_slots(mode)` - ComfyUI · WEBUI 6 · NAI 25.
+- 슬롯은 모든 모드 25칸이다. **6명은 켜 둔(✔) 수의 상한**이다(`max_enabled_characters(mode)` - NAI 는 0 = 따로 없음 · 상태의 `max_enabled`).
+  - 슬롯을 켜는 길이 여럿이라 `save_settings` 의 `_limit_enabled` 한 곳에서 지킨다 - 방금 켠 것부터 끄고, 슬롯과 글은 남긴다.
+    `save_settings` 는 끈 수를 돌려준다. 새 길을 만들면 그 값이 0 이 아닐 때 `_limit_notice` 를 화면에 전한다.
+  - [📌 고정] 은 켤 자리가 없으면 하지 않는다(꺼진 채 고정되면 뜻이 없다).
 - **네거티브는 한 명만**(`negative_slot`) - 켜진 것 중 맨 앞. 전체 네거티브 뒤에 붙는다.
 - 두 번 끼우지 않기: 결과의 `_inserted_characters` 에 끼우기 전 글이 있다. 다시 생성은 되돌린 뒤 지금 슬롯을 끼우고,
   [그대로 다시] 는 `_keep_inserted_characters` 로 보낸 글 그대로 간다.

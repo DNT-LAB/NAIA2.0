@@ -494,6 +494,15 @@ def _gather_associated(context, records: list[dict]) -> None:
                 record["index"] = where[record["index"]]
 
 
+def main_body_end(context) -> int:
+    """Exclude only the intact e621 suffix, including unwrapped suggestions at strength 0."""
+    tags = context.main_tags
+    tail = context.metadata.get("_e621_appended_tags")
+    if tail and tags[-len(tail):] == tail:
+        return len(tags) - len(tail)
+    return len(tags)
+
+
 def finalize(context, settings: dict, rng=None) -> None:
     """Apply exactly once; references are JSON-safe and checked against current tokens."""
     meta = context.metadata
@@ -528,11 +537,13 @@ def finalize(context, settings: dict, rng=None) -> None:
     # 태그 섞기(사용자 요청 2026-12-07): 가중치를 정하기 전에 랜덤 본문의 순서를 섞는다 - 단위 묶기 · Chaos ·
     # 연관 묶기가 섞인 순서를 따른다. Draft 는 순서가 사용자 것이라 섞지 않는다.
     if settings.get("shuffle_on", DEFAULTS["shuffle_on"]) and not draft:
-        shuffled = shuffle_units(context.main_tags, rng)
+        # 실제로 추가한 e621 보강 묶음은 랜덤 본문 끝에 그대로 둔다.
+        end = main_body_end(context)
+        shuffled = shuffle_units(context.main_tags[:end], rng)
         if shuffled is not None:
-            context.main_tags[:], where = shuffled
+            context.main_tags[:end], where = shuffled
             for record in records:
-                if record["list"] == "main_tags":
+                if record["list"] == "main_tags" and record["index"] < end:
                     record["index"] = where[record["index"]]
     records.sort(key=lambda r: (r["list"] != "prefix_tags", r["index"]))
     records = assign_weights(records, settings, rng, meta.get("_danbooru_weight_range", [0, 10]), load_pools())

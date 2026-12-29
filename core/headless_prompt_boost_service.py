@@ -19,11 +19,13 @@ from pathlib import Path
 from typing import Any
 
 from core.prompt_context import PromptContext
+from core.e621_boost_pack_format import ATTIRE_SCORE_FACTOR
+from core.event_map.attire import attire_classifier
 from core.event_map.policy import is_color_only, normalize
 from core.tag_combo.noise import is_color_tag
 from core import danbooru_weight_stats as weight_stats
 from core.danbooru_weight_post import (
-    DEFAULTS, effective_settings, finalize, format_weight, group_indices, is_new_design, split_prompt,
+    DEFAULTS, effective_settings, finalize, format_weight, group_indices, is_new_design, main_body_end, split_prompt,
 )
 from core.prompt_engineering_settings import (
     load_danbooru_weight_settings,
@@ -77,15 +79,56 @@ def is_color_or_pattern(name: str) -> bool:
             or bool(_E621_COLOR_OR_PATTERN.search(tag)))
 
 
+# A hair ornament, collar or teapot alone is not a ribbon. Match complete
+# terms so "rainbow" and "elbow" cannot enable decorative bows either.
+_RIBBON_TERM = re.compile(r"(?:^|[ -])(?:bows?|bowties?|ribbons?)(?:$|[ -])")
+_GROUP_SYNTAX = re.compile(r"[:,({\[]")
+_OTHER_BOW = frozenset({
+    "bow (weapon)", "bow (music)", "bow (stringed instrument)", "bow (instrument)", "bow (archery)",
+    "compound bow", "drawing bow", "recurve bow", "holding bow", "bow and arrow", "archery bow",
+    "violin bow", "taking a bow", "amos' bow (genshin impact)", "red ribbon army",
+})
+# The static table puts these targets in Actions/Expressions, while the
+# bundled E621 taxonomy marks them NSFW. Keep the small intersection here
+# so legacy and missing-pack runs do not parse the entire tag dictionary.
+_LEGACY_ATTIRE_NSFW = frozenset({
+    "ball_slap", "ballbusting", "chair_position", "chicken-wing_tied", "crouching_cowgirl",
+    "dildo_sitting", "exposed_butt", "from_front_position", "keyholding", "knot_sitting",
+    "looking_pleasured", "missionary_position", "plushophilia", "public_exposure", "rope_bondage",
+    "same_size_vore", "seductive", "self_fondle", "shorts_down", "soft_vore", "standing_on_balls",
+})
+
+
+@lru_cache(maxsize=8192)
+def _ribbon_tag(name: str) -> bool:
+    tag = normalize(name).replace(r"\(", "(").replace(r"\)", ")")
+    return (bool(_RIBBON_TERM.search(tag))
+            and not tag.startswith(("no ", "not ", "without "))
+            and not any(tag == other or tag.endswith(" " + other) for other in _OTHER_BOW))
+
+
+def _has_ribbon_source(items: list[str]) -> bool:
+    # Most random rows are already separate, unweighted tags.
+    if not any(_GROUP_SYNTAX.search(item) for item in items):
+        return any(map(_ribbon_tag, items))
+
+    from core.e621_boost_v2 import split_prompt_tags
+
+    return any(weight > 0 and _ribbon_tag(tag) for tag, weight in split_prompt_tags(items))
+
+
 class _E621CandidateFilter:
     """Use v2's pre-selection hook without modifying the shared ban list."""
 
-    def __init__(self, banned):
+    def __init__(self, banned, items):
         self.banned = banned
+        self.allow_ribbons = _has_ribbon_source(items)
 
     def match(self, tag: str, **ancestors) -> str | None:
         if is_color_or_pattern(tag):
             return "color_or_pattern"
+        if not self.allow_ribbons and _ribbon_tag(tag):
+            return "missing_ribbon_source"
         return self.banned.match(tag, **ancestors)
 
 
@@ -98,6 +141,9 @@ def _e621_debug_summary(engine):
         dropped = summary["dropped"]
         visible = [row for row in dropped if not is_color_or_pattern(row["tag"])]
         if len(visible) >= 30 or len(dropped) < limit:
+            for row in visible[:30]:
+                if row["reason"] == "banned:missing_ribbon_source":
+                    row["reason"] = "missing_ribbon_source"
             return {**summary, "dropped": visible[:30]}
         limit *= 2
 
@@ -190,7 +236,7 @@ class HeadlessPromptBoostService:
             mode = DEFAULTS["context_mode"]
         effective_mode = "rating" if mode == "rating_person" and not table.persons else mode
         alpha = settings.get("rating_blend", DEFAULTS["rating_blend"][effective_mode])
-        whole_tags = (list(context.prefix_tags) + list(context.main_tags) + list(extra_tags)
+        whole_tags = (list(context.prefix_tags) + context.main_tags[:main_body_end(context)] + list(extra_tags)
                       + list(getattr(context, "postfix_tags", []) or [])
                       + list(getattr(context, "global_append_tags", []) or []))
         whole_tags = [tag for chunk in whole_tags for tag in split_prompt(chunk)]
@@ -273,19 +319,24 @@ class HeadlessPromptBoostService:
         params = self._weight_params(settings)
         min_w, max_w = params[1], params[2]
         context.metadata["_danbooru_weight_range"] = [min_w, max_w]
-        protected = group_indices(main_tags)
+        # e621 has already selected against the unweighted PE body. Keep its
+        # appended group out of both the weight statistics and their report.
+        body = main_tags
+        if main_tags is context.main_tags and context.metadata.get("_e621_appended_tags"):
+            body = main_tags[:main_body_end(context)]
+        protected = group_indices(body)
         e621 = {table.normalize_tag(item["tag"]) for item in context.metadata.get("e621_boost_tags", [])}
         # 사용자가 직접 단 가중치(`1.2::x ::` · `(x:1.2)` · `{x}` · `[x]`)는 그대로 둔다 - 예전부터의 약속이다
         # (그때는 표에 안 맞아 건너뛰었다). 찾기만 정규화하고 덮어쓰지 않는다.
         # 여러 태그를 감싼 사용자 묶음(`0.4::a, b ::`)의 조각도 직접 붙인 가중치다 - 조각만 보면 색인 밖처럼 보인다.
         reasons = ["user" if i in protected or (weight_stats.strip_weight_syntax(tag) != tag.strip()
                                                 and table.reason(tag) in ("ok", "missing"))
-                   else table.reason(tag) for i, tag in enumerate(main_tags)]
+                   else table.reason(tag) for i, tag in enumerate(body)]
         valid_count = sum(reason == "ok" and i not in protected and table.normalize_tag(main_tags[i]) not in e621
                           for i, reason in enumerate(reasons))
         target_list = target_list or ("prefix_tags" if main_tags is context.prefix_tags else "main_tags")
         tracked = context.metadata.setdefault("_danbooru_weighted", [])
-        for i, raw in enumerate(main_tags):
+        for i, raw in enumerate(body):
             key, reason = table.normalize_tag(raw), reasons[i]
             entry = {"tag": raw, "key": key if key in table.index else None, "reason": reason,
                      "base": None, "final": None, "spike": False}
@@ -401,12 +452,21 @@ class HeadlessPromptBoostService:
             spec.loader.exec_module(module)
             self._e621_recommend = module.recommend_detailed
 
-        # Preserve the static engine's order. Its category and total limits
-        # must count only the suggestions left after removing color variants.
+        # Apply the same priority before the native category and total limits.
+        # Stable sorting preserves the static engine's tie and synonym choices.
         rows = self._e621_recommend(", ".join(input_tags), top_n=sys.maxsize, diversity_cap=0, mode=mode)
-        counts, results = {}, []
+        allow_ribbons = _has_ribbon_source(input_tags)
+        ranked = []
         for tag, score, cat, src in rows:
-            if is_color_or_pattern(tag) or counts.get(cat, 0) >= 3:
+            if is_color_or_pattern(tag) or (not allow_ribbons and _ribbon_tag(tag)):
+                continue
+            if (cat in ("Actions", "Expressions", "Effects") and tag not in _LEGACY_ATTIRE_NSFW
+                    and attire_classifier().is_attire(src)):
+                score *= ATTIRE_SCORE_FACTOR
+            ranked.append((tag, score, cat, src))
+        counts, results = {}, []
+        for tag, score, cat, src in sorted(ranked, key=lambda row: -row[1]):
+            if counts.get(cat, 0) >= 3:
                 continue
             counts[cat] = counts.get(cat, 0) + 1
             results.append({"tag": tag, "score": score, "cat": cat, "src": src})
@@ -422,6 +482,7 @@ class HeadlessPromptBoostService:
         debug = {"input_tags": list(input_tags), "results": results, "engine": "legacy", "dropped": []}
         context.metadata["e621_boost_tags"] = results
         context.metadata["e621_debug_info"] = debug
+        context.metadata.pop("_e621_appended_tags", None)
         with self._e621_lock:
             banned = load_banned_tags(_DATA_DIR)
             if banned is None:
@@ -444,7 +505,7 @@ class HeadlessPromptBoostService:
                     # Shared tags link the vocabularies. Only E621 additions reach the prompt.
                     # target_tags = 지금 프롬프트(가변이 넣은 태그 포함) - 근거는 아니고 '이미 있음' · 충돌 검사에만 든다
                     candidates = self._e621_v2.recommend(
-                        input_tags, banned=_E621CandidateFilter(banned), max_shared=0, max_e621=cap,
+                        input_tags, banned=_E621CandidateFilter(banned, input_tags), max_shared=0, max_e621=cap,
                         mode=mode, hidden=hidden, rating=rating, present=list(target_tags),
                     )
                     if self._e621_v2.status in ("missing", "invalid"):
@@ -484,6 +545,10 @@ class HeadlessPromptBoostService:
                         boost_tags[0] = "(" + boost_tags[0]
                         boost_tags[-1] += f":{weight})"
                 target_tags.extend(boost_tags)
+                if boost_tags:
+                    # The legacy result list can include hidden tags and exceed
+                    # the fallback cap. Record only the tokens actually appended.
+                    context.metadata["_e621_appended_tags"] = boost_tags
                 window = getattr(self.app_context, "main_window", None)
                 if window and hasattr(window, "main_prompt_highlighter"):
                     window.main_prompt_highlighter.set_e621_tags(set(boost_tags))

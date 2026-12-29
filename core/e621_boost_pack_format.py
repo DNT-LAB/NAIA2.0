@@ -6,6 +6,9 @@ from collections.abc import Iterable
 import numpy as np
 
 SCHEMA = "naia.e621-boost.v2"
+# Applied once per ordinary clothing contribution in the v2 builder, or
+# before the legacy service ranks its rows. Never scales the prompt wrapper.
+ATTIRE_SCORE_FACTOR = 0.70
 MISSING_ID = 0xFFFFFFFF
 CONTEXTS = ("solo", "duo_mf", "duo_ff", "duo_mm", "group",
             "solo_futa", "duo_mf_futa", "duo_ff_futa", "duo_mm_futa", "group_futa")

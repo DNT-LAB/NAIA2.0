@@ -27,7 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.e621_boost_pack_format import CONTEXTS, MEMBERS, MISSING_ID, SCHEMA, e_form, encode_id_lists
+from core.e621_boost_pack_format import (
+    ATTIRE_SCORE_FACTOR, CONTEXTS, MEMBERS, MISSING_ID, SCHEMA, e_form, encode_id_lists,
+)
 from core.event_map.policy import normalize
 from core.tag_combo.person import PERSON_GROUPS
 
@@ -879,6 +881,40 @@ def json_bytes(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
+def nsfw_targets() -> set[str]:
+    """Resolve both the general NSFW subcategories and the dedicated category offline."""
+    from core.site_tag_repository import walk_legacy_tags
+
+    general = json.loads((ROOT / "data/e621_data").read_bytes())["General"]
+    exempt = {row["tag"] for path, row in walk_legacy_tags(general)
+              if "NSFW" in path or "성적 행위·상황" in path}
+    if not exempt:
+        raise ValueError("missing E621 category data")
+    return exempt
+
+
+def apply_attire_priority(pack: PackData) -> None:
+    """Weigh individual Danbooru -> E621 edges before sources are summed.
+
+    Keep the existing candidate set. A non-clothing source of the same target
+    keeps its own full score. Only the offline builder needs the taxonomy.
+    """
+    from core.event_map.attire import attire_classifier
+
+    if "attire_score_factor" in pack.meta:
+        raise ValueError("attire priority already applied")
+    exempt = nsfw_targets()
+    classifier = attire_classifier()
+    for source, row in zip(pack.dan_tags, pack.b, strict=True):
+        if not row or not classifier.is_attire(source):
+            continue
+        for i, (target, score) in enumerate(row):
+            if pack.e_tags[target] not in exempt:
+                row[i] = (target, float(np.float32(score)) * ATTIRE_SCORE_FACTOR)
+        row.sort(key=lambda item: (-item[1], pack.e_tags[item[0]]))
+    pack.meta["attire_score_factor"] = ATTIRE_SCORE_FACTOR
+
+
 def serialize(pack: PackData, caps: dict, reductions: list) -> bytes:
     meta = {**pack.meta, "size_reductions": list(reductions), "effective_caps": dict(caps)}
     members = {"meta.json": json_bytes(meta), "dan_tags.json": json_bytes(pack.dan_tags),
@@ -903,6 +939,10 @@ def serialize(pack: PackData, caps: dict, reductions: list) -> bytes:
         offsets, payload = encode_id_lists(rows)
         members[prefix + ".idx"] = offsets.tobytes()
         members[prefix + ".bin"] = payload
+    return _encode_members(members)
+
+
+def _encode_members(members: dict[str, bytes]) -> bytes:
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name in MEMBERS:
@@ -1041,6 +1081,7 @@ def main(argv=None):
     del dan, e621, tables
     gc.collect()
     stage = time.perf_counter()
+    apply_attire_priority(pack)
     payload = encode_pack(pack)
     times["encode"] = time.perf_counter() - stage
     pack.report["stage_seconds"].update(times)

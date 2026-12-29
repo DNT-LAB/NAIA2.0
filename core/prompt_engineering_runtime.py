@@ -485,9 +485,9 @@ class PromptEngineeringHeadlessPostHook:
             # 눈 구도 동기화의 '원본 랜덤 프롬프트' - 가변 프롬프트 · Auto Hide · remove_* 전(사용자 지정 12-07)
             context.metadata["_eye_sync_original_tags"] = list(main_tags)
 
-        # e621 Auto-Boost 의 근거 = 필터 전 원본(0cb434a2 의 "필터링 전 전체 맥락"). 가변 프롬프트 **앞**에서 뜬다 -
-        # 가변이 넣은 태그가 e621 추천을 다시 부르는 연쇄를 끊는다(12-14 품질 분석: shawl -> electrokinesis -> electrogenesis).
-        source_tags = list(main_tags)
+        # 가변 프롬프트가 추가한 태그는 e621 추천의 근거로 쓰지 않는다.
+        boost_enabled = not skip_preprocessing and checkbox_options.get("e621_auto_boost")
+        original_tags = set(main_tags) if boost_enabled else None
 
         if not skip_preprocessing and checkbox_options.get("danbooru_auto_weight"):
             # 가변 프롬프트(사용자 요청 2026-12-07) - 태그 필터 **앞**(넣은 태그도 필터 · 숨김을 거친다) ·
@@ -529,6 +529,17 @@ class PromptEngineeringHeadlessPostHook:
                 context.metadata["implication_compressed_tags"] = compressed
             self._note_variable_compression(context, main_tags, compressed)
 
+        # 숨김·특징 제거·함의 압축을 통과한 원본만 근거로 삼는다. 가변 추가분까지 포함한
+        # 중복·충돌 검사도 Auto-Weight 가 본문에 가중치 문법을 붙이기 전에 끝낸다.
+        if original_tags is not None:
+            source_tags = [tag for tag in main_tags if tag in original_tags]
+            if context.settings.get("wildcard_standalone", False):
+                context.metadata["_e621_source_tags"] = source_tags
+            else:
+                module = self._advanced.module()
+                if module and hasattr(module, "_run_e621_boost"):
+                    module._run_e621_boost(context, list(prefix_tags) + source_tags, main_tags)
+
         if not skip_preprocessing and checkbox_options.get("danbooru_auto_weight"):
             module = self._advanced.module()
             if module and hasattr(module, "_apply_danbooru_auto_weight"):
@@ -539,14 +550,6 @@ class PromptEngineeringHeadlessPostHook:
                 context.metadata["_danbooru_weight_applied_tags"] = pre_weight_tags
                 if context.settings.get("wildcard_standalone", False):
                     context.metadata["_danbooru_weight_deferred"] = True
-
-        if not skip_preprocessing and checkbox_options.get("e621_auto_boost"):
-            if context.settings.get("wildcard_standalone", False):
-                context.metadata["_e621_source_tags"] = list(source_tags)
-            else:
-                module = self._advanced.module()
-                if module and hasattr(module, "_run_e621_boost"):
-                    module._run_e621_boost(context, list(prefix_tags) + source_tags, main_tags)
 
         context.prefix_tags = prefix_tags
         context.postfix_tags = postfix_tags

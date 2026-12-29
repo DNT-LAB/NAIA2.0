@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass
+import errno
 import hashlib
 import json
 import re
@@ -16,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
 from app.backend.runtime import RuntimePaths
 from core.character_preview_index import PreviewKeyIndex, character_pack_fingerprint
@@ -215,6 +217,39 @@ _DOWNLOAD_TIMEOUT_SECONDS = 60
 _DOWNLOAD_ATTEMPTS = 5
 _DOWNLOAD_BACKOFF_CAP = 8      # 재시도 대기 상한(초). 테스트는 0 으로 낮춘다.
 
+# 주소를 이름에 넣기 전의 임시 파일들. 어느 주소의 조각인지 알 수 없어 이어받지 않고 지운다.
+_LEGACY_TEMP_NAMES = (
+    "naia_tags.zip.download_tmp",
+    "naia_tags_increment.zip.download_tmp",
+    "naia_tag_events.zip.download_tmp",
+    "naia_event_map.naiamap.download_tmp",
+)
+
+
+class DownloadBlockedError(ValueError):
+    """파일 대신 다른 내용(차단 안내 웹페이지 등)이 왔다. 다시 요청해도 같으므로 재시도하지 않는다."""
+
+
+def _temp_name(stem: str, url: str) -> str:
+    """받다 만 파일은 다음 실행까지 남는다 - 주소가 바뀌면 이름도 달라야 옛 조각에 이어붙이지 않는다."""
+    return f"{stem}_{hashlib.sha256(url.encode()).hexdigest()[:16]}.download_tmp"
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """내려받기 · 설치 실패를 사용자가 읽을 말로 바꾼다. 모르는 오류는 원문 그대로 둔다."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP 오류 {exc.code}: {exc.reason}"
+    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(cause, TimeoutError):
+        return "서버 응답이 멈췄습니다."
+    if isinstance(cause, ConnectionError):
+        return "다운로드 중에 연결이 끊겼습니다."
+    if isinstance(cause, OSError) and cause.errno == errno.ENOSPC:
+        return "디스크 공간이 부족합니다."
+    if isinstance(exc, urllib.error.URLError):
+        return f"네트워크 오류: {exc.reason}"
+    return str(exc)
+
 
 def _content_range_starts_at(header: Any, expected_start: int) -> bool:
     """206 응답이 **우리가 기대한 지점부터** 보내 주는가.
@@ -298,7 +333,7 @@ class RuntimeInstallManager:
                 subdir="tags",
                 suffixes=(".parquet",),
                 label="태그 데이터",
-                temp_name="naia_tags.zip.download_tmp",
+                temp_name=_temp_name("naia_tags", tag_archive_url),
                 count_glob="tags_*.parquet",
                 expected_count=self.expected_tag_files,
             ),
@@ -310,7 +345,7 @@ class RuntimeInstallManager:
                 subdir="tags",
                 suffixes=(".parquet",),
                 label="최신 태그 데이터",
-                temp_name="naia_tags_increment.zip.download_tmp",
+                temp_name=_temp_name("naia_tags_increment", tag_increment_archive_url),
                 count_glob="tags_*.parquet",
                 required_names=(TAG_INCREMENT_MARKER,),
                 min_count=1,
@@ -321,7 +356,7 @@ class RuntimeInstallManager:
                 subdir="quick_search",
                 suffixes=(".tgp", ".tgpm"),
                 label="이벤트 코퍼스",
-                temp_name="naia_tag_events.zip.download_tmp",
+                temp_name=_temp_name("naia_tag_events", corpus_archive_url),
                 count_glob="*.tgp",
                 required_names=("metadata.tgpm",),
                 min_count=1,
@@ -334,7 +369,7 @@ class RuntimeInstallManager:
                 subdir="event_map",
                 suffixes=(".naiamap",),
                 label="이벤트 맵 색인",
-                temp_name="naia_event_map.naiamap.download_tmp",
+                temp_name=_temp_name("naia_event_map", event_map_url),
                 count_glob="*.naiamap",
                 required_names=(EVENT_MAP_INDEX_NAME,),
                 min_count=1,
@@ -613,7 +648,26 @@ class RuntimeInstallManager:
         self.runtime_paths.ensure_writable_dirs()
         self._copy_bootstrap_data_files()
         self.tag_dir.mkdir(parents=True, exist_ok=True)
+        self._drop_useless_partials()
         return self.snapshot(read_preset_metadata=False)
+
+    def _drop_useless_partials(self) -> None:
+        """이어받을 일이 없는 조각을 지운다(직접 압축을 풀어 설치한 사용자에게 1GB 짜리가 남지 않게)."""
+        with self._lock:
+            if self._download_state.get("active"):
+                return
+            downloads = self.runtime_paths.downloads_dir
+            stale = [downloads / name for name in _LEGACY_TEMP_NAMES]
+            for key in ("tag_archive", "tag_archive_increment", "corpus_archive", "event_map"):
+                spec = self._spec(key)
+                temp = downloads / spec.temp_name
+                if temp.exists() and self._archive_ready(spec):
+                    stale.append(temp)
+            for path in stale:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _preset_thumbs_snapshot(self, download, *, read_metadata):
         spec = self._spec("preset_thumbs")
@@ -895,14 +949,8 @@ class RuntimeInstallManager:
             except InterruptedError as exc:
                 self._set_state(active=False, message=str(exc), error=str(exc), done=False)
                 return
-            except urllib.error.HTTPError as exc:
-                self._fail_chain(spec, installed, f"HTTP 오류 {exc.code}: {exc.reason}")
-                return
-            except urllib.error.URLError as exc:
-                self._fail_chain(spec, installed, f"네트워크 오류: {exc.reason}")
-                return
             except Exception as exc:
-                self._fail_chain(spec, installed, str(exc))
+                self._fail_chain(spec, installed, _failure_reason(exc) + self._partial_note(spec))
                 return
             with self._lock:
                 row = self._downloads.get(spec.key)
@@ -924,6 +972,16 @@ class RuntimeInstallManager:
             done=True,
         )
 
+    def _partial_note(self, spec: ArchiveSpec) -> str:
+        """받아 둔 조각이 남아 있으면 '다시 시도하면 이어받는다' 를 덧붙인다."""
+        try:
+            size = (self.runtime_paths.downloads_dir / spec.temp_name).stat().st_size
+        except OSError:
+            return ""
+        if not size:
+            return ""
+        return f" 받아 둔 {size / 1024**2:.1f} MB는 남아 있어, 다시 시도하면 이어서 받습니다."
+
     def _fail_chain(self, spec: ArchiveSpec, installed: list[str], reason: str) -> None:
         if installed:
             message = "%s는 설치했지만 %s 설치에 실패했습니다: %s" % (
@@ -938,6 +996,7 @@ class RuntimeInstallManager:
         temp_zip = self.runtime_paths.downloads_dir / spec.temp_name
         target = self._archive_dir(spec)
         download_complete = False
+        keep_temp = False
         try:
             self.runtime_paths.ensure_writable_dirs()
             target.mkdir(parents=True, exist_ok=True)
@@ -962,10 +1021,16 @@ class RuntimeInstallManager:
             if hook is not None:
                 hook()
             return extracted
+        except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
+            # 크기는 맞는데 내용이 깨졌다. 남겨 두면 다음에도 같은 파일로 실패하므로 지운다.
+            raise ValueError("받은 파일이 손상되어 지웠습니다. 다시 시도해 주세요.") from exc
+        except Exception as exc:
+            # 끊긴 다운로드는 다음 시도가 이어받는다. 다 받은 뒤의 디스크 부족 · 취소도 파일은 멀쩡하다.
+            keep_temp = not download_complete or isinstance(exc, OSError)
+            raise
         finally:
             try:
-                # Preserve interrupted extension downloads for the user's explicit retry.
-                if spec.key not in {"character_pack", "style_variants", "preset_thumbs"} or download_complete:
+                if not keep_temp:
                     temp_zip.unlink(missing_ok=True)
             except Exception:
                 pass
@@ -1035,7 +1100,7 @@ class RuntimeInstallManager:
                         spec, response, temp_zip, mode, downloaded, total_size)
                 last_error = None
                 break
-            except InterruptedError:
+            except (InterruptedError, DownloadBlockedError):
                 raise
             except urllib.error.HTTPError as exc:
                 # 416 = 이미 다 받아 둔 상태에서 그 뒤를 또 달라고 한 것.
@@ -1067,6 +1132,8 @@ class RuntimeInstallManager:
             # responses must be retained as marked staging files for diagnosis.
             minimum = 0
         if not temp_zip.exists() or temp_zip.stat().st_size < minimum:
+            # 남겨 두면 다음 시도가 이 뒤를 이어 달라고 해(416) 영영 같은 자리에서 실패한다.
+            temp_zip.unlink(missing_ok=True)
             raise ValueError(f"다운로드된 {spec.label} 파일이 너무 작습니다.")
 
     def _check_character_pack_space(self, total_size: int) -> None:
@@ -1075,18 +1142,28 @@ class RuntimeInstallManager:
         if any(shutil.disk_usage(root).free < needed for root in roots):
             raise OSError(f"디스크 공간 부족 (필요 약 {(needed + 1024**2 - 1) // 1024**2} MB)")
 
+    @staticmethod
+    def _check_body_kind(spec: ArchiveSpec, response: Any, head: bytes) -> None:
+        """처음부터 받는 응답이 정말 그 파일인가. 아니면 받아 둔 조각을 덮어쓰기 **전에** 멈춘다."""
+        content_type = str(response.headers.get("content-type") or "").lower()
+        start = head[:64].lstrip().lower()
+        is_page = "text/html" in content_type or start.startswith((b"<!doctype", b"<html"))
+        if is_page or (not spec.raw_name and head and not head.startswith(b"PK")):
+            raise DownloadBlockedError(
+                "파일 대신 %s 왔습니다. 백신이나 네트워크(VPN · 회사 · 학교망)가 다운로드를 막은 것 같습니다. "
+                "확인한 뒤 다시 시도해 주세요." % ("웹페이지가" if is_page else "다른 내용이"))
+
     def _stream_to_file(self, spec: ArchiveSpec, response: Any, temp_zip: Path,
                         mode: str, downloaded: int, total_size: int) -> int:
         """응답 본문을 파일에 흘려 넣고 지금까지 받은 총 바이트를 돌려준다."""
         total_mb = round(total_size / (1024 * 1024), 1) if total_size else 0.0
         last_update = 0.0
+        # 첫 조각을 본 뒤에 파일을 연다 - "wb" 로 여는 순간 받아 둔 것이 사라진다.
+        chunk = response.read(1024 * 1024)
+        if mode == "wb":
+            self._check_body_kind(spec, response, chunk)
         with temp_zip.open(mode) as output:
-            while True:
-                if self._cancel.is_set():
-                    raise InterruptedError(f"{spec.label} 다운로드가 취소되었습니다.")
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
+            while chunk:
                 output.write(chunk)
                 downloaded += len(chunk)
                 now = time.time()
@@ -1104,9 +1181,14 @@ class RuntimeInstallManager:
                         ),
                     )
                     last_update = now
+                if self._cancel.is_set():
+                    raise InterruptedError(f"{spec.label} 다운로드가 취소되었습니다.")
+                chunk = response.read(1024 * 1024)
         self._set_state(bytes=downloaded, total=total_size,
                         downloaded_mb=round(downloaded / 1024**2, 1), total_mb=total_mb)
-        if spec.key in {"character_pack", "preset_thumbs"} and total_size and downloaded != total_size:
+        # 연결이 일찍 닫혀도 read() 는 예외 없이 빈 값을 준다. 여기서 안 재면 반쪽 파일이 압축 해제까지 가서
+        # "File is not a zip file" 이 된다(사용자 제보 2026-12-29).
+        if total_size and downloaded != total_size:
             raise OSError("다운로드가 완료되기 전에 연결이 종료되었습니다.")
         return downloaded
 

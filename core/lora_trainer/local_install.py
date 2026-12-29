@@ -69,11 +69,12 @@ def plan(context, comfy: str = "") -> dict:
     """설치하기 전에 보여 줄 것. 아무것도 바꾸지 않고, GPU 도 쓰지 않는다(nvidia-smi 만 읽는다)."""
     source, home = _source(context, comfy), remote.home()
     gpu = next(iter(trainer.gpu_info()), None)
-    missing, problems = [], []
+    absent, missing, problems = {}, [], []
     if source:
         folders = [Path(place) for place in source["models"]] + [home / "models"]
+        absent = {key: spec for key, spec in trainer.MODELS.items() if not trainer.find_model(spec, folders)}
         missing = [{"name": spec["file"], "gb": round(spec["size"] / 1024 ** 3, 1), "license": spec["license"]}
-                   for spec in trainer.MODELS.values() if not trainer.find_model(spec, folders)]
+                   for spec in absent.values()]
         if not trainer.python_of(source["comfy"]):
             problems.append("python")
     if not gpu:
@@ -83,11 +84,23 @@ def plan(context, comfy: str = "") -> dict:
     place = home
     while not place.exists() and place != place.parent:
         place = place.parent
-    free, need = shutil.disk_usage(place).free / 1024 ** 3, BASE_GB + sum(row["gb"] for row in missing)
+    free, need = shutil.disk_usage(place).free / 1024 ** 3, BASE_GB + trainer.left_bytes(absent, home) / 1024 ** 3
     if free <= need:
         problems.append("disk")
     return {"source": ("comfy" if comfy else "engine") if source else "", "comfy": source["comfy"] if source else "", "gpu": gpu, "missing": missing,
             "problems": problems, "need_gb": round(need), "free_gb": round(free), "home": str(home), "ready": ready()}
+
+
+def _alive() -> bool:
+    """설치 프로세스가 살아 있는가. PC 가 잠들었다 깨면 기록은 멈춰 있어도 설치는 이어진다 - 잠금을 쥐고 있는지로 가른다."""
+    lock = remote.home() / "setup.lock"
+    if not lock.is_file():
+        return False
+    try:
+        with trainer.locked(lock, 0, ""):
+            return False
+    except (remote.Error, OSError):
+        return True
 
 
 def status(context) -> dict:
@@ -97,7 +110,7 @@ def status(context) -> dict:
     if not isinstance(data, dict):
         return {"state": "none", "stages": STAGES}
     state = data.get("state")
-    if state == "running" and time.time() - (data.get("beat") or 0) > STALE_SEC:
+    if state == "running" and time.time() - (data.get("beat") or 0) > STALE_SEC and not _alive():
         state = "lost"
     return {"state": state, "stage": data.get("stage"), "done": data.get("done") or 0, "total": data.get("total") or 0,
             "error": data.get("error") or "", "log": str(folder / "install.log"), "stages": STAGES}

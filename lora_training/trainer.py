@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.4.0"                                   # NAIA 가 이 번호를 보고 설치된 학습기를 새 판으로 바꾼다(refresh)
+VERSION = "0.4.1"                                   # NAIA 가 이 번호를 보고 설치된 학습기를 새 판으로 바꾼다(refresh)
 SERVICE = "naia-lora-trainer"
 PORT = 7299
 KIT = ("trainer.py", "launch.py", "monitor.html", "requirements_lock.txt", "GUIDE.txt", "MANUAL.txt")
@@ -264,6 +264,17 @@ def find_model(spec, folders):
     return None
 
 
+def left_bytes(keys, home):
+    """없는 모델을 받는 데 더 필요한 자리. 받다 만 파일(.partial)은 이미 자리를 차지하고 있다."""
+    left = 0
+    for key in keys:
+        spec = MODELS[key]
+        partial = home / "models" / spec["dir"] / (spec["file"] + ".partial")
+        have = partial.stat().st_size if partial.is_file() else 0
+        left += spec["size"] - (have if have <= spec["size"] else 0)
+    return left
+
+
 def absolute(place):
     """서버와 학습은 다른 폴더에서 돈다. 링크는 풀지 않는다 - 풀면 venv 를 놓친다."""
     return os.path.abspath(os.path.expanduser(place)) if place else ""
@@ -282,7 +293,8 @@ def resolve(options, home):
     models = {key: find_model(spec, folders) or (Path(saved["models"][key]) if Path(saved.get("models", {}).get(key, "-")).is_file() else None)
               for key, spec in MODELS.items()}
     loras = options.loras or (comfy and comfy / "models" / "loras") or saved.get("loras_dir")
-    scripts = options.sd_scripts or (saved.get("sd_scripts") if saved.get("own_env") else None)
+    kept = saved.get("sd_scripts") if saved.get("own_env") else None      # 전에 쓰던 것이 지워졌으면 새로 받는다
+    scripts = options.sd_scripts or (kept if kept and (Path(kept) / SCRIPT).is_file() else None)
     return {"python": absolute(str(python) if Path(absolute(str(python))).is_file() else shutil.which(str(python)) or str(python)) if python else "", "models": {k: str(v) if v else "" for k, v in models.items()},
             "loras_dir": absolute(loras), "own_env": bool(scripts),
             "sd_scripts": absolute(scripts) if scripts else str(home / "sd-scripts"),
@@ -330,7 +342,7 @@ def check(options, home):
         if len(gpus) > 1:
             row("gpus", "warn", f"GPU {len(gpus)}개 중 첫 번째만 씁니다.")
     missing = [key for key, place in want["models"].items() if not place]
-    size = sum(MODELS[key]["size"] for key in missing) / 1024 ** 3
+    size = left_bytes(missing, home) / 1024 ** 3
     if missing:
         row("models", "warn", f"없는 모델: {', '.join(MODELS[key]['file'] for key in missing)}",
             f"다른 곳에 있으면 --models 로 폴더를 주세요. 받으려면 setup --download-models (약 {size:.1f}GB).")
@@ -476,7 +488,8 @@ def setup(options, home):
     home.mkdir(parents=True, exist_ok=True)
     mark.touch()
     with locked(home / "setup.lock", 0, "이 폴더에 다른 설치가 진행 중입니다."):
-        return install(options, home, want, saved, missing)
+        # 잠그기 전에 읽은 것은 다른 설치가 바꿨을 수 있다 - 연결 키를 새로 만들어 덮으면 이어 둔 NAIA 가 끊긴다
+        return install(options, home, want, read_json(home / "trainer.json", {}) or saved, missing)
 
 
 def install(options, home, want, saved, missing):
@@ -517,8 +530,11 @@ def install(options, home, want, saved, missing):
         config["models"][key] = str(place.resolve())
     PROGRESS.stage("verify")
     verify(config)
+    PROGRESS.check()                                  # 확인이 끝나는 순간에 누른 [설치 중단] 도 듣는다
     config["verified"] = True
     write_json(home / "trainer.json", config, private=True)
+    if (read_json(home / "connection.json") or {}).get("kind") == "none":      # 연결을 종료한 뒤 새로 설치했다
+        (home / "connection.json").unlink(missing_ok=True)
     write_starters(home, config)
     return {"ok": True, "home": config["home"], "python": config["python"], "url": f"http://{config['host']}:{config['port']}",
             "next": ["selftest (GPU 를 씁니다 - 사용자에게 먼저 묻기)", "link (NAIA 가 있는 PC 에서 - 이 PC 면 필요 없음)"]}
@@ -1211,10 +1227,10 @@ def up(home):
 
 
 def connection(home):
-    """지금 연결 = connection.json. 없으면 이 PC 에 설치된 학습기."""
+    """지금 연결 = connection.json. 없으면 이 PC 에 설치된 학습기. kind 가 none 이면 사용자가 NAIA 에서 연결을 종료한 것이다."""
     saved = read_json(home / "connection.json")
     if saved:
-        return saved
+        return saved if saved.get("kind") != "none" else None
     config = read_json(home / "trainer.json") or {}
     return {"kind": "local", "token": config["token"]} if config.get("verified") else None
 

@@ -172,6 +172,11 @@ def register_lora_trainer_routes(app, context, *, run_in_thread):
             return remote.link(address, key)
         return await trainer(request, work)
 
+    @app.delete("/api/lora-train/link")
+    async def unlink(request: Request, link: str = ""):
+        """[연결 종료]. 학습기와 돌고 있는 학습은 그대로 둔다."""
+        return await trainer(request, lambda _raw: remote.unlink(link))
+
     @app.get("/api/lora-train/install")
     async def install_plan(request: Request, comfy: str = ""):
         """[이 PC에 설치] 를 누르기 전에 보여 줄 것과, 지금 설치가 어디까지 왔는지. 아무것도 바꾸지 않는다."""

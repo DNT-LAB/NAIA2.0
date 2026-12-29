@@ -55,24 +55,38 @@ def _current(expect: str) -> dict:
     return link
 
 
-def _ask(expect: str, path: str, method: str = "GET", data: bytes | None = None, timeout: int = 60) -> tuple[dict, str]:
-    """(답, 서버 주소). 꺼졌거나 끊겼으면 깨우고 한 번 더 묻는다. expect = 창이 보고 있는 학습기 - 그새 연결이 바뀌었으면 보내지 않는다."""
+def _woken(expect: str) -> tuple[str, str]:
+    """깨운 학습기의 (주소, 키). 깨우는 사이 연결이 바뀌었으면 그 주소에 다른 학습기의 키를 보내지 않는다."""
+    woke = wake()
+    _current(expect)
+    return woke["url"], _current(woke["id"])["token"]
+
+
+def _reach(expect: str) -> tuple[str, str]:
+    """지금 연결의 (주소, 키). 그 주소에 정말 그 학습기가 있는지 보고, 없으면 깨운다."""
     link = _current(expect)
+    token = link["token"]
     url = link.get("url") or (f"http://127.0.0.1:{trainer.load(home())['port']}" if link["kind"] == "local" else "")
     global _seen
-    if _seen[:2] != (url, link["token"]) or time.monotonic() - _seen[2] > 10:      # 다른 서버가 그 자리를 쓰고 있으면 키를 보내지 않는다
-        if not url or not trainer.alive(url, link["token"]):
-            url = wake()["url"]
-            link = _current(expect)
-        _seen = (url, link["token"], time.monotonic())
+    if _seen[:2] != (url, token) or time.monotonic() - _seen[2] > 10:      # 다른 서버가 그 자리를 쓰고 있으면 키를 보내지 않는다
+        if not url or not trainer.alive(url, token):
+            url, token = _woken(expect)
+        _seen = (url, token, time.monotonic())
+    return url, token
+
+
+def _ask(expect: str, path: str, method: str = "GET", data: bytes | None = None, timeout: int = 60) -> tuple[dict, str]:
+    """(답, 서버 주소). 꺼졌거나 끊겼으면 깨우고 한 번 더 묻는다. expect = 창이 보고 있는 학습기 - 그새 연결이 바뀌었으면 보내지 않는다."""
+    global _seen
+    url, token = _reach(expect)
     try:
-        return trainer.call(url, path, link["token"], method, data, timeout), url
+        return trainer.call(url, path, token, method, data, timeout), url
     except Error as exc:
         if exc.code != "unreachable":
             raise
         _seen = ("", "", 0.0)
-    url = wake()["url"]
-    return trainer.call(url, path, _current(expect)["token"], method, data, timeout), url
+    url, token = _woken(expect)
+    return trainer.call(url, path, token, method, data, timeout), url
 
 
 def wake() -> dict:
@@ -87,7 +101,17 @@ def linked() -> dict:
 
     local = local_install.ready()                      # 엔진을 지우거나 바꾸면 설치한 학습기가 켜지지 않는다 - 그때는 다시 설치하게 한다
     return {"linked": bool(link) and (link["kind"] != "local" or local), "kind": (link or {}).get("kind", ""), "host": (link or {}).get("host", ""), "local": local,
-            "guide": str(SCRIPT.with_name("GUIDE.txt"))}
+            "last": "" if link else str((trainer.read_json(home() / "connection.json") or {}).get("address") or ""), "guide": str(SCRIPT.with_name("GUIDE.txt"))}
+
+
+def unlink(expect: str) -> dict:
+    """[연결 종료]. 학습기와 돌고 있는 학습은 건드리지 않는다. 다시 이을 때 쓸 주소만 남기고 키는 지운다."""
+    global _seen
+    with _WAKE:                                        # 깨우는 중이면 그 결과가 연결을 되살리지 않게 끝나기를 기다린다
+        link = _current(expect)
+        trainer.write_json(home() / "connection.json", {"kind": "none", "address": link.get("host") or (link.get("url", "") if link["kind"] == "url" else "")}, private=True)
+        _seen = ("", "", 0.0)
+    return linked()
 
 
 def link(address: str, key: str = "") -> dict:
@@ -130,9 +154,8 @@ def stop(expect: str, name: str) -> dict:
 
 def sample(expect: str, name: str, filename: str) -> bytes:
     """에폭마다 나온 예시 그림 한 장."""
-    link = _current(expect)
-    url = _seen[0] if _seen[1] == link["token"] else wake()["url"]
-    request = urllib.request.Request(f"{url.rstrip('/')}/jobs/{quote(name, safe='')}/samples/{quote(filename, safe='')}", headers={"Authorization": f"Bearer {link['token']}"})
+    url, token = _reach(expect)
+    request = urllib.request.Request(f"{url.rstrip('/')}/jobs/{quote(name, safe='')}/samples/{quote(filename, safe='')}", headers={"Authorization": f"Bearer {token}"})
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as source:
             return source.read(trainer.MAX_FILE)
@@ -145,10 +168,18 @@ def sample(expect: str, name: str, filename: str) -> bytes:
 def selftest(expect: str) -> dict:
     """[짧게 시험하기] - 만들어 낸 그림 4장으로 10스텝(trainer.py selftest 와 같다). GPU 를 쓴다. 결과는 LoRA 폴더에 넣지 않는다."""
     name = time.strftime("selftest_%m%d_%H%M%S")
-    for index in range(4):
-        send(expect, name, f"{index}.png", trainer.fake_png(index))
-        send(expect, name, f"{index}.txt", f"abstract, gradient, test {index}".encode())
-    return start(expect, {"name": name, "dataset": name, "images": 4, "max_steps": 10, "epochs": 1, "publish": False})
+    try:
+        for index in range(4):
+            send(expect, name, f"{index}.png", trainer.fake_png(index))
+            send(expect, name, f"{index}.txt", f"abstract, gradient, test {index}".encode())
+        return start(expect, {"name": name, "dataset": name, "images": 4, "max_steps": 10, "epochs": 1, "publish": False})
+    except Error as exc:
+        if exc.code != "unreachable":                  # 답만 못 받고 시작됐을 수 있다 - 그때는 두고, 거절당했을 때만 치운다
+            try:
+                drop(expect, name)
+            except Error:
+                pass
+        raise
 
 
 def open_result(expect: str, name: str) -> dict:

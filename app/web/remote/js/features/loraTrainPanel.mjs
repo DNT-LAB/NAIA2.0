@@ -4,6 +4,8 @@
 import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
 
 const API = '/api/lora-train/';
+/** [트레이너로 보내기] 를 늘 띄워 둘지. app.js 도 읽는다 - 켜 두었으면 창을 열지 않아도 단추가 있어야 한다. */
+export const SEND_KEY = 'naia-lora-train-send';
 const NEED_MB = 9500;                                      // 절약 설정이 쓰는 GPU 메모리(trainer.py 의 NEED_MB 와 같다)
 const STAGE_TEXT = {check: '이 PC 점검', scripts: '학습 프로그램 받기', packages: '학습 패키지 설치', models: '모델 받기', verify: '학습 프로그램이 켜지는지 확인'};
 const PROBLEM_TEXT = {no_gpu: 'NVIDIA GPU를 찾지 못했습니다. 이 PC에서는 학습할 수 없습니다.', small_gpu: 'GPU 메모리가 모자랍니다. 학습에는 약 9.3GB가 필요합니다.',
@@ -93,16 +95,19 @@ const STYLE = `
 .ltr-win .ltr-common {color:var(--accent-blue,#819dff);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ltr-win .ltr-bar {flex:none;width:100%;height:6px;border-radius:3px;background:var(--bg-panel,#202432);overflow:hidden}
 .ltr-win .ltr-bar div {height:100%;width:0;background:var(--accent-blue,#819dff)}
-.ltr-send {position:absolute;right:12px;bottom:calc(12px + var(--inpaint-dock-lift,0px));z-index:6;height:34px;padding:0 14px;border-radius:6px;
-  border:1px solid var(--accent-blue,#819dff);background:rgba(12,12,20,.82);color:var(--text-primary);font:inherit;font-size:13px;font-weight:650;white-space:nowrap;cursor:pointer}
-.ltr-send:hover {background:rgba(60,70,130,.92)}
-.ltr-send:disabled {opacity:.5;cursor:default}
+.ltr-send {position:absolute;right:12px;bottom:calc(12px + var(--inpaint-dock-lift,0px));z-index:6;display:flex;height:28px;box-sizing:border-box;border-radius:6px;overflow:hidden;
+  border:1px solid var(--accent-blue,#819dff);background:rgba(12,12,20,.82)}
+.ltr-send button {height:100%;margin:0;padding:0 9px;border:0;border-radius:0;background:none;color:var(--text-primary);font:inherit;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer}
+.ltr-send button + button {padding:0 8px;border-left:1px solid var(--accent-blue,#819dff)}
+.ltr-send button:hover {background:rgba(60,70,130,.92)}
+.ltr-send button:focus-visible {outline:1px solid var(--text-primary);outline-offset:-3px}
+.ltr-send button:disabled {opacity:.5;cursor:default}
 .ltr-send[hidden],.viewer:not(:has(> img.show)) > .ltr-send {display:none}
 @media (max-width:767px) {.ltr-send {right:52px}}
 `;
 
 export function createLoraTrainPanel({document, window: win, showToast = () => {}, onStateChange = () => {}, openUrl = () => false,
-  openEngine = null, pickHistory = null, viewer = null, shownPicture = () => null, createPanel = options => createDraggablePanel({document, window: win, ...options})}) {
+  openEngine = null, pickHistory = null, viewer = null, shownPicture = () => null, paired = false, createPanel = options => createDraggablePanel({document, window: win, ...options})}) {
   const style = document.createElement('style');
   style.textContent = STYLE;
   document.head.appendChild(style);
@@ -110,28 +115,39 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
   let rows = [], seq = 0, captioning = null, sending = null, busy = false, link = null, job = null, timer = 0;
   let place = '', step = 'pics';                            // place: '' = 세 단계 · setup = 어디서 학습할지 · install = 설치 중
   let plan = null, install = null, installTimer = 0, past = [], auto = true, trouble = '';
-  const keep_ = createKeep(win);
+  const keep_ = createKeep(win, () => showToast('고른 그림과 설정을 이 브라우저에 저장하지 못했습니다. 새로고침하면 사라질 수 있습니다.', 'error'));
   const shell = createPanel({
     title: '[T] LoRA 학습', variant: 'ltr-win', storageKey: 'lora-train',
     width: Math.min(760, win.innerWidth - 16), minWidth: 320, maxWidth: 1400,
     height: Math.min(680, win.innerHeight - 36), minHeight: 340, resizable: true,
-    onClose() { win.removeEventListener('resize', shell.bringIntoView); win.clearTimeout(timer); win.clearTimeout(installTimer); sendShown.hidden = true; onStateChange(); },
+    onClose() { win.removeEventListener('resize', shell.bringIntoView); win.clearTimeout(timer); win.clearTimeout(installTimer); drawSend(); onStateChange(); },
   });
-  // 이 창이 떠 있는 동안 결과 화면 오른쪽 아래에 뜬다(사용자 지정 2026-12-23) - 지금 보이는 그림을 학습 그림에 넣는다
-  const sendShown = document.createElement('button');
-  sendShown.type = 'button'; sendShown.className = 'ltr-send'; sendShown.hidden = true;
-  sendShown.textContent = '트레이너로 보내기';
-  sendShown.title = '지금 보이는 그림을 LoRA 학습 창에 넣습니다';
-  sendShown.onclick = async () => {
+  // 결과 화면 오른쪽 아래에 뜬다 - 지금 보이는 그림을 학습 그림에 넣는다. 이 창이 열려 있거나, 학습기에 연결돼 있거나, 늘 켜 두었을 때(사용자 지정 2026-12-29)
+  const sendShown = document.createElement('div'), sendOne = document.createElement('button'), sendOpen = document.createElement('button');
+  sendShown.className = 'ltr-send'; sendShown.hidden = true;
+  sendOne.type = sendOpen.type = 'button';
+  sendOne.title = '지금 보이는 그림을 LoRA 학습 창에 넣습니다. 괄호 안은 지금까지 넣은 그림 수입니다';
+  sendOne.onclick = async () => {
     const shown = shownPicture();
     if (!shown) { showToast('그림이 완성된 뒤에 보내 주세요.', 'error'); return; }
-    sendShown.disabled = true;
-    try { await addFromHistory([shown]); } finally { sendShown.disabled = false; }
+    sendOne.disabled = true;
+    try { await addFromHistory([shown]); } finally { sendOne.disabled = false; }
   };
+  sendOpen.textContent = '↗';
+  sendOpen.title = 'LoRA 학습 창을 엽니다';
+  sendOpen.setAttribute('aria-label', 'LoRA 학습 창 열기');
+  sendOpen.onclick = () => open();
+  sendShown.append(sendOne, sendOpen);
   viewer?.append(sendShown);
+  let sendOn = false;
+  try { sendOn = win.localStorage.getItem(SEND_KEY) === '1'; } catch { /* 저장소가 막힌 브라우저 - 꺼진 것으로 본다 */ }
+  function drawSend() {
+    sendShown.hidden = !(shell.isOpen() || sendOn || (link ? link.linked : paired));
+    sendOne.textContent = '트레이너로 보내기 (' + images().length + ')';
+  }
   shell.body.innerHTML = `
     <div class="ltr-row ltr-top" data-top><span class="ltr-dot" data-dot></span><span data-where></span><span class="ltr-note" data-gpu></span>
-      <span class="ltr-grow"></span><button type="button" class="ltr-link" data-relink></button></div>
+      <span class="ltr-grow"></span><button type="button" class="ltr-link" data-relink></button><button type="button" class="ltr-link" data-unlink title="학습기와 진행 중인 학습은 그대로 둡니다" hidden>연결 종료</button></div>
     <div class="ltr-steps" data-steps><button type="button" class="ltr-step" data-topics></button>
       <button type="button" class="ltr-step" data-tocaps>2 캡션</button><button type="button" class="ltr-step" data-totrain>3 학습</button></div>
     <div class="ltr-scroll" data-scroll>
@@ -179,7 +195,8 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
       <button type="button" class="tagsearch-act" data-clear>모두 빼기</button></div>
     <div class="ltr-thumbs" data-in="pics" data-thumbs></div>
     <div class="ltr-box" data-in="pics"><strong>새로 만드는 그림도 넣으려면</strong>
-      <div class="ltr-note">이 창을 열어 두면 결과 그림 오른쪽 아래에 [트레이너로 보내기]가 나옵니다.</div>
+      <div class="ltr-note">이 창이 열려 있거나 학습기에 연결되어 있으면 결과 그림 오른쪽 아래에 [트레이너로 보내기]가 나옵니다.</div>
+      <label class="ltr-check"><input type="checkbox" data-sendon>트레이너로 보내기 버튼 활성화 - 창을 닫거나 연결이 없어도 계속 보입니다</label>
       <label class="ltr-check"><input type="checkbox" data-autotag disabled>자동 태깅 활성화 - 저장할 때 캡션 파일(TXT)도 함께 저장합니다</label></div>
 
     <label class="ltr-wide" data-in="caps">공통 프롬프트 (모든 캡션의 맨 앞에 붙습니다. 트리거 단어도 여기에 적습니다)<input class="tagsearch-input" data-common maxlength="2000" spellcheck="false" placeholder="없어도 됩니다"></label>
@@ -232,7 +249,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
       <label class="ltr-check" data-openbox><input type="checkbox" data-openfolder checked>완성되면 결과 폴더를 엽니다</label></div>
     <div class="ltr-box" data-in="train" data-form><div class="ltr-row"><span data-memcheck role="status"></span><span class="ltr-grow"></span><button type="button" class="ltr-mini" data-recheck>다시 확인</button></div>
       <div data-piccheck></div><div class="ltr-note" data-steps2></div></div>
-    <div data-in="train" data-past hidden><div class="ltr-note">지난 학습</div><div data-pastlist></div></div>
+    <div data-in="train" data-past hidden><div class="ltr-row"><span class="ltr-note">지난 학습</span><span class="ltr-grow"></span><button type="button" class="ltr-link" data-pastview>진행 화면에서 보기</button></div><div data-pastlist></div></div>
     </div>
     <div class="ltr-row ltr-foot" data-foot><span class="ltr-note" data-status role="status"></span>
       <button type="button" class="tagsearch-act" data-prev>이전</button><button type="button" class="tagsearch-act is-main" data-next></button>
@@ -276,7 +293,8 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
 
   // ── 그리기 ──
   function refresh() {
-    const on = linked(), here = place || step, running = step === 'train' && !!job;
+    const on = linked(), here = place || step, running = step === 'train' && !!job, known = !!(link?.local || link?.last);
+    drawSend();
     const form = here === 'train' && on && !running;
     for (const node of shell.body.querySelectorAll('[data-in]')) node.hidden = node.dataset.in !== here;
     for (const node of shell.body.querySelectorAll('[data-form]')) node.hidden = !form;
@@ -284,19 +302,20 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     get('dot').classList.toggle('is-on', on);
     const status = link?.status;
     get('where').textContent = busy ? '학습기를 깨우는 중입니다.' : on ? (link.kind === 'local' ? '이 PC' : link.host || link.url) : link?.linked ? '학습기에 연결하지 못했습니다.'
-      : isInstalling() ? '학습기를 설치하고 있습니다.' : '학습기가 아직 없습니다. 그림과 캡션은 먼저 준비할 수 있습니다.';
+      : isInstalling() ? '학습기를 설치하고 있습니다.' : (known ? '학습기에 연결하지 않았습니다.' : '학습기가 아직 없습니다.') + ' 그림과 캡션은 먼저 준비할 수 있습니다.';
     get('gpu').textContent = on && status.gpu ? status.gpu.name.replace('NVIDIA GeForce ', '') + ' · 빈 메모리 ' + gb(status.gpu.free_mb) : '';
-    get('relink').textContent = link?.linked ? '연결 바꾸기' : isInstalling() ? '진행 보기' : '설치하기';
+    get('relink').textContent = link?.linked ? '연결 바꾸기' : isInstalling() ? '진행 보기' : known ? '연결하기' : '설치하기';
+    get('unlink').hidden = !link?.linked;
     get('needlink').hidden = here !== 'train' || on;
-    get('needtitle').textContent = busy ? '학습기를 깨우는 중입니다.' : link?.linked ? '학습기에 연결하지 못했습니다.' : isInstalling() ? '학습기를 설치하고 있습니다.' : '학습기를 설치하면 시작할 수 있습니다.';
+    get('needtitle').textContent = busy ? '학습기를 깨우는 중입니다.' : link?.linked ? '학습기에 연결하지 못했습니다.' : isInstalling() ? '학습기를 설치하고 있습니다.' : known ? '학습기에 연결하면 시작할 수 있습니다.' : '학습기를 설치하면 시작할 수 있습니다.';
     get('needtext').textContent = busy ? '' : link?.linked ? trouble : isInstalling() ? '설치가 끝나면 여기서 학습을 시작합니다.' : '고른 그림과 캡션은 그대로 남아 있습니다.';
-    get('needgo').textContent = link?.linked ? '다시 연결' : isInstalling() ? '진행 보기' : '설치하기';
+    get('needgo').textContent = link?.linked ? '다시 연결' : isInstalling() ? '진행 보기' : known ? '연결하기' : '설치하기';
     get('needgo').hidden = busy;
     for (const key of ['running', 'runact']) get(key).hidden = here !== 'train' || !running;
     get('samples').hidden = here !== 'train' || !running || !job.samples?.length;
     if (running) drawRun(on);
     get('past').hidden = !form || !past.some(item => !item.name.startsWith('selftest_'));
-    for (const key of ['link', 'again', 'local', 'relink', 'needgo', 'recheck']) get(key).disabled = busy || !!sending;
+    for (const key of ['link', 'again', 'local', 'relink', 'unlink', 'needgo', 'recheck']) get(key).disabled = busy || !!sending;
 
     const all = images(), wait = rows.filter(row => row.wait).length, bad = all.filter(lacks).length;
     const alone = rows.length - all.length;
@@ -538,7 +557,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     rows.push(row);
     for (const box of row.file ? [pics, thumbs] : [pics]) box.querySelector('.ltr-empty')?.remove();
     drawRow(row);
-    keep_.row(row);
+    keep_.row(row, true);
     return row;
   }
   /** 넣은 그림 수를 돌려준다. */
@@ -567,7 +586,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
       const mates = same(added).length ? same(added) : same(rows), mate = mates[0];
       if (mates.length > 1) notes.push(item.name + '과 이름이 같은 그림이 여러 장이라 캡션을 넣지 못했습니다.');
       else if (before.has(mate) && before.get(mate) !== mate.typed) notes.push(mate.name + '은 방금 직접 고친 캡션을 그대로 두었습니다.');
-      else if (mate) Object.assign(mate, {given: text.trim().split(/\s+/).join(' '), typed: null, wait: true});
+      else if (mate) Object.assign(mate, {given: text.trim().split(/\s+/).join(' '), typed: null, wait: true}), keep_.row(mate);
       else if (rows.length < MAX_ROWS) put({name: item.name, data: {prompt: text}});
     }
     say('status', notes.filter(Boolean).join(' '), notes.some(Boolean));
@@ -605,6 +624,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
   const fromFiles = list => add(Array.from(list, file => ({name: file.name, file, key: [file.name, file.size, file.lastModified].join('|')})));
   /** History 창이 고른 그림 [{name, url}] 을 넘긴다. */
   async function addFromHistory(list) {
+    if (sending) { showToast('학습할 그림을 보내는 중에는 넣을 수 없습니다.', 'error'); return; }
     const items = [];
     let lost = 0;
     for (const {name, url} of list) {
@@ -617,10 +637,13 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
         items.push({name: label, file: blob, key: url, source: url});
       } catch { lost += 1; }
     }
-    if (place === 'setup') place = '';
-    if (!place && step === 'train' && !job?.active) step = 'pics';
     const added = await add(items), had = items.length - added;
-    showToast([added ? '학습 그림에 ' + added + '장을 넣었습니다.' : '새로 넣은 그림이 없습니다.', had && !sending && had + '장은 이미 있거나 자리가 없습니다.',
+    if (added) {
+      if (place === 'setup') place = '';
+      if (!place && step === 'train' && !job?.active) step = 'pics';
+      refresh();
+    }
+    showToast([added ? '학습 그림에 ' + added + '장을 넣었습니다. 모두 ' + images().length + '장입니다.' : '새로 넣은 그림이 없습니다.', had && !sending && had + '장은 이미 있거나 자리가 없습니다.',
       lost && lost + '장은 읽지 못했습니다.'].filter(Boolean).join(' '), lost || !added ? 'error' : 'success');
   }
   function download(blob, name) {
@@ -661,7 +684,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
       // 창을 닫아 둔 사이 끝난 학습이면 한 번 더 물어 결과를 보여 준다. 다른 학습기로 바꿨으면 버린다
       job = result.status.active || (job?.link === result.id ? job : null);
       if (job) job.link = result.id;
-      place = ''; ok = true; trouble = '';
+      place = ''; ok = true; trouble = ''; misses = 0;
       say(show, '');
     } catch (error) {
       if (link) link.status = null;
@@ -675,6 +698,24 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     if (job?.active) watch();
     return ok;
   }
+  /** [연결 종료] - 고른 그림과 캡션은 그대로 둔다. */
+  async function unlink() {
+    if (busy || sending) return;
+    busy = true;
+    refresh();
+    const going = !!job?.active;
+    try {
+      link = await ask('link' + (link.id ? '?link=' + link.id : ''), {method: 'DELETE'});
+      job = null; past = []; trouble = '';
+      win.clearTimeout(timer);
+      drawPast();
+      say('status', '');
+      showToast('학습기와 연결을 종료했습니다.' + (going ? ' 진행 중인 학습은 학습기에서 계속됩니다.' : ''), 'success');
+    } catch (error) { say('status', error.message, true); }
+    busy = false;
+    refresh();
+    if (!link.linked && step === 'train') go('train');
+  }
   /** 빈 GPU 메모리를 다시 읽는다. */
   async function recheck() {
     if (busy || sending || !linked()) return;
@@ -682,12 +723,15 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     get('recheck').disabled = true;
     try {
       const result = await ask('link', {method: 'POST', body: {}});
-      if (link.id === id && result.id === id) {
-        link = {...link, ...result};
-        if (result.status.active && !job?.active) { job = result.status.active; job.link = id; watch(); }
-      }
+      if (link.id !== id) { refresh(); return; }
+      if (result.id !== id) { await connect({}, 'status'); return; }
+      link = {...link, ...result};
+      if (result.status.active && !job?.active) { job = result.status.active; job.link = id; watch(); }
       say('status', '');
-    } catch (error) { say('status', error.message, true); }
+    } catch (error) {
+      if (error.code === 'not_linked') { await look(); return; }
+      say('status', error.message, true);
+    }
     refresh();
   }
   async function loadPast() {
@@ -715,13 +759,14 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     past = past.filter(item => !item.active);
   }
   async function look() {
-    if (sending) return;
+    if (sending) { pollInstall(); return; }
     await restored;
     try {
       const [now, going] = await Promise.all([ask('link'), ask('install/status').catch(() => ({}))]);
       link = {...link, ...now}; install = going.install || install;
     } catch (error) { say('linkstatus', error.message, true); refresh(); return; }
-    if (isInstalling()) { place = 'install'; refresh(); drawInstall(); pollInstall(); }
+    if (isInstalling()) { place = 'install'; refresh(); drawInstall(); pollInstall(); if (job?.active) watch(); }
+    else if (!link.linked && ['failed', 'lost'].includes(install?.state)) { place = 'install'; refresh(); drawInstall(); }      // 창을 닫아 둔 사이 실패했다
     else if (link.linked) { place = ''; refresh(); await connect({}, 'status'); }
     else if (rows.length && !place) refresh();
     else openSetup();
@@ -733,6 +778,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     if (isInstalling()) { place = 'install'; refresh(); drawInstall(); pollInstall(); return; }
     place = 'setup';
     say('linkstatus', '');
+    if (link?.last && !get('address').value) { get('address').value = link.last; get('address').oninput(); }      // 종료한 곳에 다시 잇기 쉽게
     refresh();
     get('scroll').scrollTop = 0;
     loadPlan();
@@ -815,12 +861,12 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     refresh();
   }
   const STAGES = () => install?.stages || Object.keys(STAGE_TEXT);
-  function pollInstall() {
+  function pollInstall(held = false) {
     win.clearTimeout(installTimer);
-    if (!isInstalling() || !shell.isOpen()) return;
+    if (!isInstalling() && !held || !shell.isOpen()) return;
     installTimer = win.setTimeout(async () => {
       try { install = (await ask('install/status')).install; } catch { /* 다음 번에 다시 묻는다 */ }
-      if (isInstalling()) { drawInstall(); pollInstall(); return; }
+      if (isInstalling() || sending) { drawInstall(); pollInstall(true); return; }      // 그림을 보내는 중에 연결을 바꾸면 보내던 것이 끊긴다
       if (install.state === 'done') await useLocal();
       else if (!place) { place = 'install'; }
       drawInstall();
@@ -849,11 +895,11 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
   // ── 학습 ──
   async function start() {
     if (sending) { sending.abort(); return; }
-    const name = get('name').value.trim(), picked = images();
-    if (!NAME.test(name)) { say('status', 'LoRA 이름은 영문 · 숫자 · _ - 로 적어 주세요.', true); get('name').focus(); return; }
     if (lowMemory()) await recheck();                 // 방금 끈 프로그램이 있을 수 있다. 그래도 모자라면 그림을 보내지 않는다
     if (lowMemory()) { say('status', 'GPU 메모리가 모자랍니다. GPU를 쓰는 프로그램을 끄고 다시 눌러 주세요.', true); return; }
-    if (sending || job?.active) return;
+    if (sending || !linked() || get('start').disabled) return;      // 다시 확인하는 사이 그림을 빼거나 연결이 바뀌었을 수 있다 - 보낼 것은 여기서부터 읽는다
+    const name = get('name').value.trim(), picked = images();
+    if (!NAME.test(name)) { say('status', 'LoRA 이름은 영문 · 숫자 · _ - 로 적어 주세요.', true); get('name').focus(); return; }
     const params = {name, dataset: name.slice(0, 40) + '-' + Date.now().toString(36), ...Object.fromEntries(Object.keys(DEFAULTS).filter(knows).map(key => [key, setting(key)]))};
     if (!get('openbox').hidden) params.open_folder = get('openfolder').checked;
     if (!get('sampleon').checked) params.sample = '';
@@ -926,17 +972,20 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     button.disabled = false;
   }
   // 되돌릴 수 없으므로 한 번 더 누르게 한다
-  let sure = 0;
+  let sure = '', sureTimer = 0;                          // 확인을 받고 있는 학습(link|name) - 다른 학습으로 넘어가지 않는다
+  const jobKey = () => job ? job.link + '|' + job.name : '';
   async function stop() {
-    const button = get('stop');
-    if (!sure) {
-      button.textContent = '한 번 더 누르면 중지합니다';
-      sure = win.setTimeout(() => { sure = 0; button.textContent = '학습 중지'; }, 4000);
+    const button = get('stop'), asked = job;
+    win.clearTimeout(sureTimer);
+    if (sure !== jobKey()) {
+      sure = jobKey();
+      sureTimer = win.setTimeout(() => { sure = ''; refresh(); }, 4000);
+      refresh();
       return;
     }
-    win.clearTimeout(sure); sure = 0;
-    button.disabled = true; button.textContent = '학습 중지';
-    const asked = job;
+    sure = '';
+    button.disabled = true;
+    refresh();
     try {
       const now = (await ask('stop?' + new URLSearchParams({name: asked.name, link: asked.link}), {method: 'POST', body: {}})).job;
       if (job === asked) job = {...now, link: asked.link};
@@ -960,7 +1009,10 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
         misses = 0;
       } catch (error) {
         if (job !== asked) return;
-        if (['link_changed', 'not_linked', 'not_found'].includes(error.code)) job = null;      // 더 물으면 새 학습기가 꺼지지 못한다
+        if (['link_changed', 'not_linked', 'not_found'].includes(error.code)) {             // 더 물으면 새 학습기가 꺼지지 못한다
+          job = null;
+          if (error.code !== 'not_found' && shell.isOpen()) { look(); return; }              // 다른 탭에서 연결을 바꿨다 - 지금 연결을 다시 읽는다
+        }
         else misses += 1;
       }
       watch();
@@ -989,8 +1041,9 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     get('jobbar').firstElementChild.style.width = percent + '%';
     get('jobhint').textContent = job.active ? '창을 닫거나 NAIA를 꺼도 학습은 계속됩니다. 중지하면 지금까지의 LoRA가 남습니다.'
       : job.state === 'finished' && !test ? '강도 0.6 · 0.8 · 1.0을 비교해 보고 고르세요.' : '';
-    get('monitor').hidden = !on || !job.active;
+    get('monitor').hidden = !on;
     get('stop').hidden = !on || !job.active || job.state === 'stopping';
+    get('stop').textContent = sure && sure === jobKey() ? '한 번 더 누르면 중지합니다' : '학습 중지';
     get('fresh').hidden = job.active;
     get('result').hidden = !got || test;
     get('result').textContent = link?.kind === 'local' ? '결과 폴더 열기' : '이 PC로 받기';
@@ -1044,6 +1097,8 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
   get('prev').onclick = () => go(step === 'train' ? 'caps' : 'pics');
   get('next').onclick = () => go(step === 'pics' ? 'caps' : 'train');
   get('install').onclick = startInstall;
+  // 살펴본 폴더와 적힌 폴더가 다르면 설치하지 못하게 한다
+  get('comfy').oninput = () => { planned += 1; plan = null; drawPlan('폴더를 적은 뒤 [확인]을 눌러 주세요. 비워 두면 ANIMA 엔진으로 설치합니다.'); };
   get('license').onchange = () => drawPlan();
   get('replan').onclick = get('comfycheck').onclick = loadPlan;
   get('engine').onclick = () => { shell.collapse(); openEngine(); };
@@ -1077,24 +1132,39 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     connect({address, key: get('key').value.trim()});
   };
   get('relink').onclick = openSetup;
-  get('monitor').onclick = () => openMonitor();
+  get('unlink').onclick = unlink;
+  get('sendon').checked = sendOn;
+  get('sendon').onchange = event => {
+    sendOn = event.target.checked;
+    try { win.localStorage.setItem(SEND_KEY, sendOn ? '1' : '0'); } catch { showToast('이 브라우저에 설정을 저장하지 못했습니다. 새로고침하면 꺼집니다.', 'error'); }
+    drawSend();
+  };
+  get('monitor').onclick = get('pastview').onclick = () => openMonitor();
   get('start').onclick = start;
   shell.el.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); shell.close(); }
   });
 
   // ── 고른 것을 남긴다 ──
-  let remembered = 0;
+  let remembered = 0, kept = '';
   function remember() {
     if (remembered || !ready) return;
-    remembered = win.setTimeout(() => {
-      remembered = 0;
-      keep_.form({step, auto, cut: [...cut], keep: [...keep], fields: Object.fromEntries(['name', 'common', 'sample', ...Object.keys(DEFAULTS)].map(key => [key, get(key).value])),
-        checks: Object.fromEntries(['sampleon', 'openfolder'].map(key => [key, get(key).checked]))});
-    }, 400) || 0;
+    remembered = win.setTimeout(saveForm, 400) || 0;
   }
+  function saveForm() {
+    win.clearTimeout(remembered);
+    remembered = 0;
+    const now = formNow(), text = JSON.stringify(now);
+    if (text === kept) return;                        // 진행률을 다시 그린 것뿐이다 - 다른 탭이 고친 값을 덮지 않는다
+    kept = text;
+    keep_.form(now);
+  }
+  win.addEventListener('pagehide', () => { if (remembered) saveForm(); });
+  const formNow = () => ({step, auto, cut: [...cut], keep: [...keep], fields: Object.fromEntries(['name', 'common', 'sample', ...Object.keys(DEFAULTS)].map(key => [key, get(key).value])),
+        checks: Object.fromEntries(['sampleon', 'openfolder'].map(key => [key, get(key).checked]))});
   let ready = false;
-  const restored = keep_.load().then(({rows: saved, form}) => {
+  shell.body.inert = true;                            // 되살리는 동안(보통 눈에 띄지 않는다) 적은 것이 옛 값으로 덮이지 않게
+  const restored = Promise.race([keep_.load(), new Promise((_, late) => { win.setTimeout(late, 4000); })]).then(({rows: saved, form}) => {
     if (form) {
       for (const [key, value] of Object.entries(form.fields || {})) get(key).value = value;
       for (const [key, value] of Object.entries(form.checks || {})) get(key).checked = value;
@@ -1104,11 +1174,11 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
       step = ['pics', 'caps', 'train'].includes(form.step) ? form.step : 'pics';
     }
     for (const row of saved) { rows.push(row); drawRow(row); }
-    ready = true;
+    ready = true; kept = JSON.stringify(formNow());
     if (!saved.length && !form) return;
     drawEmpty(); refresh();
     if (rows.some(row => row.wait)) work();
-  }).catch(() => { ready = true; });
+  }).catch(() => { ready = true; }).finally(() => { shell.body.inert = false; });
 
   function open() {
     const already = shell.isOpen();
@@ -1116,7 +1186,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     shell.expand();
     shell.bringIntoView();
     win.addEventListener('resize', shell.bringIntoView);
-    sendShown.hidden = false;
+    drawSend();
     onStateChange();
     autotag();
     if (!already) look();
@@ -1128,7 +1198,7 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
 }
 
 /** 고른 그림과 설정을 이 브라우저에 남긴다. 못 남겨도(비공개 창 · 공간 부족) 창은 그대로 쓸 수 있다. */
-function createKeep(win) {
+function createKeep(win, failed) {
   const nothing = {row() {}, drop() {}, form() {}, load: async () => ({rows: [], form: null})};
   if (!win.indexedDB) return nothing;
   const opened = new Promise((resolve, reject) => {
@@ -1139,10 +1209,27 @@ function createKeep(win) {
   });
   opened.catch(() => {});
   const FIELDS = ['id', 'at', 'name', 'key', 'source', 'file', 'data', 'given', 'raw', 'tags', 'removed', 'missed', 'typed', 'basis', 'error', 'wait'];
-  const write = async (store, act) => { try { act((await opened).transaction(store, 'readwrite').objectStore(store)); } catch (error) { console.warn('LoRA picks not kept', error); } };
+  let told = false;
+  const lost = error => { console.warn('LoRA picks not kept', error); if (!told) { told = true; failed(); } };
+  const write = async (store, act) => {
+    try {
+      const change = (await opened).transaction(store, 'readwrite');
+      change.onabort = () => lost(change.error);      // 공간 부족은 여기로 온다
+      act(change.objectStore(store));
+    } catch (error) { lost(error); }
+  };
   const all = async (store, act) => { const base = await opened; return new Promise((resolve, reject) => { const request = act(base.transaction(store).objectStore(store)); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); };
   return {
-    row: row => { if (!row.gone) write('rows', box => box.put(Object.fromEntries(FIELDS.filter(key => row[key] !== undefined).map(key => [key, row[key]])))); },
+    // 새로 넣은 것이 아니면 아직 있을 때만 고친다 - 다른 탭에서 뺀 그림이 되살아나지 않게
+    row: (row, fresh = false) => {
+      if (row.gone) return;
+      write('rows', box => {
+        const put = () => box.put(Object.fromEntries(FIELDS.filter(key => row[key] !== undefined).map(key => [key, row[key]])));
+        if (fresh) { put(); return; }
+        const had = box.getKey(row.id);
+        had.onsuccess = () => { if (had.result !== undefined) put(); };
+      });
+    },
     drop: row => write('rows', box => box.delete(row.id)),
     form: value => write('form', box => box.put(value, 'form')),
     async load() {

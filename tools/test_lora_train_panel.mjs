@@ -18,12 +18,12 @@ class Element {
 const document = {createElement: () => new Element(), getElementById: () => null, head: new Element()};
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
 const made = (caption, removed = []) => ({caption, removed, basis: 'random'});
-function open(answer) {
+function open(answer, {viewer = null, paired = false, localStorage = null} = {}) {
   const fields = {}, field = key => fields[key] ??= new Element(), body = new Element();
   body.querySelector = selector => field(selector.slice(6, -1));
-  const window = {innerWidth: 1400, innerHeight: 900, URL, addEventListener() {}, setTimeout() {}, clearTimeout() {},
+  const window = {innerWidth: 1400, innerHeight: 900, URL, localStorage, addEventListener() {}, setTimeout() {}, clearTimeout() {},
     fetch: async (url, options) => { const data = await answer(url, options); return {ok: true, json: async () => data, blob: async () => new Blob(['x'])}; }};
-  const panel = createLoraTrainPanel({document, window, createPanel: () => ({el: new Element(), body, isOpen: () => false, open() {}, expand() {}, bringIntoView() {}})});
+  const panel = createLoraTrainPanel({document, window, viewer, paired, createPanel: () => ({el: new Element(), body, isOpen: () => false, open() {}, expand() {}, bringIntoView() {}})});
   field('name').value = 'test';
   return {panel, field,
     add: (...items) => { field('files').files = items.map(item => typeof item === 'string' ? new File(['x'], item) : item); field('files').onchange(); },
@@ -217,6 +217,91 @@ const PLAN = {source: 'engine', comfy: 'C:/engine', gpu: {name: 'GPU', free_mb: 
     field('totrain').onclick(); await tick();
     assert.equal(field('past').hidden, hidden, name);
   }
+}
+{ // [트레이너로 보내기] - 연결돼 있거나 늘 켜 두었으면 창을 닫아도 보인다. 연결을 종료하면 사라진다
+  const stored = {};
+  const make = async (linked, paired) => {
+    const viewer = new Element(), sent = [];
+    const it = open((url, options) => {
+      if (options.method === 'DELETE') { sent.push(url); return {linked: false, local: false, last: 'me@server'}; }
+      if (url.includes('/install/status')) return {install: {state: 'none'}};
+      if (url.includes('/install?')) return {plan: {...PLAN}, install: {state: 'none'}};
+      if (url.endsWith('/caption')) return made('hat');
+      return url.includes('/link') ? {linked, kind: 'ssh', host: 'me@server', id: 'x', status: {}} : {};
+    }, {viewer, paired, localStorage: {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }}});
+    await tick();
+    return {...it, sent, shown: () => !viewer.children[0].hidden, label: () => viewer.children[0].children[0].textContent};
+  };
+  assert.equal((await make(false, false)).shown(), false);
+  const {panel, field, add, sent, shown, label} = await make(true, true);
+  assert.equal(shown(), true);                              // 창을 연 적이 없어도
+  add('a.png', 'b.png'); await tick();
+  assert.equal(label(), '트레이너로 보내기 (2)');
+  field('clear').onclick();
+  assert.equal(label(), '트레이너로 보내기 (0)');
+  panel.open(); await tick();
+  assert.deepEqual([field('unlink').hidden, shown()], [false, true]);
+  await field('unlink').onclick();
+  assert.deepEqual([sent.length, shown(), field('unlink').hidden, field('relink').textContent], [1, false, true, '연결하기']);
+  assert.match(sent[0], /link=x$/);
+  field('relink').onclick();
+  assert.equal(field('address').value, 'me@server');
+  field('sendon').onchange({target: {checked: true}});
+  assert.equal(shown(), true);
+  assert.equal((await make(false, false)).shown(), true);   // 새로고침한 뒤에도
+}
+{ // 메모리를 다시 확인하는 사이 뺀 그림은 보내지 않는다. 모두 뺐으면 시작하지 않는다
+  for (const off of [1, 2]) {
+    const wait = Promise.withResolvers(), sent = [];
+    let asked = 0;
+    const status = free_mb => ({linked: true, kind: 'local', id: 'x', status: {frees: false, gpu: {name: 'GPU', free_mb, total_mb: 24000}}});
+    const {panel, field, add} = open((url, options) => {
+      if (url.includes('/dataset')) { sent.push(url); return {}; }
+      if (url.includes('/start')) { sent.push(JSON.parse(options.body).images); return {job: {name: 'test', state: 'finished', active: false}}; }
+      if (url.endsWith('/link') && options.method === 'POST') return ++asked === 1 ? status(4000) : wait.promise;
+      return url.includes('/link') ? {linked: true} : made('hat');
+    });
+    panel.open(); await tick();
+    add('a.png', 'b.png'); await tick();
+    const going = field('start').onclick(); await tick();
+    for (let i = 0; i < off; i++) field('thumbs').children.find(item => item.className === 'ltr-thumb').children[1].onclick();
+    wait.resolve(status(20000)); await going;
+    assert.equal(sent.filter(row => String(row).includes('.png')).length, 2 - off);
+    assert.equal(sent.at(-1), off === 1 ? 1 : undefined);
+  }
+}
+{ // 중지 확인은 그 학습에만 걸린다. 연결을 바꾸면 처음부터 다시 묻는다
+  let id = 'A';
+  const stopped = [];
+  const {panel, field} = open(url => {
+    if (url.includes('/stop')) { stopped.push(url); return {job: {name: 'job' + id, state: 'stopping', active: true}}; }
+    return url.includes('/link') ? {linked: true, kind: 'url', id, status: {active: {name: 'job' + id, state: 'training', active: true}}} : {};
+  });
+  panel.open(); await tick();
+  field('totrain').onclick();
+  await field('stop').onclick();
+  assert.match(field('stop').textContent, /한 번 더/);
+  id = 'B';
+  field('address').value = 'http://b:1'; await field('link').onclick(); await tick();
+  assert.equal(field('stop').textContent, '학습 중지');
+  await field('stop').onclick();
+  assert.equal(stopped.length, 0);
+  await field('stop').onclick();
+  assert.equal(stopped.length, 1);
+}
+{ // 살펴본 폴더와 다른 폴더로 설치하지 않는다
+  const {panel, field} = open(url => url.includes('/install/status') ? {install: {state: 'none'}} : url.includes('/install?') ? {plan: {...PLAN, missing: []}, install: {state: 'none'}} : {linked: false});
+  panel.open(); await tick();
+  assert.equal(field('install').hidden, false);
+  field('comfy').value = 'D:/ComfyUI'; field('comfy').oninput();
+  assert.equal(field('install').hidden, true);
+  field('comfycheck').onclick(); await tick();
+  assert.equal(field('install').hidden, false);
+}
+{ // 창을 닫아 둔 사이 설치가 실패했으면 까닭을 보여 준다
+  const {panel, field} = open(url => url.includes('/install/status') ? {install: {state: 'failed', stage: 'packages', error: 'pip 실패', log: 'C:/x/install.log'}} : {linked: false});
+  panel.open(); await tick();
+  assert.match(field('insttext').textContent, /pip 실패[\s\S]*install\.log/);
 }
 console.log('ok');
 process.exit(0);

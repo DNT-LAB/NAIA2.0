@@ -884,3 +884,106 @@ def test_a_dropped_look_is_named_but_a_quality_word_is_not():
     pytest.importorskip("pandas")
     from core.lora_trainer import contract
     assert contract.missed(["silver hair", "best quality", "artist:blue eyes", "year 2025", "hair"]) == ["silver hair"]
+
+
+def test_ending_the_link_keeps_the_trainer_and_forgets_the_key(server, home, tmp_path, monkeypatch):
+    # 이 PC 에도 학습기가 있다 - 원격 연결을 끊었다고 그쪽으로 몰래 이어지면 안 된다
+    from core.lora_trainer import local_install, remote
+    monkeypatch.setenv("NAIA_LORA_HOME", str(home))
+    monkeypatch.setattr(remote, "_seen", ("", "", 0.0))
+    url = f"http://127.0.0.1:{server.port}"
+    trainer.link_url(home, url, "secret-key")
+    with pytest.raises(remote.Error) as caught:
+        remote.unlink("someone-else")
+    assert caught.value.code == "link_changed" and trainer.connection(home)
+    now = remote.unlink(trainer.id_of("secret-key"))
+    assert (now["linked"], now["last"], now["local"]) == (False, url, True)
+    assert "secret-key" not in (home / "connection.json").read_text(encoding="utf-8")
+    for ask in (lambda: remote.jobs(""), lambda: remote.unlink("")):
+        with pytest.raises(remote.Error) as caught:
+            ask()
+        assert caught.value.code == "not_linked"
+    assert trainer.who(url) == trainer.id_of("secret-key")          # 학습기는 그대로 돈다
+    trainer.link_url(home, url, "secret-key")
+    assert remote.linked()["linked"] and remote.linked()["last"] == ""
+
+
+def test_a_picture_is_asked_for_only_at_the_linked_trainer(tmp_path, monkeypatch):
+    from core.lora_trainer import remote
+    monkeypatch.setenv("NAIA_LORA_HOME", str(tmp_path))
+    trainer.write_json(tmp_path / "connection.json", {"kind": "url", "url": "http://127.0.0.1:1", "token": "a"})
+    # 전에 닿았던 주소라도 오래됐으면 다시 확인한다. 거기에 그 학습기가 없으면 키를 보내지 않는다
+    monkeypatch.setattr(remote, "_seen", ("http://127.0.0.1:1", "a", time.monotonic() - 60))
+    monkeypatch.setattr(remote.trainer, "alive", lambda url, token: False)
+    opened = []
+    monkeypatch.setattr(remote.urllib.request, "build_opener", lambda *_: opened.append(1))
+
+    def moved():                                          # 깨우는 사이 다른 창이 연결을 바꿨다
+        trainer.write_json(tmp_path / "connection.json", {"kind": "url", "url": "http://127.0.0.1:2", "token": "b"})
+        return {"url": "http://127.0.0.1:1", "id": trainer.id_of("a")}
+    monkeypatch.setattr(remote, "wake", moved)
+    with pytest.raises(remote.Error) as caught:
+        remote.sample("", "job", "x.png")
+    assert caught.value.code == "link_changed" and not opened
+
+
+def test_a_refused_selftest_leaves_no_pictures(monkeypatch):
+    from core.lora_trainer import remote
+    dropped = []
+    monkeypatch.setattr(remote, "send", lambda *_: {})
+    monkeypatch.setattr(remote, "drop", lambda expect, name: dropped.append(name))
+    for code, count in (("busy", 1), ("unreachable", 1)):          # 답만 못 받았으면 시작됐을 수 있다 - 지우지 않는다
+        monkeypatch.setattr(remote, "start", lambda *_: (_ for _ in ()).throw(remote.Error(code, "x")))
+        with pytest.raises(remote.Error):
+            remote.selftest("")
+        assert len(dropped) == count
+
+
+def test_a_quiet_installer_that_still_holds_the_lock_is_running(pc):
+    # PC 가 잠들었다 깨면 기록은 오래됐지만 설치는 이어진다
+    pc.folder.mkdir(parents=True)
+    trainer.write_json(pc.folder / "state.json", {"state": "running", "stage": "models", "beat": time.time() - 3600})
+    pc.remote.home().mkdir(parents=True, exist_ok=True)
+    with trainer.locked(pc.remote.home() / "setup.lock", 0, "x"):
+        assert pc.install.status(pc.context)["state"] == "running"
+        assert pc.install.cancel(pc.context)["state"] == "running" and (pc.folder / "cancel").exists()
+    assert pc.install.status(pc.context)["state"] == "lost"
+
+
+def test_a_half_downloaded_model_needs_only_the_rest(tmp_path):
+    key = next(iter(trainer.MODELS))
+    spec = trainer.MODELS[key]
+    assert trainer.left_bytes([key], tmp_path) == spec["size"]
+    partial = tmp_path / "models" / spec["dir"] / (spec["file"] + ".partial")
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"x" * 1000)
+    assert trainer.left_bytes([key], tmp_path) == spec["size"] - 1000
+
+
+def test_setup_keeps_the_key_and_hears_a_late_cancel(tmp_path, monkeypatch):
+    home, folder = tmp_path / "home", tmp_path / "progress"
+    fake_setup(monkeypatch, tmp_path)
+    home.mkdir()
+    trainer.write_json(home / "trainer.json", {"token": "kept", "verified": True})
+    trainer.write_json(home / "connection.json", {"kind": "none", "address": "u@h"})
+    monkeypatch.setattr(trainer, "verify", lambda config: (folder / "cancel").touch())
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.setup_reported(progress_options(folder), home)
+    assert caught.value.code == "canceled" and "python" not in trainer.read_json(home / "trainer.json")
+    (folder / "cancel").unlink()
+    monkeypatch.setattr(trainer, "verify", lambda config: None)
+    trainer.setup_reported(progress_options(folder), home)          # 앞서 읽은 saved 에는 키가 없다(다른 설치가 그새 적었다)
+    assert trainer.read_json(home / "trainer.json")["token"] == "kept"
+    assert trainer.connection(home)["kind"] == "local"              # 연결을 종료했더라도 새로 설치하면 이어진다
+
+
+def test_missing_scripts_of_an_old_setup_are_downloaded_again(tmp_path):
+    from types import SimpleNamespace
+    home, mine = tmp_path / "home", tmp_path / "mine"
+    mine.mkdir()
+    home.mkdir()
+    trainer.write_json(home / "trainer.json", {"own_env": True, "sd_scripts": str(mine), "python": sys.executable})
+    options = SimpleNamespace(comfy=None, python=None, models=None, loras=None, sd_scripts=None, comfy_url=None)
+    assert trainer.resolve(options, home)["own_env"] is False
+    (mine / trainer.SCRIPT).write_text("", encoding="utf-8")
+    assert trainer.resolve(options, home)["own_env"] is True

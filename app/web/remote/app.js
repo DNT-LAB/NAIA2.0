@@ -13528,8 +13528,25 @@ function openLoraTrainTool() {
     loraTrainPanel.toggle();
     return;
   }
-  if (loraTrainPanelLoading) return;
-  loraTrainPanelLoading = import('./js/features/loraTrainPanel.mjs?v=20261229-steps')
+  loadLoraTrainPanel().then(panel => panel.open()).catch(error => {
+    console.error('Failed to open LoRA training panel', error);
+    showToast('LoRA 학습 창을 열지 못했습니다', 'error');
+  });
+}
+// 학습기에 연결돼 있거나 [트레이너로 보내기 버튼 활성화] 를 켜 두었으면, 창을 열지 않아도 결과 화면에 단추가 있어야 한다(사용자 지정 2026-12-29)
+async function showLoraTrainSender() {
+  try {
+    const on = localStorage.getItem('naia-lora-train-send') === '1';
+    const response = await fetch('/api/lora-train/link', {cache: 'no-store'});      // 다른 기기에서 연 화면은 403 - 학습 창을 쓸 수 없다
+    if (!response.ok) return;
+    const {linked} = await response.json();
+    if (on || linked) await loadLoraTrainPanel(linked);
+  } catch (error) { console.warn('LoRA training button not shown', error); }
+}
+window.setTimeout(showLoraTrainSender, 2500);
+function loadLoraTrainPanel(paired = false) {
+  if (loraTrainPanel) return Promise.resolve(loraTrainPanel);
+  loraTrainPanelLoading ??= import('./js/features/loraTrainPanel.mjs?v=20261229-send')
     .then(({createLoraTrainPanel}) => {
       loraTrainPanel = createLoraTrainPanel({
         document,
@@ -13538,17 +13555,15 @@ function openLoraTrainTool() {
         openUrl: openUrlInSystemBrowser,
         viewer: document.getElementById('resultViewer'),
         shownPicture: () => resultHistory?.shownPicture || null,
+        paired,
         openEngine: () => { openApiPopup(); switchSetupTab('anima'); },
         pickHistory: () => { if (!outputSearchWindow) { openOutputSearch('all'); return; } outputSearchWindow.open('all'); syncLoraTrainSender(); },
         onStateChange: () => { if (moduleLauncherControl) moduleLauncherControl.updateState(); syncLoraTrainSender(); },
       });
-      return loraTrainPanel.open();
-    })
-    .catch(error => {
-      console.error('Failed to open LoRA training panel', error);
-      showToast('LoRA 학습 창을 열지 못했습니다', 'error');
+      return loraTrainPanel;
     })
     .finally(() => { loraTrainPanelLoading = null; });
+  return loraTrainPanelLoading;
 }
 
 // [자동화 / 고급 기능] > [아티스트 태그 관리](사용자 지시 2026-11-11) - 메인 프롬프트의 작가를 부른 그때 한 번 타일로 보여 준다.

@@ -3155,7 +3155,7 @@ import('./js/features/webuiLoraPanel.mjs?v=20261228-previews')
 let animaLoraPanel = null;
 let comfyuiLoraPanel = null;   // 외부 ComfyUI 의 LoRA(12-22) - 같은 창, 다른 목록
 // 카드 -> 적용 순서 끌어다 놓기(09-30)는 리모컨 · 그룹 창과 **같은** 끌기 중개자다 - 주소(쿼리까지)가 같아야 한 인스턴스다.
-Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261227-words3'),
+Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261229-epochs'),
   import('./js/features/dragBroker.mjs?v=20260919-strip')])
   .then(([{createAnimaLoraPanel, comfyuiLoraSource}, {dragBrokerFor}]) => {
     animaLoraPanel = createAnimaLoraPanel({
@@ -3174,6 +3174,7 @@ Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261227-words3'),
       document, window, broker: dragBrokerFor(document, window), source: comfyuiLoraSource,
       getTarget: comfyuiLoraTarget,
       onStateChange: () => moduleLauncherControl?.updateState(),
+      onWords: () => tagAssist?.refreshLoraRows?.(),
       zoom: {
         show: (target, info, anchorRect) => remoteController?.showZoomBeside?.(target, info, anchorRect),
         hide: () => remoteController?.hideZoom?.(),
@@ -17472,7 +17473,7 @@ paintTouchPlacementSetting();
 import('./js/features/refHoverCard.mjs?v=20261125-refhover')
   .then(({createRefHoverCard}) => createRefHoverCard({document, window, fetchFn: window.fetch.bind(window), escHtml}))
   .catch(error => console.warn('[refHoverCard] load failed', error));
-const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261227-lora')
+const tagAssistReady = import('./js/features/tagAssist.mjs?v=20261229-epochs')
   .then(({createTagAssistController}) => {
     tagAssist = createTagAssistController({
       document,

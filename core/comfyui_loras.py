@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from core.anima_engine.prompt_loras import (STRENGTH_MAX, STRENGTH_MIN, PromptLoraError, extract_prompt_loras,
-                                            merge_prompt_loras, place_prompt_loras, token_words, words_of)
+                                            last_epoch, merge_prompt_loras, place_prompt_loras, token_words, words_of)
 from core.comfyui_lora_catalog import fetch_list, forget_list, fresh_list, missing_names, normalize_url, split_epoch
 
 PARAM_KEY = "comfyui_loras"
@@ -29,9 +29,10 @@ KEYWORDS_KEY = "_comfyui_lora_keywords"      # 큐에 넣는 순간의 {예약�
 APPLIED_KEY = "_comfyui_lora_applied"        # 실제로 건 [{name, strength}]
 USED_KEY = "_comfyui_lora_used"              # 이 시도에서 프롬프트의 이름이 가리킨 파일 {적힌 이름: 파일}
 PINNED_KEY = "_comfyui_lora_pinned"          # 히스토리의 [그대로 다시] - 그 그림의 예약어 표를 쓴다(지금 표가 아니라)
+LIVE_KEY = "_comfyui_lora_live"              # 예약어 표가 지금 것이다 - 예약어는 그 학습의 마지막 에폭을 건다([그대로 다시] 는 그때의 파일)
 OFF_KEY = "_comfyui_lora_off"                # 체크포인트로 보낸 요청의 자동 전환(EPS -> ANIMA) - 목록 · 예약어를 싣지 않았다
 TARGET_KEY = "comfyui_lora_target"           # 화면에 주는 custom_target 의 답(요청에는 남기지 않는다)
-REQUEST_KEYS = (PARAM_KEY, KEYWORDS_KEY, APPLIED_KEY, USED_KEY, PINNED_KEY, OFF_KEY, TARGET_KEY)
+REQUEST_KEYS = (PARAM_KEY, KEYWORDS_KEY, APPLIED_KEY, USED_KEY, PINNED_KEY, LIVE_KEY, OFF_KEY, TARGET_KEY)
 MAX_CHAIN = 32
 STORE_NAME = "comfyui_loras.json"
 THUMB_DIR = "comfyui_lora_thumbs"
@@ -322,6 +323,7 @@ def snapshot_request(context: Any, params: dict[str, Any], *, managed: bool) -> 
     params.pop(APPLIED_KEY, None)
     params.pop(USED_KEY, None)
     params.pop(OFF_KEY, None)
+    params.pop(LIVE_KEY, None)
     params.pop(TARGET_KEY, None)               # 요청은 화면용 값(generation_param_schema_payload)에서 만들어진다
     pinned, table = params.pop(PINNED_KEY, None), params.pop(KEYWORDS_KEY, None)
     chain = normalize_chain(params.pop(PARAM_KEY, None))
@@ -337,6 +339,7 @@ def snapshot_request(context: Any, params: dict[str, Any], *, managed: bool) -> 
     keywords = load_keywords(context) if callable(getattr(context, "_save_path", None)) else {}
     if keywords:
         params[KEYWORDS_KEY] = {word.casefold(): name for name, word in keywords.items()}
+        params[LIVE_KEY] = True
 
 
 def in_use(params: dict[str, Any]) -> bool:
@@ -354,21 +357,27 @@ def in_use(params: dict[str, Any]) -> bool:
 def keep_used_keywords(params: dict[str, Any]) -> None:
     """그림이 나왔다 - 표에서 이 그림이 쓴 이름만 남긴다(파일 이름으로 부른 것도). [그대로 다시] 가 그때의 LoRA 를 찾는 데 쓴다."""
     params.pop(KEYWORDS_KEY, None)
+    params.pop(LIVE_KEY, None)
     used = params.pop(USED_KEY, None)
     if used:
         params[KEYWORDS_KEY] = used
 
 
-def _read_prompt(text: Any, keywords: dict[str, str], server_url: str) -> tuple[str, list, dict[str, str]]:
+def _read_prompt(text: Any, keywords: dict[str, str], server_url: str, live: bool = False) -> tuple[str, list, dict[str, str]]:
     """-> (표기를 뺀 글, [(파일, 강도, 표기)], {적힌 이름: 파일}). 방금(1분 안) 받은 목록에서 찾고, 없는 이름이면 한 번 다시 묻는다."""
     if not token_words(text):
         return text, [], {}
+    def read(rows: list[dict[str, Any]]) -> tuple[str, list]:
+        names = [row["name"] for row in rows]
+        # 예약어는 학습에 붙는다 - 붙인 뒤에 더 나온 에폭이 있으면 그것이다(자동완성이 보이는 에폭과 같다)
+        return extract_prompt_loras(text, {word: last_epoch(name, names) for word, name in keywords.items()} if live else keywords, names)
+
     try:
-        clean, found = extract_prompt_loras(text, keywords, [row["name"] for row in fresh_list(server_url)])
+        clean, found = read(fresh_list(server_url))
     except PromptLoraError as exc:
         if exc.code != "LORA_KEYWORD_NOT_FOUND":
             raise
-        clean, found = extract_prompt_loras(text, keywords, [row["name"] for row in fetch_list(server_url)])
+        clean, found = read(fetch_list(server_url))
     return clean, found, words_of(text, found)
 
 
@@ -395,12 +404,13 @@ def prepare_request(params: dict[str, Any], server_url: str) -> dict[str, Any] |
         return None
     chain = normalize_chain(params.get(PARAM_KEY))
     try:
-        text, found, used = _read_prompt(params.get("input"), params.get(KEYWORDS_KEY) or {}, server_url)
+        text, found, used = _read_prompt(params.get("input"), params.get(KEYWORDS_KEY) or {}, server_url,
+                                         live=bool(params.get(LIVE_KEY)))
     except PromptLoraError as exc:
         raise ComfyLoraError(exc.code, exc.message) from None
     if found:
         params[USED_KEY] = used
-        chain = merge_prompt_loras(*place_prompt_loras(chain, found, used))
+        chain = merge_prompt_loras(*place_prompt_loras(chain, found))
     loras = [{"name": item["name"], "strength": float(item["strength"])} for item in chain if item["enabled"]]
     if len(loras) > MAX_CHAIN:
         raise ComfyLoraError("PARAM_OUT_OF_RANGE", f"LoRA 는 {MAX_CHAIN}개까지 걸 수 있습니다.")

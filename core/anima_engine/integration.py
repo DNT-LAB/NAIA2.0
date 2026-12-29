@@ -8,7 +8,7 @@ from pathlib import Path
 from .manifest import MANAGED_CREDENTIAL, MODELS
 from .profile import SAMPLERS, SCHEDULERS, SLOTS, compile_graph, resolve_sampling, validate_request_slots
 from .runtime import INSTALLING, REGISTRY_LOCK, ManagedEngineError, get_runtime
-from .prompt_loras import PromptLoraError, extract_prompt_loras, merge_prompt_loras, place_prompt_loras, words_of
+from .prompt_loras import PromptLoraError, extract_prompt_loras, merge_prompt_loras, place_prompt_loras
 from .settings import load_settings, lora_catalog, lora_keyword_map, quick_receipt, unet_catalog, verified_hash
 
 
@@ -96,11 +96,10 @@ def prepare_managed_request(context, params):
         queued = params.get("_anima_lora_keywords")
         keywords = queued if isinstance(queued, dict) else lora_keyword_map(settings)
         text, prompt_loras = extract_prompt_loras(params.get("input"), keywords, catalog)
-        words = words_of(params.get("input"), prompt_loras)
     except PromptLoraError as exc:
         raise ManagedEngineError(exc.code, exc.message, exc.token) from None
     # 관리형의 예약어는 파일 하나에 붙는다 - 창에서 다른 에폭을 켜 두었어도 그 파일이다
-    chain = merge_prompt_loras(*place_prompt_loras(chain, prompt_loras, words, fixed=keywords))
+    chain = merge_prompt_loras(*place_prompt_loras(chain, prompt_loras))
     for item in chain:
         if not item.get("enabled", True):
             continue

@@ -70,7 +70,8 @@ export function canSelectAutocompleteRow(row, {manual = false} = {}) {
 
 // LoRA 부르기 - `<lora:` 와 `lora:` 어느 쪽으로 쳐도 같은 후보가 뜨고, 고르면 `<lora:이름:강도>` 가 된다(사용자 결정 12-27).
 // 서버는 core/anima_engine/prompt_loras.py 가 읽고(COMFYUI · ANIMA), WEBUI 는 Forge 가 읽는다. 목록은 LoRA 창이 준다
-// ({rows: [{word, label, title, keyword, folder, weight, note, search, variant}], note}) - LoRA 를 걸 수 없는 상태면 null.
+// ({rows: [{word, label, title, keyword, folder, weight, note, search, variant, epochs, epoch, training}], note}) - LoRA 를 걸 수 없는
+// 상태면 null. epochs = 에폭이 여럿인 학습의 대표 줄 {count, last(모르면 0), training(에폭 앞에 적을 이름)} · epoch = 에폭 파일의 번호.
 const LORA_ROWS_MAX = 60;
 
 // 캐럿이 있는 LoRA 표기. stage 1 = `<` ~ `<lora`(여는 중) · 2 = 이름을 치는 중 · 0 = 강도 위(후보를 닫는다). 없으면 null.
@@ -127,6 +128,27 @@ function loraWeight(raw) {
   return short.includes('e') ? text : short;       // 1e-7 은 서버가 읽지 않는 표기다
 }
 
+// `학습 이름-` 까지 쳤다 - 그 학습의 에폭을 최근 것부터. 번호는 짧게(`-12`) 쳐도 되고, 다 맞는 것이 먼저다.
+// 마지막 파일은 번호 없는 이름으로 적힌다(서버가 그 이름을 마지막 에폭으로 읽는다).
+export function loraEpochRows(query, words) {
+  const typed = /^(.+)-(\d{0,6})$/.exec(String(query || '').trim().toLowerCase().replace(/\\/g, '/'));
+  if (!typed) return [];
+  const list = Array.isArray(words?.rows) ? words.rows : [];
+  const digits = typed[2];
+  const leads = list.filter(row => row.epochs && [row.epochs.training, row.keyword, row.label]
+    .some(name => name && String(name).replace(/\\/g, '/').toLowerCase() === typed[1]));
+  const fits = epoch => !digits || (epoch > 0 && (String(epoch).startsWith(digits) || String(epoch).padStart(6, '0').startsWith(digits)));
+  return leads.flatMap(lead => {
+    const files = list.filter(row => row.variant && row.training === lead.epochs.training && row.name !== lead.name);
+    const last = {...lead, word: lead.epochs.training, epoch: lead.epochs.last, isLast: true};
+    const found = [last, ...files.sort((a, b) => b.epoch - a.epoch)].filter(row => fits(row.epoch));
+    const same = row => Number(Boolean(digits) && row.epoch === Number(digits));
+    return found.sort((a, b) => same(b) - same(a)).map(row => ({tag: row.word, _wc_type: 'lora_keyword', cat: '',
+      label: row.epoch ? `e${row.epoch}` : '마지막 에폭', group: leads.length > 1 ? (lead.folder || lead.label) : '',
+      desc: row.isLast && row.epoch ? '마지막' : '', weight: row.weight, epochOf: lead.label}));
+  });
+}
+
 // 예약어가 같은 것 > 이름이 같은 것 > 앞부분이 같은 것 > 들어 있는 것 > 제목 · 폴더 · 트리거에 든 것. 에폭 파일(variant)은 학습 이름으로 못 찾을
 // 때만 나온다(`redt100_v10-0`) - 처음부터 다 늘어놓으면 같은 학습이 목록을 채운다.
 export function loraRows(query, words) {
@@ -146,12 +168,17 @@ export function loraRows(query, words) {
     .map(row => ({row, r: rank(row)})).filter(x => x.r >= 0)
     .sort((a, b) => a.r - b.r || String(a.row.label).localeCompare(String(b.row.label), undefined, {numeric: true}));
   let hits = found(false);
-  if (!hits.length) hits = found(true);
-  else if (q) hits = [...hits.filter(x => x.r === 0), ...found(true).filter(x => x.r === 1), ...hits.filter(x => x.r > 0)];   // 에폭까지 다 적었으면 그 파일(예약어 다음)
-  return hits.slice(0, LORA_ROWS_MAX).map(({row}) => ({tag: row.word, _wc_type: 'lora_keyword', cat: '', label: row.label,
+  const epochs = loraEpochRows(query, words);
+  const show = ({row}) => ({tag: row.word, _wc_type: 'lora_keyword', cat: '', label: row.label,
     group: [row.keyword ? `예약어 ${row.keyword}` : '', row.title && row.title !== row.label ? row.title : '', row.folder]
       .filter(Boolean).join(' · '),
-    desc: row.note || '', weight: row.weight}));
+    desc: row.note || '', weight: row.weight, ...(row.epochs ? {epochs: row.epochs} : {})});
+  if (epochs.length) {
+    return [...hits.filter(x => x.r === 0).map(show), ...epochs, ...hits.filter(x => x.r > 0).map(show)].slice(0, LORA_ROWS_MAX);
+  }
+  if (!hits.length) hits = found(true);
+  else if (q) hits = [...hits.filter(x => x.r === 0), ...found(true).filter(x => x.r === 1), ...hits.filter(x => x.r > 0)];   // 에폭까지 다 적었으면 그 파일(예약어 다음)
+  return hits.slice(0, LORA_ROWS_MAX).map(show);
 }
 
 // 이미 적어 둔 강도가 있으면 그것을, 없으면 LoRA 창의 값(창에서 켜지 않았으면 1)을 쓴다
@@ -2295,6 +2322,46 @@ export function createTagAssistController({
     }
   }
 
+  // ---- LoRA 에폭 고르기(사용자 결정 12-29) - 후보의 오른쪽 칸 · → 로 열고 ← · [뒤로] 로 돌아간다 ----
+  let loraEpochKey = '';             // 에폭 목록을 열거나 닫은 방향키 - 아직 누르고 있다
+  let loraEpochFrom = null;          // {typed: 열면서 적은 글, query: 그 전에 치던 글}
+
+  /** 캐럿이 있는 LoRA 의 이름만 바꾼다 - 뒤에 적어 둔 강도 · 닫는 꺾쇠는 그대로. 캐럿이 이름의 끝이 아니면 false(atEnd). */
+  function retypeLoraName(target, name, {atEnd = false} = {}) {
+    if (isImeComposing(target) || target.selectionStart !== target.selectionEnd) return false;
+    const pos = target.selectionStart, token = loraTokenAt(target.value, pos);
+    if (token?.stage !== 2 || `<lora:${token.query}` !== lastAcQuery) return false;
+    const rest = target.value.slice(pos, token.end), stop = rest.search(/\s*[:>]/);
+    const end = pos + (stop < 0 ? rest.length : stop);
+    if (atEnd && end !== pos) return false;
+    const raw = target.value.slice(token.start, end);
+    swapToken(target, {raw, stripped: raw, start: token.start, end, coreStart: 0, coreEnd: raw.length}, `<lora:${name}`);
+    scheduleAutocomplete({force: true, target});
+    return true;
+  }
+
+  function openLoraEpochs(index, options) {
+    const row = acResults[index];
+    const training = row?._wc_type === 'lora_keyword' && row.epochs?.training;
+    if (!training) return false;
+    const query = String(lastAcQuery).slice('<lora:'.length);
+    if (!retypeLoraName(acTarget || promptEdit, `${training}-`, options)) return false;
+    loraEpochFrom = {typed: `${training}-`, query};
+    return true;
+  }
+
+  function closeLoraEpochs(options) {
+    if (!acResults.some(row => row.epochOf)) return false;
+    const query = String(lastAcQuery).slice('<lora:'.length);
+    const back = loraEpochFrom?.typed === query ? loraEpochFrom.query : query.replace(/-\d*$/, '');
+    const title = acResults.find(row => row.epochOf).epochOf;
+    if (!retypeLoraName(acTarget || promptEdit, back, options)) return false;
+    loraEpochFrom = null;
+    const at = acResults.findIndex(row => row.epochs && row.label === title);      // 보던 LoRA 에 그대로
+    if (at >= 0) { acSel = at; renderAutocomplete(); }
+    return true;
+  }
+
   const isLoraRow = row => String(row?._wc_type || '').startsWith('lora_');
 
   /** LoRA 목록이 새로 왔다(WEBUI) - LoRA 후보가 떠 있으면 다시 그린다. 고르던 줄은 그대로 둔다. */
@@ -3313,6 +3380,11 @@ export function createTagAssistController({
         + `<span class="tag-ac-dockinfo-count">${escHtml(fmtCount(dockRow.count || 0))}</span>`
         + `<span class="tag-ac-dockinfo-desc">${escHtml(dockRow.desc)}</span></div>` + html;
     }
+    const epochRow = acResults.find(r => r.epochOf);
+    if (epochRow) {
+      html = '<div class="tag-ac-epoch-head"><button type="button" data-lora-back>‹ 뒤로</button>'
+        + `<span>${escHtml(epochRow.epochOf)}</span></div>` + html;
+    }
     acResults.forEach((r, i) => {
       const sel = i === acSel ? ' selected' : '';
       const wcType = r._wc_type;
@@ -3334,13 +3406,16 @@ export function createTagAssistController({
       html += `<div class="tag-ac-item${itemClass}${sel}${r._rowClass || ''}" data-idx="${i}"${autocompleteInfoAttrs(r, hoverTitle)}>` +
         `<span class="tag-ac-tag"${tagColor}>${escHtml(displayTag)}</span>` +
         `<span class="tag-ac-group">${escHtml(r.group || '')}</span>` +
-        `<span class="tag-ac-count">${escHtml(metaText)}</span>` +
+        `<span class="tag-ac-count">${escHtml(metaText)}${r.epochs ? loraEpochChip(r) : ''}</span>` +
         (chunkMode && inlinePreview ? `<span class="chunk-ac-inline-preview">${escHtml(inlinePreview)}</span>` : '') +
         '</div>';
     });
     html += chunkMode
       ? `</div><div class="chunk-ac-preview">${chunkPreviewHtml(acResults[Math.max(0, acSel)] || acResults[0])}</div></div>`
       : '</div>';
+    if (epochRow || acResults.some(r => r.epochs)) {
+      html += `<div class="tag-ac-epoch-foot">${epochRow ? 'Enter 넣기 · ← 뒤로' : 'Enter 마지막 에폭 · → 에폭 고르기'}</div>`;
+    }
     const moreQuery = String(lastAcQuery || '').replace(/^(?:artist:|character:|copyright:|@)\s*/i, '').trim();
     const showMore = typeof openTagSearch === 'function' && moreQuery
       && !isAutocompleteControlQuery(lastAcQuery, true)
@@ -3370,6 +3445,16 @@ export function createTagAssistController({
         void openTagSearch(moreQuery);
       });
     }
+    const back = tagTooltip.querySelector('[data-lora-back]');
+    if (back) {
+      back.addEventListener('mousedown', e => e.preventDefault());         // 입력 칸의 포커스를 지킨다
+      back.addEventListener('click', () => closeLoraEpochs());
+    }
+    tagTooltip.querySelectorAll('[data-lora-epochs]').forEach(chip => chip.addEventListener('mousedown', e => {
+      e.preventDefault();
+      e.stopPropagation();                                                 // 줄을 고르는 것(마지막 에폭 넣기)이 아니다
+      openLoraEpochs(Number(chip.dataset.loraEpochs));
+    }));
     tagTooltip.classList.add('open', 'ac-mode');
     tagTooltip.classList.remove('preset-event-mode', 'preset-event-observed-mode', 'preset-event-staged-mode', 'preset-event-expression-mode');
     tagTooltip.classList.toggle('chunk-ac-mode', chunkMode);
@@ -3394,6 +3479,12 @@ export function createTagAssistController({
         selectAutocomplete(+el.dataset.idx, {manual: true});
       });
     });
+  }
+
+  function loraEpochChip(row) {
+    const {count, last} = row.epochs;
+    return `<span class="tag-ac-epochs" data-lora-epochs="${acResults.indexOf(row)}" title="에폭을 고릅니다.">${
+      last ? `e${last}` : '마지막'} · ${count}개 ›</span>`;
   }
 
   function canSelectAutocomplete(row, {manual = false} = {}) {
@@ -4308,6 +4399,7 @@ export function createTagAssistController({
     textarea.addEventListener('keyup', e => {
       if (imeState.composing || e.isComposing || e.keyCode === 229) return;
       if (acMode && acResults.length && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
+      if (loraEpochKey === e.key) { loraEpochKey = ''; return; }        // 방금 연 에폭 목록을 떼는 키가 닫지 않게
       if (['ArrowLeft','ArrowRight','Home','End','ArrowUp','ArrowDown','PageUp','PageDown'].includes(e.key)) {
         if (acMode) hideAutocomplete();
         if (openPresetAutocompleteAtCursor(textarea)) return;
@@ -4352,6 +4444,7 @@ export function createTagAssistController({
       }, 200);
     });
     textarea.addEventListener('keydown', e => {
+      loraEpochKey = '';
       if (imeState.composing || e.isComposing || e.keyCode === 229) return;
       if (textarea === promptEdit && maybeOpenSlashEntryOnKey(textarea, e)) return;
       if (!acMode || !acResults.length) return;
@@ -4391,6 +4484,11 @@ export function createTagAssistController({
         e.preventDefault();
         moveAutocompleteSelection(-1);
         renderAutocomplete();
+      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // 이름의 끝에서만 - 그 밖에는 캐럿을 옮기는 키다. 번호를 치던 중(`-12`)의 ← 도 캐럿이다
+        const opened = e.key === 'ArrowRight' ? openLoraEpochs(acSel, {atEnd: true})
+          : String(lastAcQuery).endsWith('-') && closeLoraEpochs({atEnd: true});
+        if (opened) { e.preventDefault(); loraEpochKey = e.key; }
       } else if ((e.key === 'Enter' || e.key === 'Tab') && acSel >= 0) {
         e.preventDefault();
         e.stopPropagation();

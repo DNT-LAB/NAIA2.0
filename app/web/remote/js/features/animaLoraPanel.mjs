@@ -285,7 +285,7 @@ const STYLE = `
 `;
 
 export function createAnimaLoraPanel({ document, window: win = window, fetch: fetchFn = win.fetch.bind(win),
-  onOpenSetup = () => {}, onStateChange = () => {}, zoom = {}, broker = null, source = MANAGED_SOURCE,
+  onOpenSetup = () => {}, onStateChange = () => {}, onWords = () => {}, zoom = {}, broker = null, source = MANAGED_SOURCE,
   // 외부 전용 - 지금 이 목록이 걸리는가 · 어느 모델 · 서버인가: {applies, model, server}
   getTarget = () => ({ applies: true, model: '', server: '' }),
   // 떠 있는 창 공장 - node 시험은 가짜 껍데기를 넣는다(진짜 창은 진짜 DOM 이 필요하다)
@@ -429,6 +429,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
       }
     } catch (_) { /* 못 읽었다 - 종류를 적지 않을 뿐이다 */ }
     metaBusy = false;
+    onWords();                       // 떠 있는 자동완성이 마지막 에폭의 번호를 얻는다
     if (!isOpen()) { paintOutside(); return; }
     // 남은 것이 있으면 이 그리기가 이어서 묻는다. 적용 순서의 '마지막' 도 에폭 수를 얻는다 - 저장 중이거나 에폭 칸을
     // 펼쳐 둔 동안은 목록만 그린다(펼친 칸이 닫힌다).
@@ -1034,21 +1035,28 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
     const rowOf = (item, key, path, at, extra) => {
       const strength = at && at.enabled !== false ? Number(shownStrength(at)) : NaN;
       const weight = Number.isFinite(strength) ? Number(strength.toFixed(4)) : 1;
-      return { word: wordFor(path, key, item.name), label: tailOf(path), title: library ? library.titleOf(item) : baseName(item.name), name: item.name, folder: folderOf(item.name),
+      const shared = tails.get(tailOf(training(key)).toLowerCase()) > 1;           // 폴더는 같은 이름이 여럿일 때만 가르는 말이다
+      return { word: wordFor(path, key, item.name), label: tailOf(path), title: library ? library.titleOf(item) : baseName(item.name), name: item.name, folder: shared ? folderOf(item.name) : '',
         search: item.triggers || [], weight, note: Number.isFinite(strength) ? `창에서 ${fmtStrength(weight)}` : '', ...extra };
     };
-    const rows = [];
+    const rows = [], unread = [];
     for (const [key, members] of cards) {
       const lead = members.slice().sort((a, b) => (b.epoch ?? Infinity) - (a.epoch ?? Infinity))[0];     // 마지막 파일
       const keyword = members.find(item => item.keyword)?.keyword || '';
-      // 창의 그 학습 자리 - 다른 에폭을 켜 두었어도 그 강도다(서버가 그 자리에 건다)
+      // 창의 그 학습 자리 - 다른 에폭을 켜 두었어도 그 강도다(서버가 그 자리를 이 파일로 바꿔 건다)
       const seat = seats.get(training(key).toLowerCase());
       const row = rowOf(lead, key, key, inChain.get(lead.name) || seat, { keyword });
+      if (members.length > 1) {
+        // 마지막 파일의 이름에는 번호가 없다 - 파일이 적어 둔 것(meta)이고, 아직 모르면 0
+        row.epochs = { count: members.length, last: lead.epoch ?? (Number(lead.meta?.epoch) || 0), training: row.word };
+        if (source.external && lead.epoch == null && !lead.meta) unread.push(lead.name);
+      }
       rows.push(keyword ? { ...row, word: keyword } : row);
       if (members.length < 2) continue;
       members.filter(item => item.epoch != null).forEach(item => rows.push(
-        rowOf(item, key, pathOf(item.name), inChain.get(item.name) || seat, { keyword: '', variant: true })));
+        rowOf(item, key, pathOf(item.name), inChain.get(item.name) || seat, { keyword: '', variant: true, epoch: item.epoch, training: row.word })));
     }
+    if (unread.length) void readMeta(unread);          // 목록은 기다리지 않는다 - 읽으면 onWords 로 다시 그린다
     return { rows, note: rows.length ? '' : (source.external && !reachable && error) || 'LoRA 파일이 없습니다. LoRA 창에서 확인해 주세요.' };
   }
 

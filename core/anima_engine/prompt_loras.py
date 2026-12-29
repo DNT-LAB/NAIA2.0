@@ -11,6 +11,7 @@
   추측하지 않고 '묶음 밖에 따로' 라는 이유와 함께 멈춘다(Codex 09-30).
 - 창의 체인(적용 순서)에 이미 있으면 그 자리에서 강도만 이 값으로(꺼져 있어도 이 생성에서는 켠다), 없으면 체인 뒤에
   프롬프트 순서대로 붙는다. 같은 LoRA 가 프롬프트에 두 번이면 뒤의 것.
+- 에폭(`이름-000004`)을 적지 않으면 늘 그 학습의 마지막 파일이다 - 창에서 다른 에폭을 골라 두었어도(사용자 결정 12-29).
 - 엔진에 가는 글에서는 토큰(과 이웃 쉼표)을 뺀다. 요청의 원문(`input`)은 그대로 둔다 - 기록 · 다시 쓰기 · 재시도가
   같은 LoRA 를 다시 켠다.
 - 읽지 못한 표기 · 없는 예약어 · 범위 밖 강도(-2 ~ 2)는 조용히 넘기지 않고 이유를 들어 생성을 멈춘다.
@@ -210,32 +211,26 @@ def _remove_angle(text: str, start: int, end: int) -> str:
     return head.rstrip(" \t") + (" " if apart else "") + tail.lstrip(" \t")
 
 
-def same_training(chain: list[dict], name: str) -> str:
-    """창에서 그 학습의 다른 에폭을 골라 두었으면 그 에폭을 켠다."""
-    if any(item["name"] == name for item in chain):
-        return name
+def last_epoch(name: str, names) -> str:
+    """그 학습의 마지막 파일(에폭 표시가 없는 최종 파일이 있으면 그것). 목록에 없는 학습이면 그대로."""
     key = split_epoch(name)[0]
-    return next((item["name"] for item in chain if split_epoch(item["name"])[0] == key), name)
+    epochs = {split_epoch(other)[1]: other for other in names if split_epoch(other)[0] == key}
+    return name if not epochs else epochs.get(None) or epochs[max(epochs)]
 
 
-def place_prompt_loras(chain: list[dict], found: list, words: dict[str, str], fixed=()) -> tuple[list[dict], list]:
-    """창의 목록과 맞춘다. 에폭을 적지 않았으면 창에서 고른 에폭을, 적었으면(`이름-000004`) 창의 그 학습 자리를 그 에폭으로
-    바꿔 쓴다 - 같은 학습을 두 번 걸지 않는다. words = {적힌 이름: 파일} · fixed = 창의 에폭을 따르지 않고 적힌 파일 그대로 거는 이름(파일에 붙은 예약어)."""
-    keep = {name for word, name in words.items() if word in fixed}
-    named = {name for word, name in words.items() if split_epoch(word)[1] is not None and split_epoch(name)[1] is not None}
-    chain, placed, taken = [dict(item) for item in chain], [], set()
-    for name, strength, token in found:
-        if name not in named and name not in keep:
-            name = same_training(chain, name)
-        elif not any(item["name"] == name for item in chain):
+def place_prompt_loras(chain: list[dict], found: list) -> tuple[list[dict], list]:
+    """창의 목록과 맞춘다. 거는 파일은 언제나 글이 가리킨 것이다 - 창에 그 학습의 다른 에폭이 있으면 그 자리를 이 파일로 바꿔
+    쓴다(같은 학습을 두 번 걸지 않는다). 창에서 고른 에폭은 따르지 않는다: 에폭을 안 적으면 늘 마지막 에폭(사용자 결정 12-29)."""
+    chain, taken = [dict(item) for item in chain], set()
+    for name, _strength, _token in found:
+        if not any(item["name"] == name for item in chain):
             key = split_epoch(name)[0]
             seat = next((item for item in chain if split_epoch(item["name"])[0] == key and item["name"] not in taken), None)
             if seat is not None:
                 seat["name"] = name
                 seat.pop("sha256", None)          # 앞 파일의 것이다
         taken.add(name)
-        placed.append((name, strength, token))
-    return chain, placed
+    return chain, list(found)
 
 
 def words_of(text: str, found: list) -> dict[str, str]:

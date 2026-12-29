@@ -350,6 +350,7 @@ class HeadlessResultStore:
             item_api_metadata["comfyui_loras"] = executed_params["_comfyui_lora_applied"]
         # 요청 원본의 예약어 표는 전체다 - 기록에는 이 그림이 쓴 것만(실행본이 추려 둔다 · keep_used_keywords)
         params.pop("_comfyui_lora_keywords", None)
+        params.pop("_comfyui_lora_live", None)
         if isinstance(executed_params, dict) and executed_params.get("_comfyui_lora_keywords"):
             params["_comfyui_lora_keywords"] = dict(executed_params["_comfyui_lora_keywords"])
         if is_comfyui_generation:

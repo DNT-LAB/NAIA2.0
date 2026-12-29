@@ -16,6 +16,8 @@ import time
 from typing import Any, Callable
 import uuid
 
+from core import agent_runtime
+
 # Commands that gain from a warm process. Everything else answers at once, or drives another server.
 SERVED = {"search", "event-map", "explore", "tags", "wildcards", "random", "generate", "presets", "preset-sets", "workflow", "auth", "setup",
           "characters", "image", "look", "e621", "combos", "artists", "thumbs", "library", "save", "remote"}
@@ -131,9 +133,11 @@ def connect(args: Any, *, start: bool = True) -> Link:
         raise LinkError("NAIA is being updated")
     link = Link.read(folder)
     health = link.health() if link else None
+    if link and health and health["fingerprint"] == fingerprint(ROOT):
+        return link
+    if start and agent_runtime.limited():   # neither start one nor stop one that this process could not replace
+        raise LinkError(agent_runtime.LIMITED)
     if link and health:
-        if health["fingerprint"] == fingerprint(ROOT):
-            return link
         if health["busy"]:
             raise LinkError("A server with older code is still working")
         try:
@@ -152,6 +156,10 @@ def connect(args: Any, *, start: bool = True) -> Link:
     if not start:
         raise LinkError("No server is running")
     return _start(folder, args)
+
+
+def _limited() -> tuple[dict[str, Any], int]:
+    return {"ok": False, "schema_version": 1, "error": agent_runtime.limited_error()}, 2
 
 
 def _request(args: Any, argv: list[str], stdin: str | None) -> dict[str, Any]:
@@ -220,6 +228,8 @@ def setup(args: Any, argv: list[str], stdin: str | None, patience: float = 90) -
     """
     from core import agent_connections, agent_profile
     from core.agent_session import Session, name_of
+    if agent_runtime.limited():
+        connect(args)   # without a server that is there already, nothing below may write
 
     def still_open() -> list[str]:
         source, _ = agent_profile.resolve(args)
@@ -360,7 +370,7 @@ def local(args: Any) -> tuple[dict[str, Any], int]:
         status, body = link.ask(*(("POST", f"jobs/{args.job}/cancel", {}) if args.cancel else ("GET", f"jobs/{args.job}")))
         return answer(body) if status == 200 else problem("job_not_found", "The server does not know this job; `session` lists the images made")
     except LinkError as exc:
-        return problem("server_unavailable", exc.reason)
+        return _limited() if exc.reason == agent_runtime.LIMITED else problem("server_unavailable", exc.reason)
     except (OSError, ValueError, http.client.HTTPException) as exc:
         return problem("server_unavailable", type(exc).__name__)
 
@@ -369,6 +379,8 @@ def remote(args: Any) -> tuple[dict[str, Any], int]:
     """`remote`: the small window. It is a process of its own and asks the server like any other caller."""
     from core import agent_profile, agent_remote
     from core.agent_session import name_of
+    if agent_runtime.limited():   # the window would outlive the agent with the same restrictions
+        return _limited()
     try:
         return {"ok": True, "schema_version": 1, "result": agent_remote.open_window(agent_profile.resolve(args)[0], name_of(args))}, 0
     except ValueError as exc:
@@ -439,6 +451,10 @@ def outcome_of(args: Any, argv: list[str], stdin: str | None, *, started: Callab
             if not hasattr(exc, "code"):
                 raise
             return None, None
+        except PermissionError:   # before anything was sent: run() answers for everything after that
+            if not agent_runtime.limited():
+                raise
+            return _limited(), None
         except KeyboardInterrupt:
             return _lost("", "interrupted"), None
     if args.command == "assets" and args.action == "install":

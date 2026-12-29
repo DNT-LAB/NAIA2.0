@@ -523,6 +523,12 @@ def validate(args):
             raise CliError("output_exists", "Output already exists; choose a new path")
 
 
+def check_permissions():
+    from core import agent_runtime
+    if agent_runtime.shut_out():
+        raise CliError(**agent_runtime.limited_error())
+
+
 @contextmanager
 def isolated_session(args, secrets: list[str]):
     from core import agent_profile
@@ -559,6 +565,7 @@ def isolated_session(args, secrets: list[str]):
                 return source.writable_dir(name)
             return super().writable_dir(name)
 
+    check_permissions()
     with tempfile.TemporaryDirectory(prefix="naia-cli-") as temporary:
         root = Path(temporary)
         paths = SessionPaths(source.project_root, source.resource_root, root, source.portable)
@@ -1653,6 +1660,8 @@ def dispatch(args, secrets, record):
 
     if args.command in {"jobs", "server", "page", "serve"}:
         raise CliError("invalid_arguments", f"{args.command} is answered by NAIA_cli.py itself")
+    if args.command in {"setup", "generate"}:   # before any other question: its answer would not help
+        check_permissions()
 
     from core import agent_connections
     from core.agent_session import Session, apply_result, name_of
@@ -1769,6 +1778,11 @@ def respond(argv):
         # Every error class of the agent modules carries a stable code; anything else is a service failure.
         known = isinstance(exc, ValueError) and type(exc).__module__.startswith("core.agent_") and hasattr(exc, "code")
         error = {"code": exc.code if known else "execution_failed", "message": str(exc)}
+        if isinstance(exc, PermissionError):
+            from core import agent_runtime
+            if agent_runtime.limited():   # a folder of the user that the agent's sandbox does not let us write to
+                known, exc = True, CliError(**agent_runtime.limited_error())
+                error = {"code": exc.code, "message": str(exc)}
         if known and getattr(exc, "details", None):
             error["details"] = exc.details
         if not known:

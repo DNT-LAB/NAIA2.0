@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -434,6 +435,125 @@ class Detached(Profile):
             if not self.cli("server")["result"]["running"]:
                 break
         self.assertEqual(self.cli("session")["result"]["images"][0]["id"], "g1", "the session outlives the server")
+
+
+def run_limited(words, env):
+    """Run the real CLI the way a coding agent's sandbox does on Windows: with a write-restricted token. (exit code, answer)."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    import msvcrt
+    kernel, security = c.WinDLL("kernel32", use_last_error=True), c.WinDLL("advapi32", use_last_error=True)
+
+    class Sid(c.Structure):
+        _fields_ = [("sid", c.c_void_p), ("attributes", w.DWORD)]
+
+    class Startup(c.Structure):
+        _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR), ("title", w.LPWSTR),
+                    *((name, w.DWORD) for name in ("x", "y", "cx", "cy", "columns", "rows", "fill", "flags")),
+                    ("show", w.WORD), ("size2", w.WORD), ("reserved2", c.c_void_p), ("stdin", w.HANDLE), ("stdout", w.HANDLE), ("stderr", w.HANDLE)]
+
+    class Started(c.Structure):
+        _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE), ("pid", w.DWORD), ("tid", w.DWORD)]
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    kernel.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+    kernel.GetExitCodeProcess.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+    kernel.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    security.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, c.POINTER(w.HANDLE)]
+    security.GetTokenInformation.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]
+    security.SetTokenInformation.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
+    security.ConvertStringSidToSidW.argtypes = [w.LPCWSTR, c.POINTER(c.c_void_p)]
+    security.CreateRestrictedToken.argtypes = [w.HANDLE, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, c.c_void_p, w.DWORD, c.c_void_p, c.POINTER(w.HANDLE)]
+    security.CreateProcessAsUserW.argtypes = [w.HANDLE, w.LPCWSTR, w.LPWSTR, c.c_void_p, c.c_void_p, w.BOOL, w.DWORD, c.c_void_p, w.LPCWSTR,
+                                              c.c_void_p, c.c_void_p]
+
+    def sure(done):
+        if not done:
+            raise c.WinError(c.get_last_error())
+    own, everyone, token = w.HANDLE(), c.c_void_p(), w.HANDLE()
+    sure(security.OpenProcessToken(kernel.GetCurrentProcess(), 0x000F01FF, c.byref(own)))
+    sure(security.ConvertStringSidToSidW("S-1-1-0", c.byref(everyone)))
+    logon, size = c.create_string_buffer(256), w.DWORD()   # TOKEN_GROUPS with one row; without it no program can start on this desktop
+    sure(security.GetTokenInformation(own, 28, logon, len(logon), c.byref(size)))
+    session = Sid.from_buffer(logon, c.sizeof(c.c_void_p)).sid
+    sure(security.CreateRestrictedToken(own, 0x8 | 0x1, 0, None, 0, None, 2, (Sid * 2)(Sid(everyone.value, 0), Sid(session, 0)), c.byref(token)))
+    sure(security.SetTokenInformation(token, 6, c.byref(c.c_void_p()), c.sizeof(c.c_void_p)))   # else it is shut out of its own pipes and locks
+    block = c.create_unicode_buffer("".join(f"{key}={value}\0" for key, value in sorted(env.items(), key=lambda row: row[0].upper())) + "\0")
+    line = c.create_unicode_buffer(subprocess.list2cmdline([sys.executable, "-X", "utf8", str(ROOT / "NAIA_cli.py"), *words]))
+    with tempfile.TemporaryFile() as out, open(os.devnull, "r+b") as nothing:
+        for file in (out, nothing):
+            os.set_handle_inheritable(msvcrt.get_osfhandle(file.fileno()), True)
+        none = msvcrt.get_osfhandle(nothing.fileno())
+        startup = Startup(cb=c.sizeof(Startup), flags=0x100, stdin=none, stdout=msvcrt.get_osfhandle(out.fileno()), stderr=none)
+        started, code = Started(), w.DWORD()
+        sure(security.CreateProcessAsUserW(token, None, line, None, None, True, 0x08000000 | 0x400, block, str(ROOT), c.byref(startup), c.byref(started)))
+        if kernel.WaitForSingleObject(started.process, 60000):
+            kernel.TerminateProcess(started.process, 1)
+            raise AssertionError("The CLI did not end")
+        kernel.GetExitCodeProcess(started.process, c.byref(code))
+        for handle in (started.process, started.thread, token, own):
+            kernel.CloseHandle(handle)
+        out.seek(0)
+        text = out.read().decode("utf-8")
+    if not text.strip():
+        raise AssertionError(f"The CLI printed nothing (exit code {code.value:#x})")
+    return code.value, json.loads(text.strip().splitlines()[-1])
+
+
+class LimitedPermissions(Profile):
+    """An agent whose sandbox holds back its commands (2026-12-29: Codex inside another program)."""
+
+    def env(self, **more):
+        return {**{key: value for key, value in os.environ.items() if not key.startswith("NAIA_")}, "NAIA_CLI_NO_BROWSER": "1", **more}
+
+    @unittest.skipUnless(os.name == "nt" and agent_link.agent_runtime._private_folders(), "restricted tokens are a Windows matter")
+    def test_a_really_restricted_process_says_so_and_leaves_nothing_behind(self):
+        temporary = Path(tempfile.gettempdir()) / f"naia-limited-{os.getpid()}-{time.monotonic_ns()}"
+        temporary.mkdir()   # not private, unlike the folders of tempfile
+        self.addCleanup(shutil.rmtree, temporary, ignore_errors=True)
+        code, body = run_limited(["--user-data", str(self.data), "setup"], self.env(TEMP=str(temporary), TMP=str(temporary)))
+        self.assertEqual((code, body["error"]["code"]), (2, "limited_permissions"), body)
+        need = body["error"]["details"]["needs"][0]
+        self.assertIn("권한", need["ask"])
+        self.assertEqual(body["error"]["details"]["resume"]["argv"][-1], "setup")
+        self.assertIn("sandbox", body["server"]["reason"])
+        folder = self.data / "cache" / agent_server.FOLDER
+        self.assertFalse((folder / "server.json").exists() or (folder / "starting.lock").exists(), "no server that others would find")
+        self.assertEqual(list(temporary.iterdir()), [])
+
+    def test_no_server_is_started_or_stopped_but_one_that_runs_is_used(self):
+        args = SimpleNamespace(user_data=str(self.data), mode=None, session="default", command="page", open=False, action="open", wait=False)
+        running = agent_link.Link(self.data, {"port": 1, "pid": 1, "key": "k", "fingerprint": "f"})
+        good = {"fingerprint": agent_server.fingerprint(agent_link.ROOT), "busy": False}
+        with patch.dict(os.environ, NAIA_CLI_NO_BROWSER="1"), \
+                patch.object(agent_link.agent_runtime, "limited", return_value=True), patch.object(agent_link, "_spawn") as spawn, \
+                patch.object(agent_link.Link, "ask") as ask, patch.object(agent_link.Link, "read") as read:
+            read.return_value = None
+            self.assertEqual(agent_link.local(args)[0]["error"]["code"], "limited_permissions")
+            self.assertEqual(agent_link.remote(args)[0]["error"]["code"], "limited_permissions")
+            read.return_value = running
+            with patch.object(agent_link.Link, "health", return_value={**good, "fingerprint": "older"}), self.assertRaises(agent_link.LinkError):
+                agent_link.connect(args)
+            ask.assert_not_called()   # it could not be replaced from here
+            with patch.object(agent_link.Link, "health", return_value=good):
+                self.assertIs(agent_link.connect(args), running)
+            spawn.assert_not_called()
+
+    def test_a_folder_that_must_not_be_written_is_the_same_problem(self):
+        for limited, code in ((True, "limited_permissions"), (False, "execution_failed")):
+            with patch("core.agent_runtime.limited", return_value=limited), patch.object(agent_cli, "dispatch", side_effect=PermissionError(13, "no")):
+                self.assertEqual(self.call("characters", "miku")[1]["error"]["code"], code)
+
+    def test_the_restriction_comes_before_the_question_for_an_engine(self):
+        self.tokens.save_token("webui_url", "http://192.0.2.1:7860")
+        with patch("core.agent_runtime.shut_out", return_value=True):
+            for words in (["setup"], ["generate", "--prompt", "robot", "--output", self.root / "a.png"]):
+                self.assertEqual(self.call(*words)[1]["error"]["code"], "limited_permissions")
+
+    def test_a_restriction_that_leaves_private_folders_usable_stops_nothing(self):
+        with patch("core.agent_runtime.limited", return_value=True), patch("core.agent_runtime._private_folders", return_value=False):
+            code, body = self.call("generate", "--prompt", "robot", "--output", self.root / "a.png", "--dry-run")
+        self.assertEqual(code, 0, body)
 
 
 if __name__ == "__main__":

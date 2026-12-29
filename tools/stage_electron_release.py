@@ -70,14 +70,15 @@ AGENT_CLI_README = [
     "Start NAIA.exe once before the first use: it installs the Python packages the tool needs (error runtime_env_missing).",
     "Every command prints one JSON object on stdout ({\"ok\": ..., \"result\" or \"error\": ...}).",
     "",
-    "1. NAIA window open (recommended): talk to the running app and its current settings.",
+    "1. The user means the NAIA window (its screen, selection or live settings), or you already work in it together: talk to",
+    "   the running app. That it is open is no reason by itself. Read its state before you change it.",
     "     NAIA_cli.py capabilities overview --server http://127.0.0.1:7243",
     "     NAIA_cli.py capabilities search \"character reference\" --server http://127.0.0.1:7243",
     "     NAIA_cli.py capabilities describe <id> --server http://127.0.0.1:7243",
     "     NAIA_cli.py call <id> --server http://127.0.0.1:7243 --input @request.json",
     "   http://127.0.0.1:7243 is the default address; use the address the NAIA window shows if it differs.",
-    "2. NAIA closed: the CLI uses this folder's user-data and the settings the app last saved. Every result names the",
-    "   folder it used (\"profile\"); --user-data <folder> selects another one.",
+    "2. Everything else (the default), NAIA open or closed: the CLI uses this folder's user-data and the settings the app last",
+    "   saved. Every result names the folder it used (\"profile\"); --user-data <folder> selects another one.",
     "     NAIA_cli.py setup                                      (which engine, what is missing, what to ask the user)",
     "     NAIA_cli.py setup --page                               (opens that page in the browser at any time)",
     "     NAIA_cli.py setup --wait                               (after setup: waits for the user's answer on the page it opened)",
@@ -155,7 +156,8 @@ tags, an image), run its command-line tool from this folder. Do not search the f
 | scenes, poses, tags | `... NAIA_cli.py explore "비, 우산"` (the user's own words, any language) |
 | an image | `... NAIA_cli.py generate --scene "library, reading" --character "NAME"` |
 | "리모컨 띄워줘" (a small window beside the chat; only when asked) | `... NAIA_cli.py remote` |
-| "고른 걸로 그려줘" (what they picked in it) | `... NAIA_cli.py generate --picked`; what they say besides goes into `--scene "night"` |
+| "고른 걸로 그려줘" (what they picked in the remote, not in the app) | `... NAIA_cli.py generate --picked`; what they say besides goes into `--scene "night"` |
+| "지금 켜 둔 NAIA 봐줘", "화면의 프롬프트 고쳐줘", "NAIA에서 지금 선택한 캐릭터로" (the open app) | `... NAIA_cli.py capabilities overview --server http://127.0.0.1:7243`, then `capabilities search WORD` and `call ID` with the same `--server` |
 | "NAIA 서버 꺼 줘" | `... NAIA_cli.py server stop` (never kill a process) |
 
 `...` is the same beginning as in the first row. Anything else: `... NAIA_cli.py --help`, then `README_RELEASE.txt`.
@@ -163,8 +165,11 @@ tags, an image), run its command-line tool from this folder. Do not search the f
 - Each command prints one JSON object. `setup`: if `needs` is empty, tell the user `summary` in one line; otherwise ask them the
   questions in `needs`.
 - The error `runtime_env_missing` means: ask the user to start `NAIA.exe` once.
+- The error `limited_permissions` means: your own program holds back your commands. Run it outside the sandbox if the user allows it.
 - Generate only when the user asks for an image, with their current settings. If it would cost Anlas, ask first (`--dry-run` shows it).
 - The user only chats: answer in their language, without commands, options or result ids. If an answer names a picture file, show it.
+- Control the open app only when the user means it or already works in it with you; that it is open is no reason. Read its state
+  first and change only what they asked. If it does not answer (its window shows the address), say so.
 - Start `NAIA.exe` only if the user asks for the app itself.
 - `user-data` holds the user's settings, tokens and images. Do not read through it, change it by hand or print a token.
 - LoRA training: follow `resources/naia-backend/lora_training/GUIDE.txt`.

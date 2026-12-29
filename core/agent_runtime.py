@@ -6,12 +6,15 @@ the running process. It never installs anything. Standard library only: this run
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import importlib.util
 import json
 import os
 from pathlib import Path
 import site
 import sys
+import tempfile
+import uuid
 
 PROBES = ("cryptography", "numpy", "requests")
 
@@ -69,6 +72,68 @@ def prepare(root: Path) -> dict | None:
                     "The Python packages NAIA needs are not installed yet; the app installs them when it first starts."),
         "details": {"requires_user_input": not other, "missing_packages": _missing(), "python": sys.executable,
                     "searched": [str(path) for path in environments], "needs": [] if other else [need]}}}
+
+
+@lru_cache(maxsize=1)
+def limited() -> bool:
+    """Whether this process runs with a restricted token: how the sandboxes of coding agents (Codex, and programs that start
+    it) hold back their commands on Windows. Every process started from here is restricted too, also one that outlives the
+    agent, so no resident server may be started: other conversations would find it and fail as well."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    kernel, security = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32")
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    security.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    security.IsTokenRestricted.argtypes = [wintypes.HANDLE]
+    token = wintypes.HANDLE()
+    if not security.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)):   # TOKEN_QUERY
+        return False
+    try:
+        return bool(security.IsTokenRestricted(token))
+    finally:
+        kernel.CloseHandle(token)
+
+
+def _private_folders() -> bool:
+    """Whether this Python gives a folder made by `tempfile` to its owner alone on Windows (since the fix of CVE-2024-4030)."""
+    version = sys.version_info[:3]
+    return version >= (3, 12, 4) or (3, 11, 10) <= version < (3, 12) or (3, 10, 15) <= version < (3, 11)
+
+
+def shut_out() -> bool:
+    """Whether a command cannot use a temporary folder of its own here. A restricted process may create a private folder, but
+    neither write to it nor remove it, so that is not tried out: it would leave one behind every time."""
+    if not limited():
+        return False
+    if _private_folders():
+        return True
+    folder = Path(tempfile.gettempdir()) / f"naia-cli-probe-{uuid.uuid4().hex[:12]}"
+    try:
+        folder.mkdir()
+        folder.rmdir()
+        return False
+    except OSError:
+        return True
+
+
+LIMITED = "this agent runs its commands with restricted permissions (a sandbox)"
+
+
+def limited_error() -> dict:
+    """The JSON error for a command that cannot work under these restrictions."""
+    return {"code": "limited_permissions",
+            "message": ("The program you run in holds back your commands (a sandbox): NAIA cannot write its private working files, and "
+                        "the network may be blocked too. NAIA and its settings are fine. Do not try other folders or change file "
+                        "permissions. If your tool can ask the user to let a command run outside the sandbox, run the same command "
+                        "that way. Otherwise ask the question in `needs`."),
+            "details": {"requires_user_input": True, "needs": [{
+                "id": "permissions", "kind": "permission",
+                "ask": ("지금 이 에이전트는 권한이 제한된 상태라 NAIA를 쓸 수 없습니다. NAIA의 문제가 아니라 에이전트 프로그램의 권한 설정 때문입니다. "
+                        "권한 제한을 풀어 주시거나, 제한이 없는 에이전트에서 다시 부탁해 주시겠습니까?"),
+                "then": ["setup"]}]}}
 
 
 def main(root: Path) -> int:

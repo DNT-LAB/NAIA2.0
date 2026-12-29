@@ -142,6 +142,10 @@ jobs:
           done
 
       - name: focused regression tests (tools/test_*.py)
+        # Windows 기본 Temp는 RUNNER~1로 찍혀 Path.resolve()의 runneradmin과 달라진다.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           for t in tools/test_*.py; do
             echo "::group::$t"

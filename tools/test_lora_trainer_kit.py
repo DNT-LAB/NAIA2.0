@@ -733,3 +733,154 @@ def test_the_result_folder_opens_from_naia_on_this_pc(home, monkeypatch):
     trainer.write_json(home / "runs" / "x" / "job.json", {"name": "x", "publish_dir": "", "dataset": "x", "images": 1, "epochs": 1, "memory": "save", "created": 0})
     remote.open_result("", "x")
     assert opened == [home / "runs" / "x" / "output"]
+
+
+# ---- 이 PC에 설치 (2026-12-29) ----
+
+@pytest.fixture
+def pc(tmp_path, monkeypatch):
+    """NAIA 쪽 설치. 실제 학습기 폴더(~/naia-lora-trainer)와 실제 엔진은 보지 않는다."""
+    from types import SimpleNamespace
+
+    from core.lora_trainer import local_install, remote
+    monkeypatch.setenv("NAIA_LORA_HOME", str(tmp_path / "trainer"))
+    monkeypatch.setattr(local_install, "standard_roots", lambda: [])
+    comfy = tmp_path / "ComfyUI"
+    comfy.mkdir()
+    (comfy / "main.py").write_text("", encoding="utf-8")
+    context = SimpleNamespace(runtime_paths=SimpleNamespace(save_dir=tmp_path / "save"))
+    return SimpleNamespace(context=context, comfy=comfy, install=local_install, remote=remote, folder=tmp_path / "save" / "lora_install")
+
+
+def progress_options(folder):
+    from types import SimpleNamespace
+    return SimpleNamespace(progress=folder, download_models=True, host=None, port=None)
+
+
+def fake_setup(monkeypatch, tmp_path, missing=("unet",), **steps):
+    """setup 의 순서만 진짜로 돈다. 받기 · pip · 확인은 부른 것을 적기만 한다."""
+    called = []
+    found = {key: None if key in missing else "m" for key in trainer.MODELS}
+    monkeypatch.setattr(trainer, "check", lambda *a: {"checks": []})
+    monkeypatch.setattr(trainer, "resolve", lambda *a: {"python": sys.executable, "models": dict(found), "loras_dir": "", "sd_scripts": "", "comfy_urls": [], "own_env": False, "saved": {}})
+    monkeypatch.setattr(trainer, "probe_python", lambda *a: {"python": "3.13.1"})
+    monkeypatch.setattr(trainer, "MODULES", [])
+    for name in ("unpack_scripts", "install_deps", "download", "verify"):
+        monkeypatch.setattr(trainer, name, lambda *a, name=name: called.append(name) or steps.get(name, lambda: None)())
+    return called
+
+
+def test_setup_leaves_a_record_naia_can_read(tmp_path, monkeypatch):
+    seen, folder = [], tmp_path / "progress"
+    folder.mkdir()
+    state = lambda: json.loads((folder / "state.json").read_text(encoding="utf-8"))
+    called = fake_setup(monkeypatch, tmp_path, download=lambda: (trainer.PROGRESS.count(5, 10), trainer.PROGRESS.write(), seen.append(state())))
+    trainer.setup_reported(progress_options(folder), tmp_path / "home")
+    assert called == ["unpack_scripts", "install_deps", "download", "verify"]
+    assert (seen[0]["state"], seen[0]["stage"], seen[0]["done"], seen[0]["total"]) == ("running", "models", 5, 10)
+    assert state()["state"] == "done" and trainer.load(tmp_path / "home")["verified"]
+
+
+def test_a_failed_or_canceled_setup_says_so_and_can_run_again(tmp_path, monkeypatch):
+    folder = tmp_path / "progress"
+    folder.mkdir()
+    state = lambda: json.loads((folder / "state.json").read_text(encoding="utf-8"))
+
+    def boom():
+        raise RuntimeError("no room")
+    fake_setup(monkeypatch, tmp_path, download=boom)
+    with pytest.raises(RuntimeError):
+        trainer.setup_reported(progress_options(folder), tmp_path / "home")
+    assert state()["state"] == "failed" and "no room" in state()["error"]
+    called = fake_setup(monkeypatch, tmp_path, install_deps=(folder / "cancel").touch)
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.setup_reported(progress_options(folder), tmp_path / "home")
+    assert caught.value.code == "canceled" and state()["state"] == "canceled" and "download" not in called
+    assert not trainer.installed(tmp_path / "home")
+    (folder / "cancel").unlink()
+    fake_setup(monkeypatch, tmp_path)
+    trainer.setup_reported(progress_options(folder), tmp_path / "home")
+    assert state()["state"] == "done"
+
+
+def test_cancel_ends_a_running_child_at_once(tmp_path, monkeypatch):
+    progress = trainer.Progress(tmp_path)
+    monkeypatch.setattr(trainer, "PROGRESS", progress)
+    threading.Timer(0.5, (tmp_path / "cancel").touch).start()
+    began = time.monotonic()
+    with pytest.raises(trainer.TrainerError) as caught:
+        trainer.run_watched([sys.executable, "-c", "import time; time.sleep(60)"])
+    progress.end("canceled")
+    assert caught.value.code == "canceled" and time.monotonic() - began < 15
+
+
+def test_two_setups_do_not_share_a_folder(tmp_path, monkeypatch):
+    fake_setup(monkeypatch, tmp_path)
+    (tmp_path / "home").mkdir()
+    with trainer.locked(tmp_path / "home" / "setup.lock", 0, ""):
+        with pytest.raises(trainer.TrainerError) as caught:
+            trainer.setup(progress_options(None), tmp_path / "home")
+    assert caught.value.code == "busy"
+
+
+def test_naia_starts_the_installer_and_reads_how_it_ended(pc):
+    # 가짜 ComfyUI 에는 파이썬이 없다 - 진짜 trainer.py 가 점검에서 멈추고 까닭을 남긴다. 받는 것은 없다
+    install = pc.install
+    with pytest.raises(pc.remote.Error) as caught:
+        install.start(pc.context)
+    assert caught.value.code == "no_engine"
+    with pytest.raises(pc.remote.Error) as caught:
+        install.start(pc.context, str(pc.comfy))
+    assert caught.value.code == "license" and not pc.folder.exists()
+    assert install.start(pc.context, str(pc.comfy.parent), True)["state"] == "running"      # 바깥 폴더를 골라도 안쪽을 찾는다
+    until(lambda: install.status(pc.context)["state"] != "running", 60)
+    ended = install.status(pc.context)
+    assert ended["state"] == "failed" and ended["error"] and Path(ended["log"]).is_file(), ended
+
+
+def test_an_installer_that_died_is_not_shown_as_running(pc):
+    pc.folder.mkdir(parents=True)
+    record = {"state": "running", "stage": "models", "done": 1, "total": 2, "error": ""}
+    trainer.write_json(pc.folder / "state.json", {**record, "beat": time.time()})
+    assert pc.install.status(pc.context)["state"] == "running"
+    with pytest.raises(pc.remote.Error) as caught:
+        pc.install.start(pc.context, str(pc.comfy), True)
+    assert caught.value.code == "busy"
+    pc.install.cancel(pc.context)
+    assert (pc.folder / "cancel").exists()
+    trainer.write_json(pc.folder / "state.json", {**record, "beat": time.time() - 60})
+    assert pc.install.status(pc.context)["state"] == "lost"
+
+
+def test_a_trainer_whose_python_is_gone_is_not_ready(pc, tmp_path):
+    home = tmp_path / "trainer"
+    home.mkdir()
+    (home / trainer.SCRIPT).write_text("", encoding="utf-8")
+    fields = {"verified": True, "token": "k", "models": {}, "loras_dir": "", "home": str(home), "sd_scripts": str(home)}
+    trainer.write_json(home / "trainer.json", {**fields, "python": sys.executable})
+    assert pc.install.ready()
+    trainer.write_json(home / "trainer.json", {**fields, "python": str(tmp_path / "gone" / "python.exe")})
+    assert not pc.install.ready() and trainer.installed(home)
+
+
+def test_the_window_can_list_stop_and_show_samples(naia, home):
+    api = "/api/lora-train/"
+    link = naia.post(api + "link", json={"address": naia.url, "key": "secret-key"}).json()["id"]
+    for name, data in (("0.png", trainer.fake_png(0, 64)), ("0.txt", b"1girl")):
+        naia.put(api + "dataset", params={"dataset": "long9", "name": name}, content=data)
+    assert naia.post(api + "start", json={"name": "long9", "dataset": "long9", "epochs": 1, "repeats": 1}).status_code == 200
+    until(lambda: trainer.job_state(home, "long9")["state"] == "training")
+    assert [job["name"] for job in naia.get(api + "jobs", params={"link": link}).json()["jobs"]] == ["long9"]
+    sample = naia.get(api + "job", params={"name": "long9"}).json()["job"]["samples"][0]["name"]
+    got = naia.get(api + "sample", params={"name": "long9", "file": sample, "link": link})
+    assert got.status_code == 200 and got.headers["content-type"] == "image/png" and got.content
+    assert naia.get(api + "sample", params={"name": "long9", "file": "../job.json", "link": link}).status_code == 404
+    assert naia.get(api + "sample", params={"name": "long9", "file": sample}, headers={"Origin": "http://other"}).status_code == 403
+    assert naia.post(api + "stop", params={"name": "long9", "link": link}).status_code == 200
+    until(lambda: not trainer.job_state(home, "long9")["active"])
+
+
+def test_a_dropped_look_is_named_but_a_quality_word_is_not():
+    pytest.importorskip("pandas")
+    from core.lora_trainer import contract
+    assert contract.missed(["silver hair", "best quality", "artist:blue eyes", "year 2025", "hair"]) == ["silver hair"]

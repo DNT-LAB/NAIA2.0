@@ -83,8 +83,10 @@ def wake() -> dict:
 def linked() -> dict:
     """지금 무엇에 연결돼 있는지(깨우지 않는다)."""
     link = trainer.connection(home())
-    config = trainer.read_json(home() / "trainer.json") or {}
-    return {"linked": bool(link), "kind": (link or {}).get("kind", ""), "host": (link or {}).get("host", ""), "local": bool(config.get("verified")),
+    from core.lora_trainer import local_install
+
+    local = local_install.ready()                      # 엔진을 지우거나 바꾸면 설치한 학습기가 켜지지 않는다 - 그때는 다시 설치하게 한다
+    return {"linked": bool(link) and (link["kind"] != "local" or local), "kind": (link or {}).get("kind", ""), "host": (link or {}).get("host", ""), "local": local,
             "guide": str(SCRIPT.with_name("GUIDE.txt"))}
 
 
@@ -115,6 +117,38 @@ def drop(expect: str, dataset: str) -> dict:
 
 def start(expect: str, params: dict) -> dict:
     return _ask(expect, "/jobs", "POST", json.dumps(params).encode(), 120)[0]["job"]
+
+
+def jobs(expect: str) -> dict:
+    """지난 학습까지 모두(새것부터)."""
+    return {"jobs": _ask(expect, "/jobs", timeout=20)[0]["jobs"]}
+
+
+def stop(expect: str, name: str) -> dict:
+    return _ask(expect, f"/jobs/{quote(name, safe='')}/stop", "POST", b"{}", 30)[0]["job"]
+
+
+def sample(expect: str, name: str, filename: str) -> bytes:
+    """에폭마다 나온 예시 그림 한 장."""
+    link = _current(expect)
+    url = _seen[0] if _seen[1] == link["token"] else wake()["url"]
+    request = urllib.request.Request(f"{url.rstrip('/')}/jobs/{quote(name, safe='')}/samples/{quote(filename, safe='')}", headers={"Authorization": f"Bearer {link['token']}"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as source:
+            return source.read(trainer.MAX_FILE)
+    except urllib.error.HTTPError as exc:
+        raise Error("not_found", "예시 그림이 없습니다.", 404) from exc
+    except OSError as exc:
+        raise Error("unreachable", f"학습 서버에 닿지 않습니다: {exc}", 503) from exc
+
+
+def selftest(expect: str) -> dict:
+    """[짧게 시험하기] - 만들어 낸 그림 4장으로 10스텝(trainer.py selftest 와 같다). GPU 를 쓴다. 결과는 LoRA 폴더에 넣지 않는다."""
+    name = time.strftime("selftest_%m%d_%H%M%S")
+    for index in range(4):
+        send(expect, name, f"{index}.png", trainer.fake_png(index))
+        send(expect, name, f"{index}.txt", f"abstract, gradient, test {index}".encode())
+    return start(expect, {"name": name, "dataset": name, "images": 4, "max_steps": 10, "epochs": 1, "publish": False})
 
 
 def open_result(expect: str, name: str) -> dict:

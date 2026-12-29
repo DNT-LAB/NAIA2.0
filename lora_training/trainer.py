@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-VERSION = "0.3.0"                                   # NAIA 가 이 번호를 보고 설치된 학습기를 새 판으로 바꾼다(refresh)
+VERSION = "0.4.0"                                   # NAIA 가 이 번호를 보고 설치된 학습기를 새 판으로 바꾼다(refresh)
 SERVICE = "naia-lora-trainer"
 PORT = 7299
 KIT = ("trainer.py", "launch.py", "monitor.html", "requirements_lock.txt", "GUIDE.txt", "MANUAL.txt")
@@ -128,6 +128,72 @@ def note(text):
         print(text, file=sys.stderr, flush=True)
     except OSError:
         pass                       # SSH 가 끊겨 들을 곳이 없어도 하던 일은 계속한다
+
+
+class Progress:
+    """설치 진행 기록(setup --progress <폴더>). NAIA 가 state.json 을 읽고, 폴더에 cancel 파일을 만들면 멈춘다. 폴더가 없으면 아무 일도 하지 않는다."""
+
+    def __init__(self, folder=None):
+        self.folder, self.lock, self.over = Path(folder) if folder else None, threading.Lock(), threading.Event()
+        self.data = {"state": "running", "stage": "check", "done": 0, "total": 0, "error": ""}
+        if self.folder:
+            self.write()
+            threading.Thread(target=self.beat, daemon=True).start()
+
+    def write(self, **changes):
+        if not self.folder:
+            return
+        with self.lock:
+            self.data.update(changes)
+            try:
+                write_json(self.folder / "state.json", {**self.data, "beat": time.time()})
+            except OSError as exc:                     # 누가 읽는 순간일 수 있다 - 다음 번에 다시 적는다
+                note(f"진행 기록을 쓰지 못했습니다: {exc}")
+
+    def beat(self):
+        while not self.over.wait(2):
+            self.write()
+
+    def end(self, state, error=""):
+        self.over.set()
+        for _ in range(20):                            # 마지막 기록은 꼭 남아야 한다
+            self.write(state=state, error=error)
+            if not self.folder or (read_json(self.folder / "state.json") or {}).get("state") == state:
+                return
+            time.sleep(0.1)
+
+    def stage(self, key):
+        self.check()
+        self.write(stage=key, done=0, total=0)
+
+    def count(self, done, total):
+        self.check()
+        self.data.update(done=done, total=total)       # 파일에는 beat 가 2초마다 적는다
+
+    def check(self):
+        if self.folder and (self.folder / "cancel").exists():
+            raise TrainerError("canceled", "설치를 중단했습니다.")
+
+
+PROGRESS = Progress()
+
+
+def run_watched(command, seconds=None, **options):
+    """subprocess.run 과 같다. 기다리는 동안 [설치 중단] 을 보고, 그러면 이 자식만 끝낸다."""
+    process, end = subprocess.Popen(command, **options), time.monotonic() + (seconds or 10 ** 9)
+    while True:
+        try:
+            out, err = process.communicate(timeout=0.5)
+            return subprocess.CompletedProcess(command, process.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            try:
+                PROGRESS.check()
+                if time.monotonic() > end:
+                    raise TrainerError("timeout", "제때 끝나지 않아 멈췄습니다.")
+            except TrainerError:
+                process.kill()
+                process.communicate()
+                raise
 
 
 def clean_env():
@@ -323,6 +389,7 @@ def download(url, place, size=0, sha256=""):
                 while chunk := response.read(1 << 20):
                     out.write(chunk)
                     done += len(chunk)
+                    PROGRESS.count(done, size)
                     if time.monotonic() - said > 10:
                         said = time.monotonic()
                         note(f"  {place.name}: {done / 1024 ** 2:.0f}MB" + (f" / {size / 1024 ** 2:.0f}MB" if size else ""))
@@ -358,7 +425,7 @@ def install_deps(home, python, version):
     partial = home / "deps.partial"
     shutil.rmtree(partial, ignore_errors=True)
     note("학습 패키지를 설치합니다(ComfyUI 의 패키지는 바꾸지 않습니다).")
-    done = subprocess.run([python, "-X", "utf8", "-m", "pip", "install", "--no-deps", "--only-binary=:all:", "--no-input", "--disable-pip-version-check",
+    done = run_watched([python, "-X", "utf8", "-m", "pip", "install", "--no-deps", "--only-binary=:all:", "--no-input", "--disable-pip-version-check",
                            "--target", str(partial), "-r", str(home / "requirements_lock.txt")], stdout=sys.stderr, env=clean_env(), creationflags=NO_WINDOW)
     if done.returncode:
         raise TrainerError("pip_failed", "패키지 설치에 실패했습니다. 위의 pip 출력을 확인하세요.")
@@ -368,10 +435,26 @@ def install_deps(home, python, version):
 
 def verify(config):
     """GPU 를 쓰지 않고 학습 스크립트가 켜지는지(패키지가 다 있는지) 본다."""
-    done = subprocess.run([config["python"], "-X", "utf8", str(Path(config["home"]) / "launch.py"), "--verify", config["sd_scripts"], config["deps"] or "-", SCRIPT, "--help"],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=clean_env(), creationflags=NO_WINDOW)
+    done = run_watched([config["python"], "-X", "utf8", str(Path(config["home"]) / "launch.py"), "--verify", config["sd_scripts"], config["deps"] or "-", SCRIPT, "--help"], 300,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=clean_env(), creationflags=NO_WINDOW)
     if done.returncode or "--run_control" not in done.stdout:
         raise TrainerError("verify_failed", "학습 스크립트가 켜지지 않습니다:\n" + (done.stderr or done.stdout)[-1500:])
+
+
+def setup_reported(options, home):
+    """setup + 진행 기록. 어떻게 끝나든 state.json 에 남긴다."""
+    global PROGRESS
+    PROGRESS = Progress(getattr(options, "progress", None))
+    try:
+        result = setup(options, home)
+    except TrainerError as exc:
+        PROGRESS.end("canceled" if exc.code == "canceled" else "failed", exc.message)
+        raise
+    except Exception as exc:
+        PROGRESS.end("failed", f"{type(exc).__name__}: {exc}")
+        raise
+    PROGRESS.end("done")
+    return result
 
 
 def setup(options, home):
@@ -392,6 +475,11 @@ def setup(options, home):
         raise TrainerError("home_in_use", f"{home} 에 학습기가 만들지 않은 {theirs[0]} 폴더가 있습니다. --home 으로 빈 폴더를 주세요.")
     home.mkdir(parents=True, exist_ok=True)
     mark.touch()
+    with locked(home / "setup.lock", 0, "이 폴더에 다른 설치가 진행 중입니다."):
+        return install(options, home, want, saved, missing)
+
+
+def install(options, home, want, saved, missing):
     here = Path(__file__).resolve().parent
     if here != home.resolve():
         for name in KIT:                              # NAIA 를 지우거나 업데이트해도 학습기는 남는다
@@ -409,8 +497,10 @@ def setup(options, home):
             commit = (home / "sd-scripts" / ".commit").read_text(encoding="ascii")
         except OSError:
             commit = ""
+        PROGRESS.stage("scripts")
         if commit != SD_COMMIT:
             unpack_scripts(home)
+        PROGRESS.stage("packages")
         version = probe_python(want["python"])["python"]
         receipt = read_json(home / "deps" / ".receipt.json", {})
         if receipt != {"python": version, "lock": sha256_of(home / "requirements_lock.txt")}:
@@ -420,10 +510,12 @@ def setup(options, home):
             raise TrainerError("deps_missing", f"설치했지만 없는 패키지: {', '.join(absent)}")
     for key in missing:
         spec = MODELS[key]
+        PROGRESS.stage("models")
         note(f"{spec['file']} 을 받습니다({spec['size'] / 1024 ** 3:.1f}GB).")
         place = home / "models" / spec["dir"] / spec["file"]
         download(spec["url"], place, spec["size"], spec["sha256"])
         config["models"][key] = str(place.resolve())
+    PROGRESS.stage("verify")
     verify(config)
     config["verified"] = True
     write_json(home / "trainer.json", config, private=True)
@@ -525,8 +617,14 @@ START_LOCK = threading.Lock()
 @contextmanager
 def starting(home):
     """한 번에 하나만 시작한다. 파일 잠금은 명령으로 시작한 것과 서버를 함께 막고, 프로세스가 죽으면 저절로 풀린다."""
-    with START_LOCK, open(home / "start.lock", "a+b") as lock:
-        for left in range(60, -1, -1):
+    with START_LOCK, locked(home / "start.lock", 60, "다른 학습을 시작하는 중입니다."):
+        yield
+
+
+@contextmanager
+def locked(path, tries, busy):
+    with open(path, "a+b") as lock:
+        for left in range(tries, -1, -1):
             try:
                 if os.name == "nt":
                     import msvcrt
@@ -538,7 +636,7 @@ def starting(home):
                 break
             except OSError as exc:
                 if not left:
-                    raise TrainerError("busy", "다른 학습을 시작하는 중입니다.", 409) from exc
+                    raise TrainerError("busy", busy, 409) from exc
                 time.sleep(0.5)
         try:
             yield
@@ -759,7 +857,8 @@ def job_state(home, name):
             "eta_sec": time_left(run, status, progress) or speed.get("eta_sec"), "loss": (status.get("loss") or {}).get("average"),
             "files": [{"name": p.name, "size": p.stat().st_size} for p in sorted((run / "output").glob("*.safetensors"))],
             "settings": {key: job.get(key, value) for key, value in DEFAULTS.items()}, "sample": job.get("sample", ""), "samples": samples_of(run),
-            "published": bool((ended or {}).get("published"))}
+            "published": bool((ended or {}).get("published")),
+            "seconds": round(ended["time"] - job["created"]) if state == "finished" and isinstance(ended.get("time"), (int, float)) else None}
 
 
 def time_left(run, status, progress):
@@ -901,7 +1000,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("GET", "status", 1):
             gpu = next(iter(gpu_info()), None)
             rows = jobs(home)
-            return self.reply(200, {"ok": True, "service": SERVICE, "version": VERSION, "gpu": gpu, "os": sys.platform, "publishes": bool(config["loras_dir"]),
+            return self.reply(200, {"ok": True, "service": SERVICE, "version": VERSION, "gpu": gpu, "os": sys.platform, "publishes": bool(config["loras_dir"]), "frees": bool(config["comfy_urls"]),
                                     "auto_off": self.server.auto_off, "defaults": DEFAULTS, "active": next((job for job in rows if job["active"]), None),
                                     "disk_free_gb": round(shutil.disk_usage(home).free / 1024 ** 3)})
         if route == ("PUT", "datasets", 3):
@@ -1241,6 +1340,7 @@ def parser():
         p.add_argument("--port", type=int)
         if name == "setup":
             p.add_argument("--download-models", action="store_true")
+            p.add_argument("--progress", type=Path, help="진행 기록을 남길 폴더(NAIA 가 쓴다)")
     p = sub.add_parser("serve")
     p.add_argument("--auto-off", action="store_true", help="학습이 끝나거나 아무도 쓰지 않으면 스스로 꺼진다")
     p.add_argument("--host")
@@ -1276,7 +1376,7 @@ def run(options):
     if command == "check":
         return check(options, home)
     if command == "setup":
-        return setup(options, home)
+        return setup_reported(options, home)
     if command in ("selftest", "train"):
         refresh_when_off(home)
     if command == "selftest":

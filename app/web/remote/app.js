@@ -13528,7 +13528,7 @@ function openLoraTrainTool() {
     return;
   }
   if (loraTrainPanelLoading) return;
-  loraTrainPanelLoading = import('./js/features/loraTrainPanel.mjs?v=20261223-settings')
+  loraTrainPanelLoading = import('./js/features/loraTrainPanel.mjs?v=20261229-steps')
     .then(({createLoraTrainPanel}) => {
       loraTrainPanel = createLoraTrainPanel({
         document,
@@ -13537,6 +13537,7 @@ function openLoraTrainTool() {
         openUrl: openUrlInSystemBrowser,
         viewer: document.getElementById('resultViewer'),
         shownPicture: () => resultHistory?.shownPicture || null,
+        openEngine: () => { openApiPopup(); switchSetupTab('anima'); },
         pickHistory: () => { if (!outputSearchWindow) { openOutputSearch('all'); return; } outputSearchWindow.open('all'); syncLoraTrainSender(); },
         onStateChange: () => { if (moduleLauncherControl) moduleLauncherControl.updateState(); syncLoraTrainSender(); },
       });

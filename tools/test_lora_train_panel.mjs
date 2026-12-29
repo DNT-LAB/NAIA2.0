@@ -7,9 +7,9 @@ class Element {
   children = []; value = ''; max = '20'; style = {}; dataset = {}; attributes = {};
   classList = {toggle() {}, contains: name => name === 'show'};
   get firstElementChild() { return this.children[0] ??= new Element(); }
-  addEventListener() {} contains() { return false; } setAttribute() {} toggleAttribute() {}
+  addEventListener() {} focus() {} contains() { return false; } setAttribute() {} toggleAttribute() {}
   remove() { this.parent?.children.splice(this.parent.children.indexOf(this), 1); }
-  append(...items) { this.children.push(...items); for (const item of items) item.parent = this; }
+  append(...items) { this.children.push(...items); for (const item of items) if (item instanceof Element) item.parent = this; }
   appendChild(item) { this.append(item); }
   replaceChildren(...items) { this.children = []; this.append(...items); }
   querySelectorAll() { return []; }
@@ -131,21 +131,92 @@ for (const defaults of [{epochs: 12, repeats: 5, memory: 'auto'}, {epochs: 12, r
   for (const [key, min, max] of [['epochs', 1, 30], ['repeats', 1, 20], ['batch', 1, 8], ['learning_rate', 1e-6, 1e-3], ['dim', 1, 128], ['alpha', 1, 128], ['save_every', 1, 30], ['seed', 0, 4294967295]]) Object.assign(field(key), {min: String(min), max: String(max)});
   panel.open(); await tick();
   add('a.png', 'b.png', 'c.png'); await tick();
-  assert.match(field('fit').textContent, /3장이면 소량/);
+  assert.match(field('fit').textContent, /그림 3장에 맞춰 소량/);
+  assert.equal(field('repeats').value, 8);
+  assert.match(field('steps2').textContent, /^약 144 스텝/);
+  field('many').onclick();
+  assert.equal(field('repeats').value, 3);
   field('few').onclick();
   assert.equal(field('repeats').value, 8);
-  assert.equal(field('steps').textContent, '약 144 스텝');
   field('batch').value = '99'; field('batch').onchange();
   assert.equal(field('batch').value, modern ? 8 : 2);
   field('learning_rate').value = '1e-4'; field('learning_rate').onchange();
   field('openfolder').checked = true;
+  field('totrain').onclick(); await tick();
   await field('start').onclick();
   const {name, dataset, images, sample, ...rest} = sent;
   assert.deepEqual(rest, modern ? {...defaults, repeats: 8, batch: 8, learning_rate: 1e-4, open_folder: true} : {...defaults, repeats: 8});
   assert.equal(field('result').hidden, false);
   assert.equal(field('result').textContent, '결과 폴더 열기');
   field('reset').onclick();
-  assert.deepEqual([field('repeats').value, field('batch').value, field('learning_rate').value], [5, 2, '5e-5']);
+  assert.deepEqual([field('repeats').value, field('batch').value, field('learning_rate').value], [8, 2, '5e-5']);           // 그림 3장에 맞춘 값
+}
+{ // 사전에 없어 빠진 태그는 한 장에만 있어도 보여 주고, 누르면 되살린다
+  const {field, add, texts} = open((_url, options) => options.body?.name === 'a.png' ? {...made('1girl', ['silver hair', 'best quality']), missed: ['silver hair']} : made('1girl', ['best quality']));
+  add('a.png', 'b.png'); await tick();
+  assert.deepEqual(field('missed').children.map(chip => chip.dataset.tag), ['silver hair']);
+  assert.deepEqual(field('removed').children.map(chip => chip.dataset.tag), ['best quality']);
+  field('missed').children[0].onclick();
+  assert.deepEqual(texts().map(text => text.value), ['1girl, silver hair', '1girl']);
+}
+{ // GPU 메모리가 모자라면 그림을 보내지 않는다. ComfyUI 의 메모리를 비우는 학습기(frees)는 막지 않는다
+  for (const [frees, free_mb, goes] of [[false, 5000, false], [false, 12000, true], [true, 5000, true], [undefined, 5000, true]]) {
+    let sent = 0;
+    const {panel, field, add} = open(url => {
+      if (url.includes('/dataset')) { sent += 1; return {}; }
+      if (url.includes('/start')) return {job: {name: 'test', state: 'finished', active: false}};
+      return url.includes('/link') ? {linked: true, kind: 'local', id: 'x', status: {frees, gpu: {name: 'GPU', free_mb, total_mb: 24000}}} : made('hat');
+    });
+    panel.open(); await tick();
+    add('a.png'); await tick();
+    await field('start').onclick();
+    assert.equal(sent > 0, goes, JSON.stringify({frees, free_mb}));
+    if (!goes) assert.match(field('status').textContent, /GPU 메모리가 모자랍니다/);
+  }
+}
+const PLAN = {source: 'engine', comfy: 'C:/engine', gpu: {name: 'GPU', free_mb: 20000, total_mb: 24000}, missing: [{name: 'anima.safetensors', gb: 3.9}], problems: [], need_gb: 8, free_gb: 100, ready: false};
+{ // 처음 열면 설치 화면이 나오고, 라이선스를 확인해야 설치가 시작된다
+  const posted = [];
+  const {panel, field} = open((url, options) => {
+    if (options.method === 'POST' && url.endsWith('/install')) { posted.push(options.body); return {install: {state: 'running', stage: 'check', done: 0, total: 0}}; }
+    if (url.includes('/install/status')) return {install: {state: 'none'}};
+    return url.includes('/install?') ? {plan: {...PLAN}, install: {state: 'none'}} : {linked: false};
+  });
+  panel.open(); await tick();
+  assert.deepEqual([field('install').hidden, field('engine').hidden, field('local').hidden], [false, true, true]);
+  await field('install').onclick();
+  assert.deepEqual(posted, []);
+  assert.match(field('installnote').textContent, /라이선스를 확인해 주세요/);
+  field('license').checked = true;
+  await field('install').onclick();
+  assert.deepEqual(posted.map(body => JSON.parse(body)), [{comfy: '', license: true}]);
+  assert.equal(field('cancel').hidden, false);
+}
+{ // 엔진이 없거나 이 PC 로 학습할 수 없으면 설치 단추를 보이지 않는다
+  for (const change of [{source: '', comfy: ''}, {problems: ['small_gpu']}, {problems: ['disk']}, {ready: true}]) {
+    const {panel, field} = open(url => url.includes('/install/status') ? {install: {state: 'none'}} : url.includes('/install?') ? {plan: {...PLAN, ...change}, install: {state: 'none'}} : {linked: false});
+    panel.open(); await tick();
+    assert.equal(field('install').hidden, true, JSON.stringify(change));
+    assert.equal(field('local').hidden, !change.ready);
+  }
+}
+{ // 설치가 끝나지 않아도 그림과 캡션은 준비할 수 있고, 학습 단계는 까닭을 말한다
+  const {panel, field, add, texts} = open(url => url.includes('/install/status') ? {install: {state: 'running', stage: 'models', done: 1, total: 4}} : url.includes('caption') ? made('hat') : {linked: false});
+  panel.open(); await tick();
+  field('instpics').onclick();
+  add('a.png'); await tick();
+  assert.equal(texts()[0].value, 'hat');
+  field('totrain').onclick();
+  assert.equal(field('start').hidden, true);
+  assert.match(field('needtitle').textContent, /설치하고 있습니다/);
+}
+{ // 짧은 시험은 지난 학습에 넣지 않는다
+  for (const [name, hidden] of [['selftest_1229_140000', true], ['mine', false]]) {
+    const {panel, field} = open(url => url.includes('/jobs') ? {jobs: [{name, state: 'finished', active: false, created: 1}]} : url.includes('/link') ? {linked: true, kind: 'local', id: 'x', status: {}} : {});
+    panel.open(); await tick();
+    field('totrain').onclick(); await tick();
+    assert.equal(field('past').hidden, hidden, name);
+  }
 }
 console.log('ok');
 process.exit(0);

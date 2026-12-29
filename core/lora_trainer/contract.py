@@ -121,6 +121,15 @@ def _scan(prompts) -> tuple[dict, dict]:
     return tags, rest
 
 
+# 겉모습 · 배경을 가리키는 끝말. 이것으로 끝나는데 사전에 없으면(silver hair = 사전에는 grey hair) 그림을 설명하는 말이 조용히 빠진 것이다
+_LOOKS = frozenset("hair eyes skin dress skirt shirt jacket coat sweater pants shorts uniform hat shoes boots gloves background sky".split())
+
+
+def missed(removed) -> list[str]:
+    """제거된 말 가운데 그림을 설명하는 것 같은 말 - 사람에게 되살릴지 묻는다. 작가 표기는 아니다."""
+    return [tag for tag in removed if " " in tag and ":" not in tag and tag.rsplit(" ", 1)[1] in _LOOKS]
+
+
 def _text(*values) -> str:
     return next((v for v in values if isinstance(v, str) and v.strip()), "")
 

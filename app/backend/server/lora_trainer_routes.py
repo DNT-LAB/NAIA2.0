@@ -8,7 +8,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.backend.server.install_manager_routes import _is_local_request
-from core.lora_trainer import contract, remote, sidecar
+from core.lora_trainer import contract, local_install, remote, sidecar
 
 _NO_STORE = {"Cache-Control": "no-store"}
 _IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
@@ -129,7 +129,7 @@ def register_lora_trainer_routes(app, context, *, run_in_thread):
             return Response(result, media_type="application/zip", headers={
                 **_NO_STORE, "Content-Disposition": 'attachment; filename="captions.zip"',
             })
-        return JSONResponse(result, headers=_NO_STORE)
+        return JSONResponse({**result, "missed": contract.missed(result["removed"])}, headers=_NO_STORE)
 
     async def trainer(request: Request, work, limit=65536):
         """학습 서버에 관한 요청 하나. 이 PC 에서 연 화면만 부를 수 있다."""
@@ -171,6 +171,52 @@ def register_lora_trainer_routes(app, context, *, run_in_thread):
                 raise remote.Error("bad_request", "요청 형식을 확인해 주세요.")
             return remote.link(address, key)
         return await trainer(request, work)
+
+    @app.get("/api/lora-train/install")
+    async def install_plan(request: Request, comfy: str = ""):
+        """[이 PC에 설치] 를 누르기 전에 보여 줄 것과, 지금 설치가 어디까지 왔는지. 아무것도 바꾸지 않는다."""
+        return await trainer(request, lambda _raw: {"plan": local_install.plan(context, comfy), "install": local_install.status(context)})
+
+    @app.get("/api/lora-train/install/status")
+    async def install_status(request: Request):
+        return await trainer(request, lambda _raw: {"install": local_install.status(context)})
+
+    @app.post("/api/lora-train/install")
+    async def install(request: Request):
+        """{comfy: "" = NAIA 의 ANIMA 엔진, license: 모델 라이선스를 확인했는가}"""
+        def work(raw):
+            body = _json(raw)
+            comfy, agreed = body.get("comfy", ""), body.get("license", False)
+            if not isinstance(comfy, str) or not isinstance(agreed, bool):
+                raise remote.Error("bad_request", "요청 형식을 확인해 주세요.")
+            return {"install": local_install.start(context, comfy, agreed)}
+        return await trainer(request, work)
+
+    @app.post("/api/lora-train/install/cancel")
+    async def install_cancel(request: Request):
+        return await trainer(request, lambda _raw: {"install": local_install.cancel(context)})
+
+    @app.post("/api/lora-train/selftest")
+    async def selftest(request: Request, link: str = ""):
+        return await trainer(request, lambda _raw: {"job": remote.selftest(link)})
+
+    @app.get("/api/lora-train/jobs")
+    async def jobs(request: Request, link: str = ""):
+        return await trainer(request, lambda _raw: remote.jobs(link))
+
+    @app.post("/api/lora-train/stop")
+    async def stop(request: Request, name: str, link: str = ""):
+        return await trainer(request, lambda _raw: {"job": remote.stop(link, name)})
+
+    @app.get("/api/lora-train/sample")
+    async def sample(request: Request, name: str, file: str, link: str = ""):
+        if not _is_local_request(request) or not _same_origin(request):
+            return _error(403, "LOCAL_ONLY", "NAIA를 실행한 PC에서 같은 주소로 열어 주세요.")
+        try:
+            data = await run_in_thread(remote.sample, link, name, file)
+        except remote.Error as exc:
+            return _error(exc.status if 400 <= exc.status < 600 else 502, exc.code, exc.message)
+        return Response(data, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/lora-train/autotag")
     async def autotag(request: Request):

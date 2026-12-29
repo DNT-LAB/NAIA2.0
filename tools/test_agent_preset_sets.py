@@ -161,6 +161,41 @@ class AgentPresetSetsContract(unittest.TestCase):
         picked = self.ok("random", "--kind", "link", "--category", apart[0]["category"])
         self.assertEqual(picked["separate_pool"], apart[0]["pool"])
 
+    def test_random_without_replacement_across_small_seed_groups(self):
+        def group(seed, count):
+            return {"seed": seed, "sets": count}
+
+        def sets(kind, pool, seed):
+            ids = ["apart"] if pool else {"small": ["one"], "large": ["two", "three"]}[seed]
+            return {"sets": [{"id": name, "kind": kind, "seed": seed, "pool": pool, "tags": [name], "add": [], "adult": False}
+                             for name in ids]}
+
+        with patch("core.preset_bench_service.PresetBenchService") as factory:
+            service = factory.return_value
+            service.catalog.return_value = {"groups": [{"subs": [{"seeds": [group("small", 1), group("large", 2)]}]}]}
+            service.sets.side_effect = sets
+
+            def draw(count, seed=0):
+                return self.ok("random", "--kind", "outfit", "--count", str(count), "--random-seed", str(seed))
+
+            full = draw(3)
+            self.assertEqual({row["id"] for row in full["sets"]}, {"one", "two", "three"})
+            self.assertEqual(draw(3), full)
+            self.assertEqual(draw(20), full)
+            self.assertEqual(full["candidates"], 3)
+            for seed in range(10):
+                pair = draw(2, seed)
+                self.assertEqual(len(pair["sets"]), 2)
+                self.assertEqual(len({row["id"] for row in pair["sets"]}), 2)
+            self.assertIn("id", draw(1))
+            service.catalog.return_value["groups"][0]["subs"].append({"seeds": [group("large", 2)]})
+            self.assertEqual(draw(3), full, "a seed in two categories is still one candidate pool")
+            service.catalog.return_value["groups"].append({"pool": "extra", "subs": [{"seeds": [group("small", 1)]}]})
+            self.assertEqual(draw(3), full, "the separate pool is excluded by default")
+            both = self.ok("random", "--kind", "outfit", "--count", "20", "--random-seed", "0", "--include-separate")
+            self.assertEqual(both["candidates"], 4)
+            self.assertEqual({row["id"] for row in both["sets"]}, {"one", "two", "three", "apart"})
+
     def test_random_is_repeatable_and_stays_inside_its_scope(self):
         first = self.ok("random", "--kind", "expression", "--random-seed", "7")
         self.assertEqual(first, self.ok("random", "--kind", "expression", "--random-seed", "7"))

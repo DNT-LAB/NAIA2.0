@@ -40,13 +40,25 @@ _JOB_ID = re.compile(r"[0-9a-f]{8,32}")
 def fingerprint(root: Path) -> str:
     """Program folder, interpreter and code. A server running other code must not answer."""
     digest = hashlib.sha256(f"{os.path.normcase(str(root))}|{os.path.normcase(sys.executable)}".encode())
-    for top in ("core", "app/backend", "interfaces", "utils"):
+
+    def include(path: str) -> None:
+        # Replacements can preserve both timestamp and byte count. Hash the actual
+        # Python payload. Do not include caches, mutable assets or user settings.
+        digest.update(os.fsencode(path) + b"\0")
+        with open(path, "rb", buffering=0) as source:
+            digest.update(hashlib.sha256(source.read()).digest())
+
+    # Keep in sync with backend_runtime. The distribution does not need a copy of
+    # the development release manifest to run the CLI.
+    for name in ("NAIA_cli.py", "NAIA_web_headless.py", "app/__init__.py", "app/web/__init__.py", "app/web/assets.py"):
+        if (root / name).is_file():
+            include(os.path.join(root, name))
+    for top in ("core", "app/backend", "interfaces", "utils", "lora_training"):
         for folder, names, files in os.walk(root / top):
             names[:] = sorted(name for name in names if name != "__pycache__")
             for name in sorted(files):
                 if name.endswith(".py"):
-                    stat = os.stat(os.path.join(folder, name))
-                    digest.update(f"{folder}|{name}|{stat.st_size}|{stat.st_mtime_ns}\n".encode())
+                    include(os.path.join(folder, name))
     return digest.hexdigest()
 
 
@@ -58,14 +70,20 @@ def update_starting(root: Path, *, within: float = 180) -> bool:
     """
     if root.name.lower() != "naia-backend" or root.parent.name.lower() != "resources":
         return False
-    folders = [root.parent.parent / "user-data", *([Path(os.environ["APPDATA"]) / "NAIA"] if os.environ.get("APPDATA") else [])]
-    for folder in folders:   # the app keeps its data in the second one when the first does not exist
-        try:
-            if -5 < time.time() - (folder / ".updates" / "apply.json").stat().st_mtime < within:
-                return True
-        except OSError:
-            continue
-    return False
+    # Match the desktop's runtimeDataRoot() for this installation only. A different
+    # installation can have a fresh apply.json in the roaming profile at the same time.
+    portable = root.parent.parent / "user-data"
+    if override := os.environ.get("NAIA_USER_DATA_DIR"):
+        folder = Path(override).absolute()
+    elif portable.exists() or os.environ.get("NAIA_PORTABLE"):
+        folder = portable
+    else:
+        base = os.environ.get("APPDATA") or os.environ.get("XDG_DATA_HOME")
+        folder = (Path(base) if base else Path.home() / ".local" / "share") / "NAIA"
+    try:
+        return -5 < time.time() - (folder / ".updates" / "apply.json").stat().st_mtime < within
+    except OSError:
+        return False
 
 
 class Resident:

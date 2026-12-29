@@ -379,6 +379,32 @@ class Tools(_Server):
         self.assertIn("tags", self.tool("tag_sets", kind="outfit", word=uniforms["sets"][0]["id"]))
         self.assertFalse(self.tool("tag_sets", kind="outfit", word="zzqqx", random=True)["ok"])
 
+    def test_repeat_hint_excludes_draws_and_changed_answers(self):
+        # Keep the real argument parsing, including the natural-language draw aliases.
+        # A small pool can return the same value twice. That is still a fresh draw.
+        draws = [
+            ("character", {"random": True}), ("character", {"query": "랜덤 캐릭터"}),
+            ("character", {"query": ["random", "red hair"]}), ("character", {"picked": True}),
+            ("tag_sets", {"kind": "outfit"}), ("tag_sets", {"kind": "outfit", "word": "교복", "random": True}),
+            ("tag_sets", {"kind": "outfit", "word": "랜덤 교복"}), ("random_prompt", {"query": "library"}),
+            ("more", {"words": ["preset-sets", "random", "--kind", "outfit"]}),
+        ]
+        number = 1
+        with patch.object(agent_link, "outcome_of", side_effect=lambda *a, **kw: (({"ok": True, "result": {"value": number}}, 0), None)):
+            for name, given in draws:
+                with self.subTest(name=name, args=given):
+                    self.assertEqual(self.tool(name, **given)["value"], 1)
+                    self.assertNotIn("again", self.tool(name, **given))
+                    number = 2
+                    changed = self.tool(name, **given)
+                    self.assertEqual(changed["value"], 2)
+                    self.assertNotIn("again", changed)
+                number = 1
+            self.assertNotIn("again", self.tool("tag_sets", kind="outfit", word="교복"))
+            self.assertIn("again", self.tool("tag_sets", kind="outfit", word="교복"))
+            number = 2
+            self.assertNotIn("again", self.tool("tag_sets", kind="outfit", word="교복"))
+
     def test_what_the_tools_may_run(self):
         for words in (["generate", "--prompt", "x", "--output", "x.png"], ["thumbs", "save", "--kind", "style", "--item", "x", "--output", "x"],
                       ["workflow", "set-model", "x"], ["session", "clear"], ["connections", "use", "NAI"], ["call", "x"], ["--log", "x.log", "presets"], [], ["characters", "rumia"]):
@@ -546,6 +572,32 @@ class Leaving(base.Profile):
 class Pipe(unittest.TestCase):
     """The protocol, through a real process."""
 
+    def test_broken_pipe_retires_without_retrying_or_answering_the_cancelled_call(self):
+        lines = queue.Queue()
+        stream = io.BytesIO()
+        process = SimpleNamespace(stdin=stream, stdout=iter(lines.get, None), wait=lambda: 1)
+        output = io.BytesIO()
+        protocol = agent_mcp.Protocol(SimpleNamespace(base=[]), output)
+        with patch.object(subprocess, "Popen", return_value=process):
+            child = agent_mcp.Successor(protocol, "v1")
+        child.give({"id": 1, "method": "tools/list"})
+        child.give({"id": 2, "method": "tools/list"})
+        stream.close()
+        cancel = {"method": "notifications/cancelled", "params": {"requestId": 1}}
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertTrue(child.cancel(1, cancel))
+            self.assertFalse(child.cancel(1, cancel))
+        self.assertIn("could not deliver cancellation", log.getvalue())
+        self.assertTrue(child.retired)
+        lines.put(b'{"id":1,"result":{}}\n')    # late response must not be forwarded
+        lines.put(None)
+        child.relay.join(5)
+        self.assertFalse(child.relay.is_alive())
+        child.give({"id": 3, "method": "tools/list"})
+        self.assertFalse(child.waiting)
+        replies = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual([(r["id"], r["error"]["code"]) for r in replies], [(2, -32603), (3, -32603)])
+
     def test_protocol(self):
         with tempfile.TemporaryDirectory(prefix="naia-cli-mcp-test-") as folder:
             environment = {**{key: value for key, value in os.environ.items() if not key.startswith("NAIA_")},
@@ -581,6 +633,163 @@ class Pipe(unittest.TestCase):
             process.stdin.close()
             self.assertEqual(process.wait(15), 0)
 
+    def test_normal_mcp_eof_cancels_a_late_job(self):
+        # Unlike a successor, this is the original stdio server. Close its input immediately
+        # after cancellation. Keep the normal run, started() and stop() paths, with a fake link.
+        source = r"""
+import sys, time, threading
+from pathlib import Path
+from types import SimpleNamespace
+from core import agent_link, agent_mcp
+home = Path(sys.argv[1])
+cancelled = threading.Event()
+original = agent_mcp.Bridge.stop
+def stop(self, call):
+    original(self, call)
+    cancelled.set()
+def submit(*args, started, **kwargs):
+    (home / "submitted").touch()
+    cancelled.wait(5)
+    time.sleep(.15)
+    started("0123456789")
+    return ({"ok": True, "result": {}}, 0), None
+def ask(method, path, body):
+    with (home / "cancelled").open("a") as log:
+        print(method, path, file=log)
+    return 200, {}
+agent_mcp.Bridge.stop = stop
+agent_mcp.Bridge.folder = lambda self: home
+agent_link.outcome_of = submit
+agent_link.folder_of = lambda *args: home
+agent_link.Link.read = staticmethod(lambda *args: SimpleNamespace(ask=ask))
+agent_mcp.serve(SimpleNamespace(user_data=str(home), mode=None, session=None))
+"""
+        with tempfile.TemporaryDirectory(prefix="naia-cli-eof-") as name:
+            home = Path(name)
+            environment = {key: value for key, value in os.environ.items() if key != "NAIA_MCP_SUCCESSOR"}
+            with subprocess.Popen([sys.executable, "-B", "-c", source, name], cwd=ROOT, env=environment,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+                process.stdin.write(b'{"id":1,"method":"tools/call","params":{"name":"generate","arguments":{"exact_prompt":"robot"}}}\n')
+                process.stdin.flush()
+                for _ in range(1000):
+                    if (home / "submitted").exists():
+                        break
+                    time.sleep(.01)
+                else:
+                    self.fail("no submission")
+                process.stdin.write(b'{"method":"notifications/cancelled","params":{"requestId":1}}\n')
+                process.stdin.close()
+                self.assertEqual(process.wait(10), 0)
+                self.assertEqual(process.stdout.read(), b"")
+                self.assertTrue((home / "cancelled").exists(), "normal server exited before cancellation")
+                self.assertEqual((home / "cancelled").read_text().splitlines(), ["POST jobs/0123456789/cancel"])
+
+    def test_cancel_at_eof_waits_for_late_job_registration(self):
+        # Run the actual Bridge.run/stop logic. Simulate a delayed 202 and the cancel endpoint.
+        submitted, allow_reply, stopped = threading.Event(), threading.Event(), threading.Event()
+        requests = []
+        bridge = agent_mcp.Bridge(SimpleNamespace(user_data="unused", mode=None, session=None))
+        wire = io.BytesIO()
+        protocol = agent_mcp.Protocol(bridge, wire)
+
+        def outcome(*args, started, **kwargs):
+            submitted.set()
+            if not allow_reply.wait(10):
+                raise TimeoutError()
+            started("0123456789")
+            return ({"ok": False, "error": {"code": "cancelled"}}, 1), None
+
+        def post(method, path, body):
+            requests.append((method, path, body))
+            stopped.set()
+
+        with patch.object(agent_link, "outcome_of", side_effect=outcome), \
+                patch.object(agent_link, "folder_of", return_value=Path("unused")), \
+                patch.object(agent_link.Link, "read", return_value=SimpleNamespace(ask=post)), \
+                patch.object(bridge, "folder", return_value=Path("unused")):
+            protocol.take({"id": 0, "method": "tools/call", "params": {"name": "generate", "arguments": {"exact_prompt": "robot"}}})
+            self.assertTrue(submitted.wait(5))
+            call = protocol.calls[0]
+            cancel = {"method": "notifications/cancelled", "params": {"requestId": 0}}
+            protocol.take(cancel)
+            protocol.take(cancel)
+            release = threading.Timer(.2, allow_reply.set)
+            release.start()
+            try:
+                protocol.finish_cancellations()
+                self.assertTrue(stopped.is_set(), "EOF must not bypass the late job cancellation")
+            finally:
+                allow_reply.set()
+                release.join()
+                call.finished.wait(5)
+            self.assertEqual(requests, [("POST", "jobs/0123456789/cancel", {})])
+            self.assertEqual(wire.getvalue(), b"")
+            self.assertFalse(protocol.calls)
+
+    def test_cancelled_call_releases_retiring_successor_without_a_reply(self):
+        # Real protocol and subprocess pipes. Only the tool body is replaced, so the test can
+        # hold both calls across two code changes without a server, images or a timing race.
+        with tempfile.TemporaryDirectory(prefix="naia-cli-handover-") as name:
+            home = Path(name)
+            (home / "NAIA_cli.py").write_text(f"""import sys, time
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, {str(ROOT)!r})
+from core import agent_mcp
+home = Path(__file__).parent
+def run(self, tool, given, call):
+    key = given["query"]
+    (home / key).touch()
+    while not call.cancelled.wait(.01) and (key == "cancel" or not (home / "finish").exists()):
+        pass
+    return {{"ok": True, "result": {{}}}}
+def stop(self, call):
+    time.sleep(.15)
+    (home / "stopped").touch()
+agent_mcp.Bridge.run = run
+agent_mcp.Bridge.stop = stop
+agent_mcp.serve(SimpleNamespace(user_data=str(home), mode=None, session=None))
+""", encoding="utf-8")
+            (home / "core").mkdir()
+            code = home / "core" / "fixture.py"
+            sent = queue.Queue()
+            out = SimpleNamespace(write=lambda data: sent.put(json.loads(data)), flush=lambda: None)
+            bridge = agent_mcp.Bridge(SimpleNamespace(user_data=name, mode=None, session=None))
+            with patch.object(agent_link, "ROOT", home):
+                hand = agent_mcp.Handover(agent_mcp.Protocol(bridge, out))
+                try:
+                    code.write_text("# first", encoding="utf-8")
+                    for identifier, key in [(5, "cancel"), ("kept", "keep")]:
+                        self.assertTrue(hand.take({"id": identifier, "method": "tools/call", "params": {
+                            "name": "character", "arguments": {"query": key}}}))
+                    first, = hand.successors
+                    for _ in range(1000):
+                        if (home / "cancel").exists() and (home / "keep").exists():
+                            break
+                        time.sleep(.01)
+                    else:
+                        self.fail("the successor did not receive both requests")
+                    code.write_text("# second version", encoding="utf-8")
+                    self.assertTrue(hand.take({"id": 6, "method": "tools/list"}))
+                    self.assertEqual(sent.get(timeout=20)["id"], 6)
+                    self.assertTrue(first.retired)
+                    self.assertTrue(hand.take({"method": "notifications/cancelled", "params": {"requestId": 5}}))
+                    self.assertIsNone(first.process.poll(), "the other call is still running")
+                    (home / "finish").touch()
+                    reply = sent.get(timeout=10)
+                    self.assertEqual((reply["id"], reply["result"]["isError"]), ("kept", False))
+                    self.assertEqual(first.process.wait(timeout=5), 0)
+                    first.relay.join(5)
+                    self.assertFalse(first.relay.is_alive())
+                    self.assertTrue((home / "stopped").exists(), "give the cancellation time to reach the job")
+                    self.assertFalse(first.waiting)
+                    self.assertTrue(sent.empty(), "no answer or synthetic failure for a cancelled request")
+                finally:
+                    hand.end()
+                    for row in hand.successors:
+                        row.process.wait(timeout=10)
+                        row.process.stdout.close()
+
     def test_changed_code_is_answered_by_a_new_process(self):
         with tempfile.TemporaryDirectory(prefix="naia-cli-mcp-test-") as folder, \
                 patch.dict(os.environ, {"NAIA_CLI_NO_SERVER": "1", "NAIA_CLI_NO_BROWSER": "1", "APPDATA": folder}):
@@ -597,19 +806,20 @@ class Pipe(unittest.TestCase):
                 self.assertEqual((answer["id"], answer["result"]["isError"]), (1, True))
                 self.assertIn("tags needs", answer["result"]["content"][0]["text"])
                 first = hand.successors[0]
+                self.assertTrue(hand.take({**asks, "id": "bad-meta", "params": {"name": "character", "_meta": "invalid"}}))
+                invalid = sent.get(timeout=5)
+                self.assertEqual((invalid["id"], invalid["result"]["isError"]), ("bad-meta", True))
+                self.assertIn("_meta must be an object", invalid["result"]["content"][0]["text"])
+                self.assertNotIn("bad-meta", first.waiting)
                 self.assertTrue(hand.take({**asks, "id": "two", "method": "tools/list"}))
                 self.assertEqual((sent.get(timeout=30)["id"], hand.successors), ("two", [first]), "one process for one state of the code")
                 self.assertFalse(hand.take({"id": 3, "method": "ping"}))
                 self.assertFalse(hand.take({"method": "notifications/cancelled", "params": {"requestId": 9}}))
 
-                first.waiting.append(5)   # still being answered when the code changes once more
-                self.assertTrue(hand.take({"method": "notifications/cancelled", "params": {"requestId": 5}}), "it has that call")
                 code[0] = "c"
                 self.assertTrue(hand.take({**asks, "id": 6}))
                 second = hand.successors[1]
-                self.assertEqual((sent.get(timeout=30)["id"], first.process.poll(), first.retired), (6, None, True))
-                first.waiting.remove(5)
-                first.retire()
+                self.assertEqual((sent.get(timeout=30)["id"], first.retired), (6, True))
                 self.assertEqual(first.process.wait(15), 0)
 
                 second.waiting.append(7)

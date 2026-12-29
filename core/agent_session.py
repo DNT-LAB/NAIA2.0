@@ -73,14 +73,19 @@ class Session:
         data = data if isinstance(data, dict) else {}
         return {**data, "results": list(data.get("results") or []), "images": list(data.get("images") or [])}
 
-    def update(self, change: Callable[[dict[str, Any]], Any]) -> Any:
+    def update(self, change: Callable[[dict[str, Any]], Any], *, inherited_at: str | None = None) -> Any:
         self.file.parent.mkdir(parents=True, exist_ok=True)
         with _locked(self.file):
             data = self._read()
+            if inherited_at is not None and data != self.data:
+                # A concurrent user choice takes precedence over automatic inheritance.
+                self.data = data
+                return None
             answer = change(data)
             for key, count in _KEEP.items():
                 data[key] = data[key][-count:]
-            data["saved"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            # A copy keeps the original reuse window, including when the engine is unavailable.
+            data["saved"] = inherited_at or time.strftime("%Y-%m-%d %H:%M:%S")
             temporary = self.file.with_suffix(f".{os.getpid()}.tmp")
             temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(temporary, self.file)

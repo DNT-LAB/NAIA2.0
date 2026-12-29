@@ -6,8 +6,10 @@ import io
 import json
 import os
 from pathlib import Path
+import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -308,6 +310,98 @@ class Resident(Profile):
             self.assertTrue(self.server.stopping.wait(5))
         self.thread.join(20)
         self.assertFalse((self.folder / "server.json").exists())
+
+
+class CodeChanges(unittest.TestCase):
+    def test_backend_runtime_python_files_and_not_user_data(self):
+        # Portable ships the Python runtime listed here. The application does not need
+        # the release manifest at run time, so keep the cross-check in the test.
+        manifest = json.loads((ROOT / "release_assets/manifests/release_include_exclude_draft.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            before = agent_server.fingerprint(root)
+            for spec in manifest["include"]["backend_runtime"]:
+                if spec.endswith("/**"):
+                    path = root / spec[:-3] / "nested" / "module.py"
+                elif spec.endswith(".py"):
+                    path = root / spec
+                else:
+                    continue
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("version = 1", encoding="utf-8")
+                after = agent_server.fingerprint(root)
+                with self.subTest(spec=spec):
+                    self.assertNotEqual(before, after)
+                before = after
+            for name in ("core/__pycache__/ignored.py", "core/config.json", "data/cache.py", "app/web/remote/index.html"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("not executable backend code", encoding="utf-8")
+            self.assertEqual(before, agent_server.fingerprint(root))
+
+    def test_replacing_entrypoint_rotates_successor_even_with_identical_timestamps(self):
+        from core import agent_mcp
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = root / "NAIA_cli.py"
+            def write(version):
+                script.write_text("import json, sys\nfor line in sys.stdin:\n"
+                                  "    print(json.dumps({'id':json.loads(line)['id'], 'result':" + repr(version) + "}), flush=True)\n",
+                                  encoding="utf-8")
+                os.utime(script, (1700000000, 1700000000))
+            write("A")
+            replies = queue.Queue()
+            out = SimpleNamespace(write=lambda data: replies.put(json.loads(data)), flush=lambda: None)
+            with patch.object(agent_link, "ROOT", root):
+                hand = agent_mcp.Handover(agent_mcp.Protocol(SimpleNamespace(base=[]), out))
+                first = None
+                try:
+                    self.assertFalse(hand.take({"id": 1, "method": "tools/list"}))
+                    for i, version in enumerate(("B", "C"), 2):
+                        write(version)
+                        self.assertTrue(hand.take({"id": i, "method": "tools/list"}))
+                        self.assertEqual(replies.get(timeout=10), {"id": i, "result": version})
+                        if first is None:
+                            first = hand.successors[-1]
+                        else:
+                            self.assertIsNot(first, hand.successors[-1])
+                            self.assertTrue(first.retired)
+                            self.assertEqual(first.process.wait(10), 0)
+                finally:
+                    hand.end()
+                    for row in hand.successors:
+                        row.process.wait(10)
+                        row.relay.join(5)
+                        row.process.stdout.close()
+
+    def test_portable_update_uses_the_desktop_data_override(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            program = home / "portable" / "resources" / "naia-backend"
+            program.mkdir(parents=True)
+            marker = home / "custom" / ".updates" / "apply.json"
+            marker.parent.mkdir(parents=True)
+            with patch.dict(os.environ, {"NAIA_USER_DATA_DIR": str(home / "custom"), "APPDATA": str(home / "roaming"),
+                                         "NAIA_PORTABLE": ""}):
+                other = home / "roaming" / "NAIA" / ".updates" / "apply.json"
+                other.parent.mkdir(parents=True)
+                other.write_text("{}", encoding="utf-8")
+                self.assertFalse(agent_server.update_starting(program))
+                marker.write_text("{}", encoding="utf-8")
+                self.assertTrue(agent_server.update_starting(program))
+                self.assertFalse(agent_server.update_starting(home / "source"))
+                os.utime(marker, (time.time() - 600,) * 2)
+                self.assertFalse(agent_server.update_starting(program))
+                os.environ.pop("NAIA_USER_DATA_DIR")
+                self.assertTrue(agent_server.update_starting(program), "no portable data folder, use AppData")
+                os.environ["NAIA_PORTABLE"] = "1"
+                self.assertFalse(agent_server.update_starting(program), "forced portable ignores the roaming marker")
+                os.environ.pop("NAIA_PORTABLE")
+                local = home / "portable" / "user-data" / ".updates" / "apply.json"
+                local.parent.mkdir(parents=True)
+                self.assertFalse(agent_server.update_starting(program), "local data folder takes precedence")
+                local.write_text("{}", encoding="utf-8")
+                self.assertTrue(agent_server.update_starting(program))
 
 
 class Detached(Profile):

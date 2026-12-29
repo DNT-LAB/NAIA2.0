@@ -184,8 +184,8 @@ def _age(data: Any) -> float:
 
 
 def used_lately(session: Any) -> bool:
-    """The session worked within a day: its settings go on, and the setup page would only be in the way."""
-    return _age(session.data) < LATELY
+    """Age of the last session save, not proof of a successful generation. Setup checks readiness separately."""
+    return 0 <= _age(session.data) < LATELY
 
 
 def take_over(args: Any, source: Any, session: Any) -> str | None:
@@ -198,8 +198,15 @@ def take_over(args: Any, source: Any, session: Any) -> str | None:
     if not others:
         return None
     last = min(others, key=lambda row: _age(row.data)).data
-    session.choose(**{key: last.get(key) for key in ("engine", "models", "presets", "options")})
-    return last["saved"]
+    def copy(data: dict[str, Any]) -> str:
+        for key in ("engine", "models", "presets", "options"):
+            if last.get(key) is None:
+                data.pop(key, None)
+            else:
+                data[key] = last[key]
+        return last["saved"]
+
+    return session.update(copy, inherited_at=last["saved"])
 
 
 def undecided(args: Any, source: Any, session: Any) -> list[str]:

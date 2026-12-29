@@ -885,14 +885,22 @@ def preset_sets(context, args):
                 raise CliError("preset_seed_not_found", "No sets for that kind/pool/seed; take seed and pool from seeds or search")
             count = len(rows)
         else:
-            candidates = groups(separate_too=args.include_separate)
-            count = sum(seed["sets"] for _, _, seed in candidates)
+            # A seed can appear in more than one browse category. Count its pool once.
+            sizes = {(group.get("pool") or args.pool, seed["seed"]): seed["sets"]
+                     for group, _, seed in groups(separate_too=args.include_separate)}
+            count = sum(sizes.values())
             if not count:
                 raise CliError("preset_seed_not_found", "No sets to choose from")
-            rows = []
-            for group, _, seed in picker.choices(candidates, weights=[seed["sets"] for _, _, seed in candidates], k=args.count):
-                rows.append(picker.choice(service.sets(args.kind, group.get("pool") or args.pool, seed["seed"])["sets"]))
-            return drawn(list({row["id"]: row for row in rows}.values()), count)
+            # Sample set slots without replacement. Materialise only selected seeds and
+            # draw without replacement within each, keeping every set equally likely.
+            picks = picker.sample(list(sizes), counts=list(sizes.values()), k=min(args.count, count))
+            rows, available = [], {}
+            for key in picks:
+                if key not in available:
+                    available[key] = list(service.sets(args.kind, *key)["sets"])
+                choices = available[key]
+                rows.append(choices.pop(picker.randrange(len(choices))))
+            return drawn(rows, count)
         return drawn(picker.sample(rows, min(args.count, len(rows))), count)
     except CliError:
         raise

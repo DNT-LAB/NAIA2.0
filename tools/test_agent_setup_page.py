@@ -10,6 +10,7 @@ import re
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -374,6 +375,73 @@ class SetupPage(_Workspace):
 
     def ago(self, hours):
         return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - hours * 3600))
+
+    def test_reuse_stops_at_exactly_one_day(self):
+        saved = "2026-01-15 12:00:00"
+        stamp = time.mktime(time.strptime(saved, "%Y-%m-%d %H:%M:%S"))
+        session = SimpleNamespace(data={"saved": saved})
+        for elapsed, eligible in ((-1, False), (0, True), (86399, True), (86400, False), (86401, False)):
+            with self.subTest(seconds=elapsed), patch.object(agent_connections.time, "time", return_value=stamp + elapsed):
+                self.assertEqual(agent_connections.used_lately(session), eligible)
+        for value in (None, "bad date", "2026-02-30 10:00:00"):
+            self.assertFalse(agent_connections.used_lately(SimpleNamespace(data={"saved": value})))
+
+    def test_unavailable_inherited_settings_are_not_resumed_or_refreshed(self):
+        self.cli("profile", "use", self.data)
+        self.cli("connections", "use", "COMFYUI")
+        when = self.ago(23)
+        self.session_file(saved=when)
+        with patch.object(agent_connections, "_answers", return_value=False):
+            result = self.cli("--session", "new", "setup")[1]["result"]
+        self.assertFalse(result["ready"])
+        self.assertNotIn("resumed", result)
+        self.assertTrue(result["page"]["opened"])
+        self.assertTrue(result["needs"])
+        copied = json.loads((self.data / "cache/agent_session/new.json").read_text(encoding="utf-8"))
+        self.assertEqual(copied["saved"], when, "copying a setting cannot make it fresh for another day")
+        self.assertEqual(copied["engine"], "COMFYUI")
+        self.assertNotIn("pst-secret", json.dumps(copied))
+        with patch.object(agent_connections, "_answers", return_value=True):
+            self.assertEqual(self.cli("--session", "new", "setup", "--no-open")[1]["result"]["resumed"], when)
+
+    def test_successive_copies_share_the_original_expiry(self):
+        from core.agent_session import Session
+        source = SimpleNamespace(cache_dir=self.data / "cache")
+        args = SimpleNamespace(mode=None)
+        when = "2026-01-15 12:00:00"
+        stamp = time.mktime(time.strptime(when, "%Y-%m-%d %H:%M:%S"))
+        Session(source, "a").choose(engine="COMFYUI")
+        self.session_file("a", saved=when)
+        with patch.object(agent_connections.time, "time", return_value=stamp + 86399):
+            for name in ("b", "c"):
+                target = Session(source, name)
+                self.assertEqual(agent_connections.take_over(args, source, target), when)
+                self.assertEqual(target.data["saved"], when)
+        with patch.object(agent_connections.time, "time", return_value=stamp + 86400):
+            expired = Session(source, "d")
+            self.assertIsNone(agent_connections.take_over(args, source, expired))
+            self.assertFalse(expired.file.exists())
+
+    def test_takeover_keeps_a_concurrent_explicit_engine_choice(self):
+        from core.agent_session import Session
+        source = SimpleNamespace(cache_dir=self.data / "cache")
+        args = SimpleNamespace(mode=None)
+        Session(source, "old").choose(engine="COMFYUI")
+        stale = Session(source, "current")
+        Session(source, "current").choose(engine="NAI")
+        self.assertIsNone(agent_connections.take_over(args, source, stale))
+        self.assertEqual(Session(source, "current").data["engine"], "NAI")
+        # Race two independent session objects at the same file lock. Either ordering
+        # must finish with the explicit choice and an intact file.
+        from concurrent.futures import ThreadPoolExecutor
+        copy, manual = Session(source, "race"), Session(source, "race")
+        start = threading.Barrier(2, timeout=5)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            inherited = pool.submit(lambda: (start.wait(), agent_connections.take_over(args, source, copy)))
+            chosen = pool.submit(lambda: (start.wait(), manual.choose(engine="WEBUI")))
+            inherited.result(timeout=10)
+            chosen.result(timeout=10)
+        self.assertEqual(Session(source, "race").data["engine"], "WEBUI")
 
     def test_the_settings_of_the_last_day_go_on_without_the_page(self):
         self.cli("profile", "use", self.data)

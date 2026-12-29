@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import suppress
+import hashlib
 import io
 import json
 import os
@@ -70,13 +71,12 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "exclude": _FILTER["exclude"], "ratings": _RATINGS}, [], True),
     "tags": ("Find the Danbooru tag for single words, English or Korean. For a scene use explore.",
              {"words": _described(_TEXT, "Comma list: \"도서관, 책, 안경\""), "limit": _described(_NUMBER, "Per word, default 5")}, ["words"], True),
-    "tag_sets": ("Ready-made tag sets: outfits, poses, two-person scenes, expressions, backgrounds. Mostly for outfits; an id from the answer as `word` "
-                 "shows that set's tags.",
+    "tag_sets": ("Tag sets for outfits, poses, two-person scenes, expressions and backgrounds. Pass a returned id as `word` to see its tags.",
                  {"kind": _described(_TEXT, "What to look for", enum=["outfit", "event", "link", "expression", "scene"]),
-                  "word": _described(_TEXT, "Tag or Korean name: \"교복\". Omit it for random ones"),
-                  "random": _described(_YES, "Random sets: the user wants any or a surprise (무작위, 랜덤)")}, ["kind"], True),
-    "random_prompt": ("Write prompts from real posts that have these tags. No image is made.",
-                      {**_FILTER, "from": _described(_TEXT, "Continue a result such as r1 instead of query"),
+                  "word": _described(_TEXT, "Tag or Korean name (\"교복\"). Omit for random sets"),
+                  "random": _described(_YES, "True for any set or a surprise (무작위, 랜덤)")}, ["kind"], True),
+    "random_prompt": ("Write prompts from matching real posts. No image is made.",
+                      {**_FILTER, "from": _described(_TEXT, "Use a result like r1 instead of query"),
                        "count": _described(_NUMBER, "Default 1, up to 10")}, [], True),
     "generate": (
         "Make images, only when the user asks for one. Say WHAT to draw: scene, and characters by name. NAIA finds a real post with these tags, "
@@ -383,6 +383,10 @@ def written(answer: dict[str, Any]) -> str:
 class Call:
     def __init__(self) -> None:
         self.cancelled, self.finished = threading.Event(), threading.Event()
+        self.attached = threading.Event()   # a possible late job/child has seen cancellation
+        self.stop_guard = threading.Lock()
+        self.stop_sent = False
+        self.repeatable = False
         self.job, self.child = "", None   # what a cancellation has to stop
         self.makes = False                # an image, which may be paid for: see serve()
 
@@ -393,7 +397,8 @@ class Bridge:
     def __init__(self, given: Any):
         self.given = given
         self.base = [word for name in ("user_data", "mode", "session") if getattr(given, name) for word in ("--" + name.replace("_", "-"), str(getattr(given, name)))]
-        self.last = ""
+        self.last: bytes | None = None
+        self.last_guard = threading.Lock()
 
     def _args(self) -> Any:
         return SimpleNamespace(user_data=self.given.user_data, mode=self.given.mode, session=self.given.session)
@@ -408,9 +413,14 @@ class Bridge:
 
     def _child(self, words: list[str], call: Call) -> dict[str, Any]:
         """The whole CLI as its own process: for commands the server does not take, or when there is no server."""
+        if call.cancelled.is_set():
+            return _failed("cancelled", "Cancelled")
         child = subprocess.Popen([sys.executable, "-X", "utf8", str(agent_link.ROOT / "NAIA_cli.py"), *words], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         call.child = child
+        if call.cancelled.is_set():   # it arrived while Popen was starting
+            self.stop(call)
+        call.attached.set()
         out, _ = child.communicate()
         if call.cancelled.is_set():
             return _failed("cancelled", "Cancelled")
@@ -432,11 +442,20 @@ class Bridge:
         if allowed is not None:
             _allowed(args, allowed)
         call.makes = args.command == "generate"
+        # Use the parsed command so tag_sets without a word and "more preset-sets random"
+        # follow the same rule, even when a small pool draws the same item twice.
+        call.repeatable = args.command != "random" and not (args.command == "preset-sets" and args.action == "random")
+        if args.command == "characters":
+            from core.agent_characters import by_chance
+            call.repeatable = not (args.picked or args.random or by_chance(args.query)[1])
 
         def started(job: str) -> None:
             call.job = job
             if call.cancelled.is_set():
                 self.stop(call)
+            call.attached.set()
+        if call.cancelled.is_set():
+            return _failed("cancelled", "Cancelled")
         outcome, why = agent_link.outcome_of(args, argv, stdin, started=started, patience=PATIENCE)
         if outcome is not None:
             return outcome[0]
@@ -474,12 +493,22 @@ class Bridge:
         except Refused as exc:
             return _failed("invalid_arguments", str(exc))
         answer = tidy(tool, payload)
-        asked = json.dumps([tool, given], ensure_ascii=False, sort_keys=True)
-        again, self.last = reads and asked == self.last and not given.get("picked"), asked
+        signature = None
+        if reads and call.repeatable and payload.get("ok"):
+            # Keep no copy of the user's previous answer. Even deterministic lookups may
+            # change between calls when their underlying files or selection change.
+            signature = hashlib.sha256(json.dumps([tool, given, answer], ensure_ascii=False, sort_keys=True).encode()).digest()
+        with self.last_guard:
+            again, self.last = signature is not None and signature == self.last, signature
         return {"again": "You just asked this; the answer is the same. Answer the user with it.", **answer} if again else answer
 
     def stop(self, call: Call) -> None:
         call.cancelled.set()
+        # A notification and the late job/child callback can see each other in either order.
+        with call.stop_guard:
+            if call.stop_sent or (call.child is None and not call.job):
+                return
+            call.stop_sent = True
         if call.child is not None:
             with suppress(OSError):
                 call.child.terminate()   # a child this process started
@@ -495,6 +524,17 @@ class Protocol:
         self.bridge, self.out = bridge, out
         self.guard = threading.Lock()
         self.calls: dict[Any, Call] = {}
+        self.stopping: list[threading.Thread] = []
+
+    def finish_cancellations(self) -> None:
+        # EOF can immediately follow a cancellation, even before a job ID arrives. One
+        # shared bound covers /run (15s) and /cancel (5s), irrespective of request count.
+        deadline = time.monotonic() + 21
+        for call in list(self.calls.values()):
+            if call.cancelled.is_set():
+                call.attached.wait(max(0, deadline - time.monotonic()))
+        for thread in self.stopping:
+            thread.join(max(0, deadline - time.monotonic()))
 
     def send(self, message: dict[str, Any]) -> None:
         self.write(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode("utf-8") + b"\n")
@@ -505,18 +545,22 @@ class Protocol:
             self.out.flush()
 
     def _call(self, identifier: Any, call: Call, params: dict[str, Any]) -> None:
-        token = (params.get("_meta") or {}).get("progressToken")
-
         def beat() -> None:   # keeps clients with a time limit waiting
             step = 0
             while not call.finished.wait(10):
+                if call.cancelled.is_set():
+                    return
                 step += 1
                 self.send({"method": "notifications/progress", "params": {"progressToken": token, "progress": step}})
-        if token is not None:
-            threading.Thread(target=beat, daemon=True).start()
-        tool, given = params.get("name"), params.get("arguments") or {}
         try:
-            if tool not in TOOLS or not isinstance(given, dict):
+            meta = params.get("_meta", {})
+            token = meta.get("progressToken") if isinstance(meta, dict) else None
+            if token is not None:
+                threading.Thread(target=beat, daemon=True).start()
+            tool, given = params.get("name"), params.get("arguments") or {}
+            if not isinstance(meta, dict):
+                answer = _failed("invalid_arguments", "_meta must be an object")
+            elif tool not in TOOLS or not isinstance(given, dict):
                 answer = _failed("invalid_arguments", f"No tool {tool}. Tools: {', '.join(TOOLS)}")
             else:
                 missing = [name for name in TOOLS[tool][2] if not given.get(name)]
@@ -527,8 +571,10 @@ class Protocol:
         except (Exception, SystemExit) as exc:   # a tool call must always be answered
             answer = _failed("execution_failed", f"{type(exc).__name__}: {exc}")
         finally:
+            call.attached.set()
             call.finished.set()
-            self.calls.pop(identifier, None)
+            if self.calls.get(identifier) is call:
+                self.calls.pop(identifier, None)
         if not call.cancelled.is_set():
             self.send({"id": identifier, "result": {"content": [{"type": "text", "text": written(answer)}, *seen(tool, answer)], "isError": answer.get("ok") is False}})
 
@@ -542,9 +588,13 @@ class Protocol:
         if identifier is None:
             if method == "notifications/initialized":
                 threading.Thread(target=self.bridge.warm, daemon=True).start()
-            elif method == "notifications/cancelled" and (call := self.calls.get(params.get("requestId"))):
+            elif (method == "notifications/cancelled" and isinstance(params.get("requestId"), (str, int))
+                  and (call := self.calls.get(params["requestId"])) and not call.cancelled.is_set()):
                 call.cancelled.set()
-                threading.Thread(target=self.bridge.stop, args=(call,), daemon=True).start()
+                self.stopping = [thread for thread in self.stopping if thread.is_alive()]
+                stop = threading.Thread(target=self.bridge.stop, args=(call,), daemon=True)
+                self.stopping.append(stop)
+                stop.start()
             return None
         if method == "initialize":
             wanted = params.get("protocolVersion")
@@ -568,45 +618,78 @@ class Successor:
     def __init__(self, protocol: Protocol, code: str):
         self.protocol, self.code = protocol, code
         self.guard, self.waiting, self.retired = threading.Lock(), [], False
+        self.ended = False
         self.process = subprocess.Popen(
             [sys.executable, "-X", "utf8", str(agent_link.ROOT / "NAIA_cli.py"), *protocol.bridge.base, "mcp"], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**os.environ, "NAIA_MCP_SUCCESSOR": "1"},
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        threading.Thread(target=self._relay, daemon=True).start()
+        self.relay = threading.Thread(target=self._relay, daemon=True)
+        self.relay.start()
 
     def give(self, message: dict[str, Any]) -> None:
         with self.guard:
+            if self.ended:   # the relay drained between _current() and give()
+                self._lost(message["id"])
+                return
             if message.get("id") is not None:
                 self.waiting.append(message["id"])
-            with suppress(OSError, ValueError):   # it ended: _relay answers
-                self.process.stdin.write(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
-                self.process.stdin.flush()
+            self._write(message)
+
+    def _write(self, message: dict[str, Any]) -> None:
+        try:
+            self.process.stdin.write(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            # Never retry an ambiguous delivery. EOF lets _relay settle other requests.
+            self.retired = True
+            with suppress(OSError, ValueError):
+                self.process.stdin.close()
+            if message.get("method") == "notifications/cancelled":
+                with suppress(OSError, ValueError):
+                    print("NAIA could not deliver cancellation. Check the job before retrying.", file=sys.stderr, flush=True)
+
+    def cancel(self, identifier: Any, message: dict[str, Any]) -> bool:
+        with self.guard:
+            if identifier not in self.waiting:
+                return False
+            self._write(message)   # flush before a retiring process sees EOF
+            self.waiting.remove(identifier)   # a cancelled call deliberately sends no answer
+            self._close_if_done()
+            return True
+
+    def _close_if_done(self) -> None:
+        if self.retired and not self.waiting:
+            with suppress(OSError):
+                self.process.stdin.close()
 
     def retire(self) -> None:
-        """It ends when what it was asked is answered."""
+        """It ends when all its requests have been answered or cancelled."""
         with self.guard:
             self.retired = True
-            if not self.waiting:
-                with suppress(OSError):
-                    self.process.stdin.close()
+            self._close_if_done()
 
     def _relay(self) -> None:
         for line in self.process.stdout:
-            self.protocol.write(line)
             with suppress(ValueError, AttributeError):
                 message = json.loads(line)
                 if "result" in message or "error" in message:
-                    with self.guard, suppress(ValueError):
+                    with self.guard:
+                        if message.get("id") not in self.waiting:
+                            continue   # the notification won the race with this reply
                         self.waiting.remove(message.get("id"))
-                    if self.retired:
-                        self.retire()
+                        self._close_if_done()
+            self.protocol.write(line)
         self.process.wait()
         with self.guard:
+            self.ended = True
             left, self.waiting = self.waiting, []
         for identifier in left:
-            self.protocol.send({"id": identifier, "error": {"code": -32603, "message": "NAIA's program files changed during this call and it ended "
-                                                            "without an answer. An image may still be in the making: look at `job` before you "
-                                                            "generate again."}})
+            self._lost(identifier)
+
+    def _lost(self, identifier: Any) -> None:
+        self.protocol.send({"id": identifier, "error": {"code": -32603, "message": "NAIA's program files changed during this call and it ended "
+                                                        "without an answer. An image may still be in the making: look at `job` before you "
+                                                        "generate again."}})
 
 
 class Handover:
@@ -630,9 +713,9 @@ class Handover:
         if self.is_one or not isinstance(message, dict):
             return False
         method, params = message.get("method"), message.get("params")
-        if method == "notifications/cancelled":
+        if method == "notifications/cancelled" and message.get("id") is None:
             asked = params.get("requestId") if isinstance(params, dict) else None
-            one = next((row for row in self.successors if asked in row.waiting), None)
+            return any(row.cancel(asked, message) for row in self.successors)
         elif method in ("tools/call", "tools/list") and message.get("id") is not None:
             one = self._current()
         else:
@@ -705,6 +788,7 @@ def serve(args: Any) -> int:
         for one in message if isinstance(message, list) and message else [message]:
             handover.take(one) or protocol.take(one)
     handover.end()
+    protocol.finish_cancellations()
     for call in list(protocol.calls.values()):   # the client is gone; a generation it asked for is still finished and saved
         if call.child is not None and not call.makes:
             with suppress(OSError):

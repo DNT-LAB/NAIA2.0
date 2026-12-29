@@ -42,7 +42,10 @@ class SetupPage(_Workspace):
         browser = patch("webbrowser.open", return_value=True)
         self.browser = browser.start()
         self.addCleanup(browser.stop)
-        os.environ.pop("NAIA_CLI_NO_BROWSER", None)
+        # Model the graphical session required by the mocked browser, even on headless CI.
+        desktop = patch.dict(os.environ, {"DISPLAY": ":0", "NAIA_CLI_NO_BROWSER": "0"})
+        desktop.start()
+        self.addCleanup(desktop.stop)
         answers = agent_connections._answers
         self.nai = [True]   # what NovelAI says to the token; it is never really asked here
         contact = patch.object(agent_connections, "_answers", lambda mode, value: self.nai[-1] if mode == "NAI" else answers(mode, value))
@@ -53,6 +56,12 @@ class SetupPage(_Workspace):
         spawn.start()
         self.addCleanup(spawn.stop)
         self.addCleanup(self.stop)
+
+    def test_headless_linux_never_opens_a_text_browser(self):
+        with patch.object(agent_link, "os", SimpleNamespace(name="posix", environ={})), \
+                patch.object(agent_link, "sys", SimpleNamespace(platform="linux")):
+            self.assertFalse(agent_link.open_browser("http://127.0.0.1/"))
+        self.browser.assert_not_called()
 
     def spawn(self, folder, args):
         """As `serve`, for whichever NAIA folder the command resolved to."""

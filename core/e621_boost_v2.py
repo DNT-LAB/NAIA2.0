@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Iterable
+from functools import lru_cache
 import copy
 import json
 import math
@@ -15,7 +16,8 @@ import zipfile
 import numpy as np
 
 from core.e621_boost_pack_format import CONTEXTS, MEMBERS, MISSING_ID, SCHEMA, decode_id_list, e_form, read_array
-from core.event_map.policy import normalize
+from core.event_map.policy import is_color_only, normalize
+from core.tag_combo.noise import is_color_tag
 from core.tag_combo.person import PERSON_GROUPS, person_group_of
 
 
@@ -72,6 +74,43 @@ for _left, _right in _EXPLICIT_CONFLICTS:
     _CONFLICTS[_left] = _CONFLICTS.get(_left, frozenset()) | {_right}
     _CONFLICTS[_right] = _CONFLICTS.get(_right, frozenset()) | {_left}
 del _left, _right
+
+
+# The combo matcher carries the feature-removal color.txt vocabulary, including
+# prints and stripes. E621 also spells two-tone as two_tone and uses its own
+# names for markings, shading and patterns. Match words so "covered" survives.
+_E621_COLOR_OR_PATTERN = re.compile(
+    r"\b(?:gray|blond|amber|tan|rgb|colou?rs?|colou?red|multicoloured|monotone|monochrome|"
+    r"(?:two|three|multi)[ -]toned?|iridescent|countershade|countershading|"
+    r"patterns?|patterned|camo|floral|polka[ -]dot(?:s|ted)?|stripes?|spotted|speckled|mottled|"
+    r"markings?|pawprint|checkerboard|gingham|tartan|pinstriped)\b"
+    r"|^(?:light|lighter|darker|pale)[ -]"
+    r"(?:skin|skinned|body|hair|fur|ears|tail|face|nose|belly|breasts|balls|areolae)\b"
+)
+# Reviewed E621 names that imply a specific color or design without a color word.
+# Keep these exact: a heart gesture and a flag held in the hand are still useful.
+_E621_DESIGNS = frozenset({
+    "highlights (coloring)", "dipstick antennae", "dipstick ears", "dipstick horn", "dipstick tail",
+    "ringed tail", "tighty whities", "flag clothing", "flag design", "flag swimwear", "pokeball clothing",
+    "heart boxers", "heart clothing", "heart diaper", "heart shirt", "heart topwear", "heart underwear",
+    "star clothing", "starry diaper", "pentagram harness", "childish panties", "childish underwear",
+    "geometric background", "psychedelic background", "dotted background",
+})
+_NON_COLOR_NAMES = frozenset({
+    "black eye (injury)", "black hole", "red panda", "red fox", "dark elf", "dark room",
+    "gold (metal)", "silver (metal)", "orange (fruit)", "strawberry", "tan line", "tan lines",
+    "hand print on butt", "mole (marking)", "colored pencil", "color wheel", "game boy color",
+})
+
+
+@lru_cache(maxsize=16384)
+def is_color_or_pattern(name: str) -> bool:
+    """Only for proposed additions, before either engine spends a selection slot."""
+    tag = normalize(name)
+    if tag in _NON_COLOR_NAMES:
+        return False
+    return (tag in _E621_DESIGNS or is_color_tag(tag) or is_color_only(tag)
+            or bool(_E621_COLOR_OR_PATTERN.search(tag)))
 
 
 def split_prompt_tags(items: Iterable[str]) -> list[tuple[str, float]]:
@@ -430,6 +469,8 @@ class E621BoostV2:
         for (tier, cid), contributions in candidates.items():
             shared = tier == "shared"
             name = self.dan_tags[cid] if shared else self.e_tags[cid]
+            if is_color_or_pattern(name):
+                continue
             tag = name if shared else name.replace("_", " ")
             src = sorted(contributions, key=lambda i: (-contributions[i], self.dan_tags[i]))[:3]
             item = PoolItem(id=cid, tier=tier, tag=tag, score=math.fsum(contributions.values()),

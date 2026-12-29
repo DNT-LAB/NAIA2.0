@@ -12,6 +12,7 @@ import importlib.util
 import math
 import random
 import re
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -334,8 +335,20 @@ class HeadlessPromptBoostService:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             self._e621_recommend = module.recommend_detailed
-        rows = self._e621_recommend(", ".join(input_tags), top_n=15, diversity_cap=3, mode=mode)
-        return [{"tag": tag, "score": score, "cat": cat, "src": src} for tag, score, cat, src in rows]
+        from core.e621_boost_v2 import is_color_or_pattern
+
+        # Preserve the static engine's order. Its category and total limits
+        # must count only the suggestions left after removing color variants.
+        rows = self._e621_recommend(", ".join(input_tags), top_n=sys.maxsize, diversity_cap=0, mode=mode)
+        counts, results = {}, []
+        for tag, score, cat, src in rows:
+            if is_color_or_pattern(tag) or counts.get(cat, 0) >= 3:
+                continue
+            counts[cat] = counts.get(cat, 0) + 1
+            results.append({"tag": tag, "score": score, "cat": cat, "src": src})
+            if len(results) == 15:
+                break
+        return results
 
     def _run_e621_boost(self, context, input_tags: list, target_tags: list):
         """Use v2 only on explicit selection. Never mix settings or debug state between requests."""

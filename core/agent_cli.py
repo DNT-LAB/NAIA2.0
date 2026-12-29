@@ -36,6 +36,8 @@ other manners of drawing nobody asked for go by themselves; things and poses tha
 When the user has described the picture (who does what, where, clothes, light), add --no-post: nothing is borrowed. --prompt sends exactly your words, without the preset's artists and quality tags: only for a prompt the user dictated.
 explore turns the user's words into tags, counts the posts that have them, and lists tags to add and usual scenes. A part without a tag is
 said back: give it as a short English phrase, it is written into the prompt. Never conclude from one empty search that no tag exists.
+Korean slang and idioms work offline. Keep the action with the comparison ("개같이 엎드려"). Use hints to interpret the request,
+never paste a dictionary explanation into the prompt. Kiwi is optional for unusual spellings and short words in context.
 `options` shows and changes how --scene works, for this session. When a name fits several characters the answer is `character_unclear`
 with a numbered picture: show it, ask the user, and repeat the command with the number. --dry-run shows a prompt; the same command without
 it makes that one.
@@ -1194,17 +1196,18 @@ def execute(context, source, args, secrets=(), session=None):
                 "selection_help": "Omit --preset to use the user's current preset; only override settings you have a reason to change. "
                                   f"To keep one for this session: connections use {args.mode} --preset NAME"}
     if args.command == "tags":
-        from app.backend.server.autocomplete_commands import search_kr_tags
         from core import agent_tags
         agent_tags.prepare(context, source)
         words = agent_tags.words(args.query)
-        found = [search_kr_tags(context, word, limit=args.limit) for word in (words if len(words) > 1 else [args.query])]
+        rows = [agent_tags.lookup(context, word, args.limit) for word in (words if len(words) > 1 else [args.query])]
         if not getattr(context, "kr_tags_raw", None):
             from core.agent_setup import SetupRequired, asset_catalog
             raise SetupRequired("asset_setup_required", "Bundled tag dictionaries are unavailable. Inspect the catalog and restore missing bundle files; preview packs do not replace dictionaries.",
                                 {"requires_user_input": True, "catalog": asset_catalog(source),
                                  "request": {"command": "tags", "query": args.query}, "submitted": False})
-        rows = [{"query": word, "tags": rows, **({} if rows else near_tags(context, word))} for word, rows in zip(words if len(words) > 1 else [args.query], found)]
+        for row in rows:
+            if not row["tags"]:
+                row.update(near_tags(context, row["query"]))
         return {"queries": rows} if len(words) > 1 else rows[0]
     from core import agent_size
     drawn = None

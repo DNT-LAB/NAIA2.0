@@ -92,28 +92,29 @@ def explore(context: Any, source: Any, args: Any, session: Any) -> dict[str, Any
         return index.resolve(tag) is not None
     left_out, kept = [], agent_explore.split_list(getattr(args, "kept_exclude", ""))
     for term in agent_explore.split_list(args.exclude):   # what the user does not want is said in the same words
-        tag = "" if term.startswith("*") or term in kept else next((row["tag"] for row in agent_compose.read_words(context, source, term, knows)), "")
-        left_out.append("*" + tag if tag else term)
+        excluded = [] if term.startswith("*") or term in kept else agent_compose.read_words(context, source, term, knows, args.ratings)
+        left_out.extend(["*" + row["tag"] for row in excluded if row["tag"]] or [term])
     args.exclude = ", ".join(dict.fromkeys(left_out))
     engine, state = agent_explore._conditions(service, args)
     read, phrases = [], agent_compose.still_wished(getattr(args, "phrases", None) or [], args.exclude)
     block = service.permanent_block(index, service.permanent_text())
     words = []
-    for word in agent_compose.read_words(context, source, args.query, knows):
+    for word in agent_compose.read_words(context, source, args.query, knows, args.ratings):
         whole = " ".join(word["parts"]).split() == word["phrase"].split()   # "reading book" is two tags and nothing else
         korean = not word["tag"] and not word["phrase"]
         words += [{**word, "tag": part, "phrase": "", "partly": korean} for part in word["parts"]] if word["parts"] and (whole or korean) else [word]
     for word in words:
         said = word["said"]
+        hints = {"hints": word["hints"]} if word.get("hints") else {}
         if not word["tag"]:
-            read.append({"said": said, "no_tag": True, "words": word["phrase"],
+            read.append({"said": said, "no_tag": True, "words": word["phrase"], **hints,
                          **({} if word["phrase"] else {"do": "If this is a person's name, look the person up and give the name when drawing; "
                                                                      "otherwise say this part as a short English phrase, with `from` this result"})})
             if word["phrase"] and word["phrase"] not in phrases:
                 phrases.append(word["phrase"])
             continue
         found = engine.check("include", "*" + word["tag"], state=state)
-        row = {"said": said, "tag": word["tag"], **({"or": word["or"]} if word["or"] else {}),
+        row = {"said": said, "tag": word["tag"], **hints, **({"or": word["or"]} if word["or"] else {}),
                **({"only_part": True} if word.get("partly") else {})}
         # A word that would leave a handful of posts is not a condition: it is written into the prompt, and the images stay varied.
         together = int(found.get("count_after") or 0) if found["kind"] == "chip" else 0

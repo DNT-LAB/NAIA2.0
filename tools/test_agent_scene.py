@@ -300,6 +300,43 @@ class Scene(tiny.Narrow):
             self.assertEqual(read("해변에서 사는"), ["beach"])
             self.assertFalse([word for word in found if "사기" in word], "사기 is a scam, not living somewhere")
 
+    def test_what_is_not_done_is_no_tag(self):
+        meant = {"바다": ["ocean"], "보지": ["pussy"], "자지": ["penis"], "모자": ["hat"], "비": ["rain"], "고양이": ["cat"], "아래에서": ["from below"], "바지": ["pants"], "치마": ["skirt"], "돼지 마스크": ["pig mask"]}
+        with patch.object(agent_compose, "_korean_tags", side_effect=lambda context, source, word, *rest, **more: meant.get(word, [])):
+            for text, tags, unread in (("바다를 보지 않는", [], ["바다를", "보지", "않는"]), ("자지 못하는 소녀", ["1girl"], ["자지", "못하는"]), ("카메라를 보지 마", [], None),
+                                       ("비 오는 밤 모자를 쓰지 않은 소녀", ["rain", "1girl"], ["밤", "모자를", "쓰지", "않은"]), ("바지 말고 치마", ["skirt"], ["바지", "말고"]),
+                                       ("비 오는 바다", ["rain", "ocean"], []), ("귀여운 고양이", ["cat"], []), ("바다 아래에서", ["ocean"], ["아래에서"]), ("하얀 돼지 마스크", ["pig mask"], ["하얀"])):
+                left = []
+                self.assertEqual(agent_compose._korean_parts(None, None, text, lambda tag: True, left), tags, text)
+                if unread is not None:
+                    self.assertEqual(left, unread, text)
+
+    def test_a_wish_read_in_parts_is_understood_when_nothing_is_left(self):
+        from types import SimpleNamespace
+        with patch.object(agent_compose, "_korean_tags", side_effect=lambda context, source, word, *rest, **more: {"해변": ["beach"]}.get(word, [])):
+            read = lambda scene: agent_compose._wishes(SimpleNamespace(kr_tags_raw={}), None, SimpleNamespace(scene=scene, ratings="g"), lambda tag: True)
+            tags, write, lost = read("해변에서 노는")
+            self.assertEqual((tags, write, lost), (["beach", "playing"], [], []))
+            self.assertEqual([row["said"] for row in read("해변에서 어슬렁거리는")[2]], ["해변에서 어슬렁거리는"])
+
+    def test_korean_words_written_in_the_picture_stay_as_they_are(self):
+        said = 'korean, handwritten text: "안녕, 잘 지내?"'
+        for scene in (f"library, speech bubble, {said}", f"{said}, library, speech bubble"):
+            for more in ((), ("--no-post",)):
+                self.assertIn('handwritten text: "안녕, 잘 지내?"', self.scene(scene, more=more)["prompt"])
+        self.ok("options", "set", "prompt_from", "written")
+        self.assertIn('handwritten text: "안녕, 잘 지내?"', self.scene(f"library, {said}")["prompt"])
+        self.assertEqual(agent_compose._terms('5" heels, library, 도서관'), ['5" heels', "library", "도서관"], "an open mark holds nothing together")
+        self.assertEqual(agent_compose._terms('text: 안녕, "비 오는, 거리"'), ["text: 안녕", '"비 오는', '거리"'], "a quoted wish is still a wish")
+
+    def test_an_opinion_and_a_rare_name_are_not_the_tag(self):
+        from types import SimpleNamespace
+        words = {"thumb sucking": {"keywords_kr": "<엄지빨기>, 귀여운"}, "x3": {"keywords_kr": "<표정>", "description": "귀여운 고양이 입 모양"},
+                 "drinking fountain": {"keywords_kr": "<행위>, 물 마시기"}, "drinking": {"keywords_kr": "<마시기>"}}
+        with patch("core.agent_characters._korean", return_value=[[("thumb sucking", 550), ("x3", 9000), ("drinking fountain", 249), ("drinking", 21043)]]):
+            read = lambda word: agent_compose._korean_tags(SimpleNamespace(kr_tags_raw=words), None, word, lambda tag: True)
+            self.assertEqual([read("귀여운"), read("귀여운 고양이"), read("물 마시기"), read("마시기")], [[], [], [], ["drinking"]])
+
     def test_drinking_is_no_marshmallow(self):
         from types import SimpleNamespace
         words = {"marshmallow": {"keywords_kr": "<마시멜로>", "description": "설탕, 물, 젤라틴 등으로 만든 과자."}, "drinking water": {"keywords_kr": "<음수>", "description": "물을 마시는 행위."}}

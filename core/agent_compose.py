@@ -405,6 +405,9 @@ _STEMS = {stem for stems in _VERBS.values() for stem in stems} | set("나여파�
 
 
 _OTHER_NOUN = set("사나도부가")   # 사기 is a scam, 도기 pottery
+_OPINION = {"귀여운", "귀엽게", "예쁜", "예쁘게", "멋진", "멋있는"}   # nothing one could draw; 귀여운 is a keyword of thumb sucking
+# "바다를 보지 않는": what is not done, with its object. Its words must not be read by themselves (보지, 자지; the hat of "모자를 쓰지 않은").
+_NOT = re.compile(r"(?:(?<!\S)\S+(?:을|를|에|은|는|도|이|가)\s+)?(?<!\S)(\S*지)(?:는|도|를)?\s+((?:않|못\s?하|못\s?한)\S*|말고|말아\S*|말라\S*|마|마라|마세요)(?!\S)")
 
 
 def _verb(word: str) -> tuple[bool, str]:
@@ -413,6 +416,12 @@ def _verb(word: str) -> tuple[bool, str]:
     if stem not in _STEMS or word[-1] == "고" and not any(stem in stems for stems in _VERBS.values()):   # "보고", "사고" are nouns too
         return False, ""
     return True, next((tag for tag, stems in _VERBS.items() if stem in stems), "")
+
+
+def _own(phrase: str) -> str:
+    """The tag of the verb that a phrase of several words ends with: "물 마시는", "물 마시기" -> drinking."""
+    *before, last = phrase.split() or [""]
+    return next((tag for tag, stems in _VERBS.items() if last[:-1] in stems), "") if before and last[-1:] in {"는", "고", "기"} else ""
 
 
 def _bare(word: str) -> str:
@@ -425,7 +434,10 @@ def _korean_tags(context: Any, source: Any, word: str, knows: Any, exact: bool =
     open mouth; "책 꺼내기": breasts out), so every word of the wish has to be in the tag's Korean names or description.
     `exact`: only a tag with exactly this name."""
     from core.agent_characters import _korean
+    if word in _OPINION:
+        return []
     parts = [_bare(part) for part in word.split()]
+    denied = f"{found[1]} {found[2][0]}" if (found := _NOT.search(word)) else ""
 
     def said(part: str, about: str) -> bool:
         """A verb is there in another form (끼기: 팔짱을 낀). A noun of one syllable has to begin a short word: "비" is not in "이비스"."""
@@ -441,9 +453,9 @@ def _korean_tags(context: Any, source: Any, word: str, knows: Any, exact: bool =
                 continue
             if word.replace(" ", "") in names:
                 named.append((names.count(word.replace(" ", "")) < 2, tag, posts))
-            elif not exact and len(parts) > 1 and posts >= RARE:   # one word alone: only a tag of that name; "로시" is not russia (로시야)
+            elif not exact and len(parts) > 1 and posts >= RARE and not _OPINION.intersection(parts):   # one word alone: only a tag of that name; "로시" is not russia (로시야)
                 about = f"{' '.join(names)} {entry.get('_kw_lower') or ''} {entry.get('description') or ''}".replace("마시멜로", "")   # drinking (마시는) is no marshmallow
-                if all(said(part, about) for part in parts):
+                if denied in about and all(said(part, about) for part in parts):
                     covering.append((tag, posts))
         if named or covering:   # a name given twice, as group and as name, is the tag's own: 숲 is forest before nature
             called = [(tag, posts) for _, tag, posts in sorted(named, key=lambda row: row[0])]
@@ -455,6 +467,8 @@ def _korean_tags(context: Any, source: Any, word: str, knows: Any, exact: bool =
             first, near = usual(called), usual(covering)
             if not first or near and posts[near] >= 50 * posts[first]:   # "한 팔 들기": arm up, not arm above head
                 first = near
+            if (own := _own(word)) and first != own and dict(rows).get(own, 0) >= 50 * posts[first]:   # "물 마시기" is not only at a fountain
+                return []
             others = [tag for tag, _ in found if tag != first]
             return [tag.replace("_", " ") for tag in (first, *(tag for tag in others if posts[tag] * 50 >= posts[first]))]
     return []
@@ -470,11 +484,14 @@ def _people_tag(word: str) -> str:
     return ""
 
 
-def _korean_parts(context: Any, source: Any, text: str, knows: Any) -> list[str]:
-    """Tags for the parts of a Korean wish that has no tag as a whole: "비 오는 거리" -> rain, street."""
+def _korean_parts(context: Any, source: Any, text: str, knows: Any, left: list[str] | None = None) -> list[str]:
+    """Tags for the parts of a Korean wish that has no tag as a whole: "비 오는 거리" -> rain, street. `left` gets the words that none of them says."""
     words, at, found = text.split(), 0, []
+    text, denied = " ".join(words), set()
+    for match in _NOT.finditer(text):
+        denied |= set(range(text[:match.start()].count(" "), text[:match.end()].count(" ") + 1))
     while at < len(words):
-        for end in range(len(words), at, -1):
+        for end in range(next((n for n in range(at, len(words)) if n in denied), len(words)), at, -1):
             part = " ".join([*words[at:end - 1], _bare(words[end - 1])])
             if set(map(_bare, part.split())) <= _VAGUE or part == text:
                 continue
@@ -485,7 +502,8 @@ def _korean_parts(context: Any, source: Any, text: str, knows: Any) -> list[str]
                 at = end
                 break
             verb = plain[:-1] + "기" if len(words[end - 1]) > 1 and plain.endswith("는") and words[end - 1][:-1] not in _OTHER_NOUN else ""   # "책 읽는" -> 책 읽기
-            wishes = [wish for wish in dict.fromkeys(("" if is_verb else part, verb)) if wish and not _LIGHT.search(wish)]
+            whole = "" if plain.endswith(("에서", "으로")) else plain   # 고양이, 사과, 파도 only look like a noun with a particle
+            wishes = [wish for wish in dict.fromkeys((*(() if is_verb else (part, whole)), verb)) if wish and not _LIGHT.search(wish)]
             tags = [tag] if (tag := _people_tag(plain) or _people_tag(part)) else next(filter(None, (
                 _korean_tags(context, source, wish, knows, exact=" " not in wish or not wish.endswith("기")) for wish in wishes)), [])
             if tags:
@@ -493,15 +511,52 @@ def _korean_parts(context: Any, source: Any, text: str, knows: Any) -> list[str]
                 at = end
                 break
         else:
+            if left is not None and (at in denied or not (_bare(words[at]) in _VAGUE or words[at] in _OPINION or _LIGHT.search(words[at]))):
+                left.append(words[at])
             at += 1
     return list(dict.fromkeys(found))
 
 
-def read_words(context: Any, source: Any, text: str, knows: Any) -> list[dict[str, Any]]:
+# English and then a colon or a quotation mark before the first Korean letter: what is written or said in the picture.
+_WRITTEN_IN = re.compile(r"[^가-힣]*[A-Za-z][^가-힣]*[:\"“「『][^가-힣]*[가-힣]", re.DOTALL)
+
+
+def _terms(text: str) -> list[str]:
+    """Like _split, but Korean words in quotation marks stay together: `korean text: "안녕, 잘 지내?"`."""
+    out, open_ = [], []
+    for term in _split(text):
+        open_.append(term)
+        whole = ", ".join(open_)
+        if whole.count('"') % 2 == 0 and whole.count("“") <= whole.count("”"):
+            out += [whole] if _WRITTEN_IN.match(whole) else open_
+            open_ = []
+    return [*out, *open_]
+
+
+def _scene_terms(text: str):
+    for term in _terms(text):
+        if not re.search("[가-힣]", term):
+            yield term, (), False
+            continue
+        if _WRITTEN_IN.match(term):
+            yield term, (term,), False
+            continue
+        from core.agent_korean import segments
+        pieces = list(segments(term))
+        for piece, meanings in pieces:
+            yield piece, meanings, len(pieces) > 1
+
+
+def read_words(context: Any, source: Any, text: str, knows: Any, ratings: str = "g") -> list[dict[str, Any]]:
     """What each entry of the user's words means: {said, tag, or: other tags it can mean, phrase: to be written as it is, parts: tags in it}.
     Neither a tag nor a phrase: a Korean entry the dictionary does not know."""
     out = []
-    for term in _split(text):
+    for term, meanings, beside_idiom in _scene_terms(text):
+        if meanings:
+            for meaning in meanings:
+                tag = meaning if knows(meaning) else ""
+                out.append({"said": term, "tag": tag, "phrase": "" if tag else meaning, "or": [], "parts": []})
+            continue
         word = _plain(term)
         word = _people_tag(word) or word
         if not word:
@@ -509,9 +564,30 @@ def read_words(context: Any, source: Any, text: str, knows: Any) -> list[dict[st
         row: dict[str, Any] = {"said": term, "tag": "", "or": [], "phrase": "", "parts": []}
         out.append(row)
         if not word.isascii():
-            tags = [alone] if (alone := _verb(word)[1]) and knows(alone) else _korean_tags(context, source, word, knows)
+            # A fragment of an idiom is not a name request (메이드 -> maid, not a named maid, 하루 -> not an artist).
+            def general(tag: str) -> bool:
+                raw = getattr(context, "kr_tags_raw", None) or {}
+                info = raw.get(tag) or raw.get(tag.replace("_", " ")) or {}
+                return info.get("_cat") not in {"artist", "character", "copyright"} and knows(tag)
+
+            accepted = general if beside_idiom else knows
+            if re.match(r"개\s+같이(?:\s|$)", word):
+                word = word.replace("개 같이", "개같이", 1)
+            tags = [alone] if (alone := _verb(word)[1]) and knows(alone) else _korean_tags(context, source, word, accepted)
             if not tags:
-                row["parts"] = _korean_parts(context, source, word, knows)
+                if re.search("[가-힣]", word):
+                    from core import agent_korean
+                    if hints := agent_korean.hints(word, ratings):
+                        row["hints"] = hints
+                        literal = agent_korean.literal(word, hints)
+                        if literal and knows(literal):
+                            row["tag"] = literal
+                            continue
+                        if literal and word == "불멍":
+                            row["phrase"] = literal
+                            continue
+                row["parts"] = _korean_parts(context, source, word, general if row.get("hints") else accepted, left := [])
+                row["left"] = left
                 continue
             word, *others = tags
             row["or"] = others[:3]
@@ -538,12 +614,12 @@ def still_wished(phrases: list[str], exclude: str) -> list[str]:
     return [phrase for phrase in phrases if not any(f" {term} " in f" {phrase.lower()} " for term in out)]
 
 
-def _wishes(context: Any, source: Any, args: Any, knows: Any) -> tuple[list[str], list[str], list[str]]:
+def _wishes(context: Any, source: Any, args: Any, knows: Any) -> tuple[list[str], list[str], list[dict[str, Any]]]:
     """(tags to look for, wishes to write as they are, words not understood) from the scene."""
-    read = read_words(context, source, args.scene, knows)
+    read = read_words(context, source, args.scene, knows, getattr(args, "ratings", "g"))
     search, parts = [row["tag"] for row in read if row["tag"]], [part for row in read for part in row["parts"]]
     write = [*still_wished(getattr(args, "phrases", None) or [], getattr(args, "exclude", "") or ""), *(row["phrase"] for row in read if row["phrase"])]
-    lost = [row["said"] for row in read if not row["tag"] and not row["phrase"]]
+    lost = [row for row in read if not row["tag"] and not row["phrase"] and (not row["parts"] or row.get("left"))]
     # What was said comes before what was only read out of a phrase.
     return list(dict.fromkeys([*search, *parts])), list(dict.fromkeys(write)), lost
 
@@ -616,12 +692,15 @@ def _record(source: str, total: int, used: list[str], missing: list[str], standi
             **({"permanent_exclude": standing} if standing else {})}
 
 
-def _extra(missing: list[str], write: list[str], lost: list[str], used: list[str]) -> list[str]:
+def _extra(missing: list[str], write: list[str], lost: list[dict[str, Any]], used: list[str]) -> list[str]:
     if lost:
-        raise ComposeError("words_not_understood", "No tag was found for: " + ", ".join(lost),
-                           {"words": lost, "note": "Nothing to ask the user: write these yourself in English, one thing per entry, as tags or short phrases "
-                                                   "(\"rain, night, neon lights, light reflected in puddles\"), and call this again at once. If the user described "
-                                                   "the picture, add --no-post (no_post)"})
+        words = [row["said"] for row in lost]
+        hints = {row["said"]: row["hints"] for row in lost if row.get("hints")}
+        raise ComposeError("words_not_understood", "No tag was found for: " + ", ".join(words),
+                           {"words": words, **({"hints": hints} if hints else {}),
+                            "note": "Nothing to ask the user: write these yourself in English, one thing per entry, as tags or short phrases "
+                                    "(\"rain, night, neon lights, light reflected in puddles\"), and call this again at once. If the user described "
+                                    "the picture, add --no-post (no_post)"})
     return [tag for tag in [*missing, *write] if tag not in used]
 
 
@@ -650,21 +729,14 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     names = [row for row in people if row.get("name") and not row.get("asset")]
     if getattr(args, "layout", "") and way == "auto":   # what somebody does on a post ("eating", "looking to the side") would be in every panel
         way = "written"
-        if not (asked or "").isascii():
-            from core.agent_tags import prepare
-            prepare(context, source)
-            counts = agent_explore._tag_posts(source.project_root)
-            search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
-            asked = ", ".join([*search, *_extra([], write, lost, search)])
     described = len([term for term in _split(asked) if not _COUNTED.match(_plain(term))]) >= DESCRIBED and way == "auto" and not (
         args.include or args.from_result or args.persons or getattr(args, "leave_out", "") or getattr(args, "shown_posts", None))
     if no_post := bool(getattr(args, "no_post", False)) or described:   # this picture only: a post would only add what is not the user's
-        from core.agent_tags import prepare
         way = "written"
-        prepare(context, source)
+        # _korean_tags prepares the full dictionary on demand. A direct idiom needs only the tag counts.
         counts = agent_explore._tag_posts(source.project_root)
         search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
-        said = [_plain(term) for term in _split(asked) if term.isascii()]   # in the user's order, and nothing read out of a phrase
+        said = [_plain(term) for term in _terms(asked) if term.isascii()]   # in the user's order, and nothing read out of a phrase
         asked = ", ".join([*(_plain(term.lstrip("*")) for term in _split(args.include)), *said,
                            *(tag for tag in _extra([], [*search, *write], lost, said) if not any(f" {tag} " in f" {phrase} " for phrase in said))])
     drawn = None
@@ -678,6 +750,10 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     elif not no_post and (args.include or args.from_result):   # --from a narrowed result: these posts and no others
         drawn = _from_event_map(context, source, args, people)
     elif way == "written":
+        if not no_post and (re.search("[가-힣]", asked or "") or getattr(args, "layout", "") and not (asked or "").isascii()):
+            counts = agent_explore._tag_posts(source.project_root)
+            search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
+            asked = ", ".join([*search, *_extra([], write, lost, search)])
         tags = list(dict.fromkeys([*head_count(people), *(_plain(term) for term in _split(asked))]))
         drawn = ([{"general": ", ".join(tags), "event_map_combo": True, "draft_protected": tags, "draft_extra": "", "rating": args.ratings[0]}
                   for _ in range(args.count)], {"source": "as written"}, [])

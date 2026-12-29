@@ -12,6 +12,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -117,6 +118,28 @@ def _load(context: Any, source: Any) -> str:
 def words(text: str) -> list[str]:
     """`a, b, c` asks for several words in one call, so the index is loaded once."""
     return list(dict.fromkeys(part.strip() for part in text.split(",") if part.strip()))
+
+
+def lookup(context: Any, word: str, limit: int) -> dict[str, Any]:
+    """Resolve a whole idiom first. Keep search results for ordinary words and ambiguous glosses."""
+    from app.backend.server.autocomplete_commands import search_kr_tags
+    extra = {}
+    if re.search("[가-힣]", word):
+        from core import agent_korean
+        pieces = list(agent_korean.segments(word))
+        meanings = pieces[0][1] if len(pieces) == 1 else ()
+        if meanings:
+            extra["hints"] = {word: ", ".join(meanings)}
+        elif hints := agent_korean.hints(word):
+            extra["hints"] = hints
+            if literal := agent_korean.literal(word, hints):
+                meanings = (literal,)
+        if meanings:
+            exact = [row for tag in meanings for row in search_kr_tags(context, tag, limit=max(20, limit))
+                     if row["tag"].replace("_", " ") == tag]
+            if exact:
+                return {"query": word, "tags": exact[:limit], **extra}
+    return {"query": word, "tags": search_kr_tags(context, word, limit=limit), **extra}
 
 
 def _prune(folder: Path) -> None:

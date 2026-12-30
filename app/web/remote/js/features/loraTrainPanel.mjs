@@ -122,7 +122,8 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
     height: Math.min(680, win.innerHeight - 36), minHeight: 340, resizable: true,
     onClose() { win.removeEventListener('resize', shell.bringIntoView); win.clearTimeout(timer); win.clearTimeout(installTimer); drawSend(); onStateChange(); },
   });
-  // 결과 화면 오른쪽 아래에 뜬다 - 지금 보이는 그림을 학습 그림에 넣는다. 이 창이 열려 있거나, 학습기에 연결돼 있거나, 늘 켜 두었을 때(사용자 지정 2026-12-29)
+  // 결과 화면 오른쪽 아래에 뜬다 - 지금 보이는 그림을 학습 그림에 넣는다. [버튼 활성화] 체크를 그대로 따르고(사용자 지적 2026-12-30),
+  // 한 번도 정하지 않았으면 학습기에 연결돼 있는 동안 켜진 것으로 본다
   const sendShown = document.createElement('div'), sendOne = document.createElement('button'), sendOpen = document.createElement('button');
   sendShown.className = 'ltr-send'; sendShown.hidden = true;
   sendOne.type = sendOpen.type = 'button';
@@ -139,10 +140,13 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
   sendOpen.onclick = () => open();
   sendShown.append(sendOne, sendOpen);
   viewer?.append(sendShown);
-  let sendOn = false;
-  try { sendOn = win.localStorage.getItem(SEND_KEY) === '1'; } catch { /* 저장소가 막힌 브라우저 - 꺼진 것으로 본다 */ }
+  let sendChoice = null;                                   // '1' 켬 · '0' 끔 · null 아직 정하지 않음
+  try { sendChoice = win.localStorage.getItem(SEND_KEY); } catch { /* 저장소가 막힌 브라우저 - 정하지 않은 것으로 본다 */ }
+  const sendOn = () => (sendChoice === '1' || sendChoice === '0' ? sendChoice === '1' : Boolean(link ? link.linked : paired));
   function drawSend() {
-    sendShown.hidden = !(shell.isOpen() || sendOn || (link ? link.linked : paired));
+    const on = sendOn(), box = shell.body.querySelector('[data-sendon]');
+    sendShown.hidden = !on;
+    if (box) box.checked = on;
     sendOne.textContent = '트레이너로 보내기 (' + images().length + ')';
   }
   shell.body.innerHTML = `
@@ -195,8 +199,8 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
       <button type="button" class="tagsearch-act" data-clear>모두 빼기</button></div>
     <div class="ltr-thumbs" data-in="pics" data-thumbs></div>
     <div class="ltr-box" data-in="pics"><strong>새로 만드는 그림도 넣으려면</strong>
-      <div class="ltr-note">이 창이 열려 있거나 학습기에 연결되어 있으면 결과 그림 오른쪽 아래에 [트레이너로 보내기]가 나옵니다.</div>
-      <label class="ltr-check"><input type="checkbox" data-sendon>트레이너로 보내기 버튼 활성화 - 창을 닫거나 연결이 없어도 계속 보입니다</label>
+      <div class="ltr-note">버튼을 켜 두면 결과 그림 오른쪽 아래에 [트레이너로 보내기]가 나옵니다. 이 창을 닫거나 학습기 연결을 종료해도 그대로 남습니다.</div>
+      <label class="ltr-check"><input type="checkbox" data-sendon>트레이너로 보내기 버튼 활성화</label>
       <label class="ltr-check"><input type="checkbox" data-autotag disabled>자동 태깅 활성화 - 저장할 때 캡션 파일(TXT)도 함께 저장합니다</label></div>
 
     <label class="ltr-wide" data-in="caps">공통 프롬프트 (모든 캡션의 맨 앞에 붙습니다. 트리거 단어도 여기에 적습니다)<input class="tagsearch-input" data-common maxlength="2000" spellcheck="false" placeholder="없어도 됩니다"></label>
@@ -1133,10 +1137,9 @@ export function createLoraTrainPanel({document, window: win, showToast = () => {
   };
   get('relink').onclick = openSetup;
   get('unlink').onclick = unlink;
-  get('sendon').checked = sendOn;
   get('sendon').onchange = event => {
-    sendOn = event.target.checked;
-    try { win.localStorage.setItem(SEND_KEY, sendOn ? '1' : '0'); } catch { showToast('이 브라우저에 설정을 저장하지 못했습니다. 새로고침하면 꺼집니다.', 'error'); }
+    sendChoice = event.target.checked ? '1' : '0';
+    try { win.localStorage.setItem(SEND_KEY, sendChoice); } catch { showToast('이 브라우저에 설정을 저장하지 못했습니다. 새로고침하면 처음 상태로 돌아갑니다.', 'error'); }
     drawSend();
   };
   get('monitor').onclick = get('pastview').onclick = () => openMonitor();

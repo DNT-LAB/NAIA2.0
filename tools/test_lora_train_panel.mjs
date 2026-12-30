@@ -218,7 +218,7 @@ const PLAN = {source: 'engine', comfy: 'C:/engine', gpu: {name: 'GPU', free_mb: 
     assert.equal(field('past').hidden, hidden, name);
   }
 }
-{ // [트레이너로 보내기] - 연결돼 있거나 늘 켜 두었으면 창을 닫아도 보인다. 연결을 종료하면 사라진다
+{ // [트레이너로 보내기] - [버튼 활성화] 체크를 그대로 따른다. 정한 적이 없으면 연결돼 있는 동안 켜진 것으로 본다
   const stored = {};
   const make = async (linked, paired) => {
     const viewer = new Element(), sent = [];
@@ -234,7 +234,7 @@ const PLAN = {source: 'engine', comfy: 'C:/engine', gpu: {name: 'GPU', free_mb: 
   };
   assert.equal((await make(false, false)).shown(), false);
   const {panel, field, add, sent, shown, label} = await make(true, true);
-  assert.equal(shown(), true);                              // 창을 연 적이 없어도
+  assert.deepEqual([shown(), field('sendon').checked], [true, true]);      // 창을 연 적이 없어도
   add('a.png', 'b.png'); await tick();
   assert.equal(label(), '트레이너로 보내기 (2)');
   field('clear').onclick();
@@ -243,12 +243,18 @@ const PLAN = {source: 'engine', comfy: 'C:/engine', gpu: {name: 'GPU', free_mb: 
   assert.deepEqual([field('unlink').hidden, shown()], [false, true]);
   await field('unlink').onclick();
   assert.deepEqual([sent.length, shown(), field('unlink').hidden, field('relink').textContent], [1, false, true, '연결하기']);
+  assert.equal(field('sendon').checked, false);
   assert.match(sent[0], /link=x$/);
   field('relink').onclick();
   assert.equal(field('address').value, 'me@server');
   field('sendon').onchange({target: {checked: true}});
   assert.equal(shown(), true);
   assert.equal((await make(false, false)).shown(), true);   // 새로고침한 뒤에도
+  field('sendon').onchange({target: {checked: false}});
+  assert.equal(shown(), false);
+  const off = await make(true, true);                       // 연결돼 있고 창을 열어도 꺼 둔 것이 이긴다
+  off.panel.open(); await tick();
+  assert.deepEqual([off.field('unlink').hidden, off.shown(), off.field('sendon').checked], [false, false, false]);
 }
 { // 메모리를 다시 확인하는 사이 뺀 그림은 보내지 않는다. 모두 뺐으면 시작하지 않는다
   for (const off of [1, 2]) {

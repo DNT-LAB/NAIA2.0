@@ -53,7 +53,8 @@ export const DANBOORU_WEIGHT_DEFAULTS = {
 // 가변 프롬프트가 고를 수 있는 갈래(이벤트 맵 대분류 id) - 사용자 결정 12-07: 사물 · 배경 · 상황만, 기본 상황.
 const VARIABLE_AXES = [['object', '사물'], ['scene', '배경·장소'], ['situation', '상황·상태']];
 
-const CONTEXT_OPTIONS = [['off', '끔'], ['rating', '등급'], ['rating_person', '등급 + 인원']];
+// 얼마나 드문지를 어느 게시물에서 재는가
+const CONTEXT_OPTIONS = [['off', '전체'], ['rating', '같은 등급'], ['rating_person', '같은 등급 · 인원']];
 // 단위는 제목 체크 상자로 켜고 끈다(끄면 step 0). 꺼져 있을 때 단추는 0.05 를 가리킨다.
 const STEP_OPTIONS = [[0.05, '0.05'], [0.1, '0.1'], [0.25, '0.25']];
 const RATIO_OPTIONS = [[5, '5%'], [10, '10%'], [15, '15%']];
@@ -213,37 +214,38 @@ export function createDanbooruFeedbackController({
       <section class="daw-sec" id="dawBaseSec">
         <div class="daw-head"><label class="daw-toggle"><input type="checkbox" id="dawBaseOn"${s.base_on ? ' checked' : ''}> 자동 가중치</label>
           <span class="daw-val" id="dawMagText"></span></div>
-        <div class="daw-desc">태그가 얼마나 흔한지로 기본 가중치를 정합니다. 끄면 모든 태그가 1.00에서 시작합니다</div>
+        <div class="daw-desc" id="dawBaseDesc"></div>
         <div class="daw-body">
-          <div class="daw-row">
+          <div class="daw-row" title="올릴수록 드문 태그와 흔한 태그의 가중치 차이가 커집니다">
             <span class="daw-key">강도</span>
             <input type="range" class="daw-range" id="modDanMagnitude" min="1" max="10" step="1" value="${esc(mag)}">
           </div>
-          <div class="daw-row daw-wrap" title="상황 반영 - 지금 프롬프트의 등급 · 인원에 맞춰 기본 가중치를 정합니다">
-            <span class="daw-key">상황</span>
+          <div class="daw-row daw-wrap" title="태그가 드문지를 어느 게시물에서 잴지 정합니다. 섞는 정도는 고급의 [기준 반영]에서 바꿉니다">
+            <span class="daw-key">기준</span>
             ${seg('context', CONTEXT_OPTIONS, s.context_mode)}
             <span class="daw-hint" id="dawCtxNow"></span>
           </div>
+          <div class="daw-hint daw-ex" id="dawCtxHint"></div>
         </div>
       </section>
       <section class="daw-sec" id="dawVibSec">
         <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawVibOn"${s.vibration_on ? ' checked' : ''}> Vibration</span></label>
-        <div class="daw-desc" title="강조된 태그는 단위로 묶기와 Chaos 를 받지 않습니다">생성마다 일부 프롬프트를 강하게 강조합니다</div>
+        <div class="daw-desc" title="강조된 태그는 연관 태그 묶기와 Chaos를 받지 않습니다">[Random]마다 태그 몇 개를 무작위로 골라 가중치를 더 올립니다</div>
         <div class="daw-body">
-          <div class="daw-row" title="가중치가 붙는 태그 중에서 고릅니다. 적어도 1개는 고릅니다">
+          <div class="daw-row" title="자동 가중치 대상 태그 수에 대한 비율입니다. 적어도 1개는 고릅니다">
             <span class="daw-key">개수</span>${seg('ratio', RATIO_OPTIONS, s.vibration_ratio)}
           </div>
-          <div class="daw-row">
+          <div class="daw-row" title="고른 태그의 가중치에 더하는 가장 작은 값입니다">
             <span class="daw-key">최소</span>
             <input type="range" class="daw-range" id="dawVibAddMin" min="0" max="1" step="0.05" value="${esc(s.vibration_add_min)}">
             <span class="daw-val" id="dawVibAddMinText"></span>
           </div>
-          <div class="daw-row">
+          <div class="daw-row" title="고른 태그의 가중치에 더하는 가장 큰 값입니다. 3.00까지만 올리고, 이미 3.00을 넘은 가중치는 그대로 둡니다">
             <span class="daw-key">최대</span>
             <input type="range" class="daw-range" id="dawVibAddMax" min="0" max="1" step="0.05" value="${esc(s.vibration_add_max)}">
             <span class="daw-val" id="dawVibAddMaxText"></span>
           </div>
-          <div class="daw-row">
+          <div class="daw-row" title="태그마다가 아니라 프롬프트마다 한 번 정합니다">
             <span class="daw-key">확률</span>
             <input type="range" class="daw-range" id="dawVibChance" min="0" max="100" step="10" value="${esc(s.vibration_chance)}">
             <span class="daw-val" id="dawVibChanceText"></span>
@@ -254,22 +256,24 @@ export function createDanbooruFeedbackController({
               data-daw-pool="${key}" aria-pressed="${pools.has(key)}">${label}</button>`).join('')}</div>
           </div>
           <label class="daw-check"><input type="checkbox" id="dawVibWeak"${s.vibration_prefer_weak ? ' checked' : ''}>
-            평소 약하게 나오는 태그를 먼저 고릅니다</label>
+            가중치가 낮은 태그일수록 잘 뽑힙니다</label>
+          <div class="daw-hint daw-ex" id="dawVibEx"></div>
         </div>
       </section>
       <section class="daw-sec" id="dawStepSec">
         <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawStepOn"${Number(s.step) > 0 ? ' checked' : ''}> 단위로 묶기</span></label>
-        <div class="daw-desc">가중치를 정한 단위로 맞춥니다</div>
+        <div class="daw-desc" title="Chaos Mode도 켜져 있으면 위아래 단위 중 하나로 무작위로 맞춥니다">제각각인 가중치를 정한 단위로 반올림합니다</div>
         <div class="daw-body">
           <div class="daw-row">
             <span class="daw-key">단위</span>${seg('step', STEP_OPTIONS, Number(s.step) > 0 ? s.step : 0.05)}
+            <span class="daw-hint" id="dawStepEx"></span>
           </div>
-          <label class="daw-check"><input type="checkbox" id="dawGroup"${s.group_equal ? ' checked' : ''}> 같은 값이 이웃하면 한 괄호로 묶습니다</label>
+          <label class="daw-check"><input type="checkbox" id="dawGroup"${s.group_equal ? ' checked' : ''}> 값이 같은 태그가 나란히 있으면 한 괄호로 묶습니다</label>
         </div>
       </section>
       <section class="daw-sec" id="dawAssocSec">
         <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawAssocOn"${s.assoc_on ? ' checked' : ''}> 연관 태그 묶기</span></label>
-        <div class="daw-desc" title="Vibration 으로 강조된 태그는 묶지 않습니다">서로 이어진 태그를 한 괄호로 모으고, 묶인 태그 가중치의 평균에서 조금 흔듭니다</div>
+        <div class="daw-desc" title="Vibration으로 강조된 태그는 묶지 않습니다">뜻이나 이름이 이어진 태그를 첫 태그 옆으로 옮겨 한 괄호로 묶고, 평균 가중치를 함께 씁니다</div>
         <div class="daw-body">
           <div class="daw-row daw-row-top">
             <span class="daw-key">기준</span>
@@ -280,17 +284,17 @@ export function createDanbooruFeedbackController({
                 aria-pressed="${!!s.assoc_words}" title="한 태그의 단어가 다른 태그에 모두 들어 있으면 묶습니다. 예: shirt · white shirt">이름 겹침</button>
             </div>
           </div>
-          <div class="daw-row">
+          <div class="daw-row" title="묶음의 평균 가중치를 이 비율 안에서 무작위로 올리거나 내립니다">
             <span class="daw-key">변동</span>
             <input type="range" class="daw-range" id="dawAssocJitter" min="0" max="30" step="5" value="${esc(s.assoc_jitter)}">
             <span class="daw-val" id="dawAssocJitterText"></span>
           </div>
-          <div class="daw-hint daw-ex">예: hitachi magic wand, vibrator, sex toy → 한 괄호</div>
+          <div class="daw-hint daw-ex" id="dawAssocEx"></div>
         </div>
       </section>
       <section class="daw-sec" id="dawChaosSec">
         <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawChaosOn"${s.chaos_on ? ' checked' : ''}> Chaos Mode</span></label>
-        <div class="daw-desc">모든 태그에 무작위 가중치 범위를 부여합니다</div>
+        <div class="daw-desc" title="한 괄호로 묶인 태그는 함께 바뀌고, Vibration으로 강조된 태그는 그대로입니다">태그마다 가중치를 정한 폭 안에서 무작위로 올리거나 내립니다</div>
         <div class="daw-body">
           <div class="daw-row">
             <span class="daw-key">폭</span>
@@ -302,17 +306,17 @@ export function createDanbooruFeedbackController({
       </section>
       <section class="daw-sec" id="dawShuffleSec">
         <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawShuffleOn"${s.shuffle_on ? ' checked' : ''}> 태그 섞기</span></label>
-        <div class="daw-desc">랜덤 프롬프트의 태그 순서를 무작위로 바꿉니다. 묶음과 직접 쓴 괄호는 통째로 움직입니다</div>
+        <div class="daw-desc" title="Prefix · Postfix · e621 추가 태그는 섞지 않습니다">랜덤 프롬프트의 태그 순서만 무작위로 바꿉니다. 괄호로 묶인 태그는 함께 움직입니다</div>
         <div class="daw-body">
-          <label class="daw-check"><input type="checkbox" id="dawShuffleGen"${s.shuffle_on_generate ? ' checked' : ''}> [생성]을 누를 때도 다시 섞습니다</label>
+          <label class="daw-check"><input type="checkbox" id="dawShuffleGen"${s.shuffle_on_generate ? ' checked' : ''}> [생성]할 때도 다시 섞습니다</label>
           <div class="daw-hint daw-ex" id="dawShuffleGenHint"></div>
         </div>
       </section>
       <section class="daw-sec" id="dawVarSec">
         <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawVarOn"${s.variable_on ? ' checked' : ''}> 가변 프롬프트</span></label>
-        <div class="daw-desc">랜덤 프롬프트에서 일부 태그를 빼고, 함께 자주 나오는 덜 흔한 태그를 끝에 넣습니다. [Random] 때 적용되며 이벤트 맵 색인을 씁니다</div>
+        <div class="daw-desc">[Random]마다 태그 일부를 빼고, 남은 태그와 함께 자주 나오는 덜 흔한 태그를 끝에 넣습니다. 이벤트 맵 데이터가 필요합니다</div>
         <div class="daw-body">
-          <div class="daw-row">
+          <div class="daw-row" title="뺄 갈래에 속한 태그 가운데 이 비율만큼 뺍니다">
             <span class="daw-key">빼기</span>
             <input type="range" class="daw-range" id="dawVarCut" min="0" max="30" step="5" value="${esc(s.variable_cut)}">
             <span class="daw-val" id="dawVarCutText"></span>
@@ -330,45 +334,46 @@ export function createDanbooruFeedbackController({
             <span class="daw-key">넣을 갈래</span>
             <div class="daw-ctl">${variableChips('add', s.variable_add_axes)}</div>
           </div>
-          <div class="daw-row" title="압축 창의 빈도 슬라이더와 같은 눈금입니다. 0% 는 가장 흔한 쪽, 100% 는 가장 희귀한 쪽입니다">
+          <div class="daw-row" title="넣을 태그를 고르는 구간입니다. 0%는 가장 흔한 쪽, 100%는 가장 희귀한 쪽입니다">
             <span class="daw-key">희소 구간</span>
             <input type="range" class="daw-range" id="dawVarBand" min="0" max="80" step="10" value="${esc(s.variable_band)}">
             <span class="daw-val" id="dawVarBandText"></span>
           </div>
-          <label class="daw-check"><input type="checkbox" id="dawVarGen"${s.variable_on_generate ? ' checked' : ''}> [생성]을 누를 때도 다시 바꿉니다</label>
+          <label class="daw-check"><input type="checkbox" id="dawVarGen"${s.variable_on_generate ? ' checked' : ''}> [생성]할 때도 다시 빼고 넣습니다</label>
           <div class="daw-hint daw-ex" id="dawVarGenHint"></div>
-          <div class="daw-hint daw-ex">예: 상황 갈래는 summer festival, valentine 같은 태그를, 사물 갈래는 chalk, eraser 같은 태그를 넣습니다. 미리보기에는 나오지 않습니다</div>
+          <div class="daw-hint daw-ex" id="dawVarEx"></div>
         </div>
       </section>
       <section class="daw-sec">
-        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawReroll"${s.reroll_on_generate ? ' checked' : ''}> 생성 버튼을 누르면 가중치 재배정</span></label>
-        <div class="daw-desc">[생성]을 누를 때마다 랜덤 프롬프트의 가중치를 새로 정합니다. 직접 고친 부분이 있으면 그대로 둡니다</div>
+        <label class="daw-head daw-toggle"><span><input type="checkbox" id="dawReroll"${s.reroll_on_generate ? ' checked' : ''}> [생성]할 때 가중치 다시 정하기</span></label>
+        <div class="daw-desc">끄면 [Random] 때 정한 가중치를 계속 씁니다. 켜면 [생성]과 Auto Gen마다 Vibration · 연관 태그 묶기 · Chaos의 무작위 값을 다시 뽑고, 드문 정도로 정한 기본 가중치는 유지합니다. 랜덤 프롬프트를 직접 고쳤으면 그대로 둡니다</div>
       </section>
       <section class="daw-sec">
         <div class="daw-head"><span>미리보기 <span class="daw-hint">지금 프롬프트</span></span>
-          <button type="button" class="daw-btn" id="dawRoll" data-naia-guide="Vibration · Chaos · 섞기를 다시 굴립니다(저장 안 함)">다시 굴리기</button></div>
+          <button type="button" class="daw-btn" id="dawRoll" data-naia-guide="무작위로 정하는 값을 다시 뽑아 봅니다. 저장하거나 프롬프트를 바꾸지 않습니다">다시 굴리기</button></div>
         <div class="daw-tokens" id="dawTokens"></div>
         <div class="daw-out" id="dawOut"></div>
         <div class="daw-hint" id="dawCov"></div>
       </section>
       <details class="daw-adv"${advOpen ? ' open' : ''}>
-        <summary>고급 - 직접 곡선 · 반영 세기 · 등급 고정 · 반전</summary>
-        <label class="daw-check"><input type="checkbox" id="modDanOverrideOn"${s.override_on ? ' checked' : ''}> 직접 곡선(강도 단계 대신)</label>
+        <summary>고급 - 직접 범위 · 기준 반영 · 등급 고정 · 반전</summary>
+        <div class="daw-hint">자동 가중치를 켰을 때 적용됩니다</div>
+        <label class="daw-check"><input type="checkbox" id="modDanOverrideOn"${s.override_on ? ' checked' : ''}> 강도 단계 대신 직접 범위를 정합니다</label>
         <div class="daw-grid3">
-          <label><span>Scale</span><input class="mod-input" id="modDanOverrideScale" type="number" min="0" max="5" step="0.05" value="${esc(s.override_scale ?? 0.35)}"></label>
-          <label><span>Min</span><input class="mod-input" id="modDanOverrideMin" type="number" min="0" max="5" step="0.05" value="${esc(s.override_min ?? 0.8)}"></label>
-          <label><span>Max</span><input class="mod-input" id="modDanOverrideMax" type="number" min="0" max="10" step="0.05" value="${esc(s.override_max ?? 1.35)}"></label>
+          <label title="가장 흔한 태그는 1.00에서 이만큼 내리고, 가장 드문 태그는 이만큼 올립니다"><span>변화량</span><input class="mod-input" id="modDanOverrideScale" type="number" min="0" max="5" step="0.05" value="${esc(s.override_scale ?? 0.35)}"></label>
+          <label title="이보다 낮은 가중치는 이 값으로 맞춥니다"><span>최소</span><input class="mod-input" id="modDanOverrideMin" type="number" min="0" max="5" step="0.05" value="${esc(s.override_min ?? 0.8)}"></label>
+          <label title="이보다 높은 가중치는 이 값으로 맞춥니다"><span>최대</span><input class="mod-input" id="modDanOverrideMax" type="number" min="0" max="10" step="0.05" value="${esc(s.override_max ?? 1.35)}"></label>
         </div>
-        <div class="daw-row">
-          <span class="daw-key">반영 세기</span>
+        <div class="daw-row" title="0은 전체 게시물의 통계만, 1은 위에서 고른 기준의 통계만 씁니다">
+          <span class="daw-key">기준 반영</span>
           <input type="range" class="daw-range" id="modDanBlend" min="0" max="1" step="0.05" value="${esc(blend)}">
           <span class="daw-val" id="dawBlendText"></span>
         </div>
-        <div class="daw-row">
+        <div class="daw-row" title="프롬프트의 등급 대신 고른 등급의 통계를 씁니다">
           <label class="daw-check"><input type="checkbox" id="modDanRatingOverrideOn"${s.rating_override_on ? ' checked' : ''}> 등급 고정</label>
           <select class="mod-select" id="modDanRatingOverride">${ratingOpt('g', 'General')}${ratingOpt('s', 'Sensitive')}${ratingOpt('q', 'Questionable')}${ratingOpt('e', 'Explicit')}</select>
         </div>
-        <label class="daw-check"><input type="checkbox" id="modDanInvertWeight"${s.invert_weight ? ' checked' : ''}> 반전(흔한 태그를 강조)</label>
+        <label class="daw-check"><input type="checkbox" id="modDanInvertWeight"${s.invert_weight ? ' checked' : ''}> 반전 - 흔한 태그를 올리고 드문 태그를 내립니다</label>
       </details>
     </div>
     <div class="pe-aux-foot">
@@ -528,13 +533,27 @@ export function createDanbooruFeedbackController({
     const min = state.override_on ? state.override_min : preset.min_weight;
     const max = state.override_on ? state.override_max : (DANBOORU_MAGNITUDE_MAX_V2[state.magnitude] ?? preset.max_weight);
     const set = (id, text) => { const el = byId(id); if (el) el.textContent = text; };
-    set('dawMagText', `${state.magnitude} · ${state.override_on ? '직접 곡선' : preset.label} · ${min.toFixed(2)} ~ ${max.toFixed(2)}`);
+    set('dawMagText', `${state.override_on ? '직접 범위' : `${state.magnitude} · ${preset.label}`} · ${min.toFixed(2)} ~ ${max.toFixed(2)}`);
+    set('dawBaseDesc', `Danbooru에서 ${state.invert_weight ? '흔한' : '드문'} 태그는 가중치를 올리고 ${state.invert_weight ? '드문' : '흔한'
+      } 태그는 내립니다. 끄면 모든 태그가 1.00에서 시작합니다`);
+    set('dawCtxHint', {off: '전체 게시물 통계로 드문 정도를 잽니다', rating: '프롬프트와 등급이 같은 게시물의 통계도 함께 씁니다',
+      rating_person: '프롬프트와 등급 · 인원 구성이 같은 게시물의 통계도 함께 씁니다'}[state.context_mode] || '');
+    const vibCount = Math.max(1, Math.floor(20 * state.vibration_ratio / 100 + 0.5));      // 서버 choose_spikes 와 같은 셈
+    set('dawVibEx', !state.vibration_pools.length ? '대상을 하나 이상 골라야 동작합니다'
+      : `태그가 20개면 ${vibCount > 1 ? '최대 ' : ''}${vibCount}개를 골라 ${state.vibration_add_min.toFixed(2)} ~ ${state.vibration_add_max.toFixed(2)
+        }을 더합니다. 프롬프트 10번 중 ${Math.round(state.vibration_chance / 10)}번꼴로 적용됩니다`);
+    set('dawStepEx', `예: 0.57 → ${{0.05: '0.55', 0.1: '0.60', 0.25: '0.50'}[Number(segValue('step', '0.05'))] || ''}`);
+    set('dawAssocEx', state.assoc_implication ? '예: hitachi magic wand, vibrator, sex toy → 한 괄호'
+      : state.assoc_words ? '예: shirt, white shirt → 한 괄호' : '기준을 하나 이상 골라야 동작합니다');
+    const cuts = state.variable_cut > 0 && state.variable_cut_axes.length > 0;
+    const adds = state.variable_add > 0 && state.variable_add_axes.length > 0;
+    set('dawVarEx', cuts || adds ? '예: 상황 갈래는 summer festival, 사물 갈래는 chalk 같은 태그입니다. 미리보기에는 나오지 않습니다'
+      : '빼거나 넣을 갈래와 양을 정해야 동작합니다');
     set('dawVibAddMinText', `+${state.vibration_add_min.toFixed(2)}`);
     set('dawVibAddMaxText', `+${state.vibration_add_max.toFixed(2)}`);
     set('dawChaosWidthText', `${state.chaos_width}%`);
-    set('dawChaosEx', `예: 1.00 → ${(1 - state.chaos_width / 200).toFixed(2)} ~ ${(1 + state.chaos_width / 200).toFixed(2)}`);
-    const chaosEx = byId('dawChaosEx');
-    if (chaosEx) chaosEx.title = `한 괄호로 묶인 태그는 함께 흔들립니다. 결과는 강도 범위(${min.toFixed(2)} ~ ${max.toFixed(2)}) 안으로 맞춥니다`;
+    set('dawChaosEx', `예: 1.00 → ${(1 - state.chaos_width / 200).toFixed(2)} ~ ${(1 + state.chaos_width / 200).toFixed(2)
+      }. 결과는 강도 범위(${min.toFixed(2)} ~ ${max.toFixed(2)})를 넘지 않습니다`);
     root?.querySelector('#dawChaosSec')?.classList.toggle('is-off', !state.chaos_on);
     root?.querySelector('#dawStepSec')?.classList.toggle('is-off', !state.step);
     set('dawVibChanceText', `${Math.round(state.vibration_chance)}%`);
@@ -549,10 +568,9 @@ export function createDanbooruFeedbackController({
     const bandFrom = Math.max(0, Math.min(state.variable_band, 60));   // 폭 40 - 끝이 100 을 넘으면 시작을 당긴다(서버 band_start)
     set('dawVarBandText', `${bandFrom}~${bandFrom + 40}%`);
     set('dawAssocJitterText', `±${state.assoc_jitter}%`);
-    set('dawShuffleGenHint', state.shuffle_on_generate && !state.reroll_on_generate
-      ? '아래의 가중치 재배정이 켜져 있을 때 동작합니다' : '');
-    set('dawVarGenHint', state.variable_on_generate && !state.reroll_on_generate
-      ? '아래의 가중치 재배정이 켜져 있을 때 동작합니다' : '');
+    const needsReroll = '아래의 [생성]할 때 가중치 다시 정하기를 켜야 동작합니다';       // 예전에 저장한 값만 이 상태일 수 있다
+    set('dawShuffleGenHint', state.shuffle_on_generate && !state.reroll_on_generate ? needsReroll : '');
+    set('dawVarGenHint', state.variable_on_generate && !state.reroll_on_generate ? needsReroll : '');
     ['modDanOverrideScale', 'modDanOverrideMin', 'modDanOverrideMax'].forEach(id => {
       const el = byId(id);
       if (el) el.disabled = !state.override_on;
@@ -577,7 +595,7 @@ export function createDanbooruFeedbackController({
       const weight = Number(row.final ?? row.base);
       const shown = reason === 'ok' && Number.isFinite(weight) && Math.abs(weight - 1) >= 0.005;
       const cls = spike ? 'is-spike' : reason === 'missing' ? 'is-missing' : reason === 'ok' ? '' : 'is-plain';
-      const tip = reason === 'missing' ? '색인 밖 - 가중치를 못 붙임'
+      const tip = reason === 'missing' ? '통계에 없는 태그 - 손대지 않음'
         : reason === 'quality' ? '품질 · 등급 토큰 - 손대지 않음'
           : reason === 'person' ? '인원 태그 - 손대지 않음'
             : reason === 'artist' ? '작가 태그 - 손대지 않음'
@@ -586,14 +604,14 @@ export function createDanbooruFeedbackController({
     }).join('');
     out.textContent = data?.output || '';
     const c = data?.coverage || {};
-    const parts = [`반영 ${Number(c.weighted || 0)}`];
-    if (c.unchanged) parts.push(`그대로 ${Number(c.unchanged)}`);
-    if (c.user) parts.push(`직접 ${Number(c.user)}`);
-    if (c.missing) parts.push(`색인 밖 ${Number(c.missing)}: ${(c.missing_tags || []).slice(0, 6).join(', ')}`);
+    const parts = [`가중치 ${Number(c.weighted || 0)}개`];
+    if (c.unchanged) parts.push(`1.00 ${Number(c.unchanged)}개`);
+    if (c.user) parts.push(`직접 붙임 ${Number(c.user)}개`);
+    if (c.missing) parts.push(`통계 없음 ${Number(c.missing)}개: ${(c.missing_tags || []).slice(0, 6).join(', ')}`);
     const vib = Array.isArray(report.vibration) ? report.vibration : [];
     if (report.chaos?.on) parts.push(`Chaos ${Number(report.chaos.width) || 0}%`);
     if (collect().vibration_on) parts.push(vib.length ? `이번에 강조됨: ${vib.map(v => v.tag).join(', ')}` : '이번에는 강조 없음');
-    if (data?.table?.source === 'legacy_json') parts.push('옛 표 사용 중(인원 반영 없음)');
+    if (data?.table?.source === 'legacy_json') parts.push('예전 통계 사용 중(인원 구분 없음)');
     cov.textContent = parts.join(' · ');
     if (ctx) {
       const rc = report.context || {};
@@ -643,8 +661,22 @@ export function createDanbooruFeedbackController({
     else lo.value = hi.value;
   }
 
+  /** [생성] 때 다시 섞기 · 빼고 넣기는 가중치를 다시 정할 때 함께 일어난다(서버 reroll). 켜 놓고도 아무 일이 없던
+   *  조합이 남지 않게 함께 켜고 끈다(제보 2026-12-30). */
+  function linkReroll(target) {
+    const reroll = byId('dawReroll');
+    if (!reroll || !target) return;
+    const pairs = [['dawShuffleOn', 'dawShuffleGen'], ['dawVarOn', 'dawVarGen']];
+    if (target === reroll) {
+      if (!reroll.checked) pairs.forEach(([, gen]) => { const el = byId(gen); if (el) el.checked = false; });
+      return;
+    }
+    if (pairs.some(ids => ids.some(id => byId(id) === target) && ids.every(id => byId(id)?.checked))) reroll.checked = true;
+  }
+
   function onChange(event) {
     keepAddRangeOrdered(event?.target);
+    linkReroll(event?.target);
     syncLabels();
     schedulePreview();
   }

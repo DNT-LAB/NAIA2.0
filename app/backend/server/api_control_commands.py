@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable
 from fastapi import WebSocket
 
 from app.backend.server.anlas_poller import build_anlas_payload
+from core.anima_engine.integration import managed_selected
 from core.web_session_context import WebSessionContext
 from core.generation_access_policy import access_policy, GenerationBlocked
 from core.remote_access import remote_access
@@ -152,8 +153,10 @@ async def handle_api_control_command(
             await _send_setup_blocked(ws, command_type, reason)
             return True
         result = await run_in_thread(context.clear_api, str(command.get("mode") or ""))
-        if result.get("success"):
-            context.clear_api_options(str(command.get("mode") or ""))
+        mode = str(command.get("mode") or "").strip().upper()
+        # 외부 COMFYUI 를 해제해도 ANIMA(관리형)를 쓰고 있으면 옵션은 ANIMA 의 것이다 - 비우지 않는다
+        if result.get("success") and not (mode == "COMFYUI" and managed_selected(context)):
+            context.clear_api_options(mode)
         await _send_json(ws, result)
         await _send_json(ws, context.api_status_payload(client_host))
         return True

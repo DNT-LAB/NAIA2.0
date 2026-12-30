@@ -355,7 +355,9 @@ class ApiConfigService:
         key_map = {
             "NAI": ("nai_token",),
             "WEBUI": ("webui_url",),
-            "COMFYUI": ("comfyui_url", "comfyui_default_model", "comfyui_sampling_mode", "comfyui_engine"),
+            # 엔진 선택(comfyui_engine)은 지우지 않는다 - 외부 서버의 연결 정보가 아니다. 함께 지웠을 때는 외부 COMFYUI 를
+            # 해제하면 ANIMA 선택까지 풀려, ANIMA 만 쓰는 PC 에 NO API 모드만 남았다(제보 2026-12-30).
+            "COMFYUI": ("comfyui_url", "comfyui_default_model", "comfyui_sampling_mode"),
         }
         keys = key_map.get(normalized_mode)
         if not keys:

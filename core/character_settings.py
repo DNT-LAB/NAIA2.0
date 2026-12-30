@@ -64,6 +64,8 @@ def default_character_settings() -> dict:
     return {
         "is_active": False,
         "reroll_on_generate": False,
+        # 캐릭터를 프롬프트에 끼우는 모드(ANIMA · ComfyUI · WEBUI)의 같은 선택. 기본값이 달라 따로 든다 - `reroll_key`.
+        "reroll_on_generate_local": True,
         "group_colors": {},
         "character_frames": [],
         # 사용자가 만든 그룹 이름들. 프레임에 붙은 그룹과 **합집합**으로 읽는다 -
@@ -86,6 +88,22 @@ HISTORY_LIMIT = 500
 
 # 화면에 알려 줄 슬롯 상한. 실제 차단은 `HeadlessCharacterService` 가 한다.
 MAX_CHARACTER_SLOTS_HINT = 25
+
+
+def reroll_key(mode: str) -> str:
+    """[생성 때 재굴림] 을 담는 설정 이름. 끼우는 모드는 기본이 **켬**이다(제보 2026-12-30).
+
+    그 모드의 캐릭터는 보내기 직전에야 프롬프트에 붙는데, NAI 처럼 Random 때 뽑은 값을 다시 쓰면 와일드카드가 매 장
+    같은 글로 나갔다. 옛 저장본의 `reroll_on_generate: false` 는 고른 값인지 기본값인지 알 수 없어 이름을 나눴다."""
+    from core.comfyui_character_prompt import inserts_into_prompt
+
+    return "reroll_on_generate_local" if inserts_into_prompt(mode) else "reroll_on_generate"
+
+
+def rerolls_on_generate(settings: Any, mode: str) -> bool:
+    """그 모드에서 Generate 때마다 캐릭터 와일드카드를 새로 뽑는가."""
+    key = reroll_key(mode)
+    return bool((settings if isinstance(settings, dict) else {}).get(key, default_character_settings()[key]))
 
 
 def max_enabled_characters(mode: str) -> int:
@@ -288,7 +306,8 @@ def _normalize_character_settings_with_migration(raw: dict | None) -> tuple[dict
     data = raw if isinstance(raw, dict) else {}
     settings = default_character_settings()
     settings["is_active"] = bool(data.get("is_active", settings["is_active"]))
-    settings["reroll_on_generate"] = bool(data.get("reroll_on_generate", settings["reroll_on_generate"]))
+    for key in ("reroll_on_generate", "reroll_on_generate_local"):
+        settings[key] = bool(data.get(key, settings[key]))
     # ComfyUI 삽입(core/comfyui_character_prompt.py) - [붙여쓰기] 와 설정 메뉴의 둘. 슬롯 가중치 셋은 아래 프레임에 있다.
     from core.comfyui_character_prompt import OPTION_KEYS, WEIGHT_KEYS, clean_weight
 
@@ -2560,11 +2579,11 @@ def read_reroll_on_generate(app_context, mode: str = "NAI") -> bool:
             except Exception:
                 cached = None
             if isinstance(cached, dict):
-                return bool(cached.get("reroll_on_generate", False))
+                return rerolls_on_generate(cached, mode)
     try:
         save_root = _save_root_from_context(app_context) if app_context is not None else None
         loaded = load_character_settings(mode, save_root=save_root)
-        return bool(loaded.get("reroll_on_generate", False))
+        return rerolls_on_generate(loaded, mode)
     except Exception:
         return False
 
@@ -2599,7 +2618,7 @@ def applied_character_view(app_context, normalized: dict, mode: str = "NAI") -> 
     frozen = read_frozen_character_slots(app_context) if app_context is not None else {}
     pinned = {slot: {"prompt": payload["prompt"], "uc": payload.get("uc", "")}
               for slot, payload in frozen.items() if slot in slot_ids}
-    snapshot = None if normalized.get("reroll_on_generate") else read_character_roll_snapshot(app_context, mode)
+    snapshot = None if rerolls_on_generate(normalized, mode) else read_character_roll_snapshot(app_context, mode)
     if snapshot is not None:
         result = _overlay_frozen_character_slots(app_context, _snapshot_result(snapshot, slot_ids), slot_ids)
         return {"source": "rolled", "characters": [str(value) for value in result.get("characters") or []],
@@ -2684,7 +2703,7 @@ def character_state_from_settings(
         "type": "module_state",
         "module_id": "character",
         "activated": bool(normalized.get("is_active")),
-        "reroll_on_generate": bool(normalized.get("reroll_on_generate")),
+        "reroll_on_generate": rerolls_on_generate(normalized, mode),
         "position_mode": str(normalized.get("position_mode") or "auto"),
         # 파생 미러. 옛 프런트/외부 소비자가 아직 이 이름을 읽는다.
         "use_custom_positions": bool(normalized.get("use_custom_positions")),

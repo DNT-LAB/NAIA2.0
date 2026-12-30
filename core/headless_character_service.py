@@ -1026,7 +1026,9 @@ class HeadlessCharacterService:
         if key == "activated":
             settings["is_active"] = context._coerce_bool(value)
         elif key == "reroll_on_generate":
-            settings["reroll_on_generate"] = context._coerce_bool(value)
+            from core.character_settings import reroll_key
+
+            settings[reroll_key(mode)] = context._coerce_bool(value)
         elif key in OPTION_KEYS:
             # ComfyUI [붙여쓰기] · 삽입 옵션 - 끼우는 모양만 바꾼다. 굴려 둔 값 · 이번 회의 조건부 캐릭터는 그대로다.
             settings[key] = context._coerce_bool(value)

@@ -114,6 +114,11 @@ HeadlessSettings 는 `NAICharacterData` 를 거치지 않고 정규화 리스트
 - 가중치는 슬롯에 있다: `name_weight` · `rest_weight` · `char_weight`. 안쪽 괄호의 숫자는 ComfyUI 에서만 미리 곱해 적는다
   (WEBUI 는 겹친 괄호를 스스로 곱한다 - `NESTED_MODES`).
 - 모드 판정은 `inserts_into_prompt(mode)` 하나로 한다.
+- 슬롯의 와일드카드는 **Generate 때마다** 뽑는 것이 기본이다(2026-12-30). NAI 는 Random 때 한 번 뽑아 다시 쓰는 것이 기본이라
+  저장 이름이 다르다(`reroll_on_generate` · `reroll_on_generate_local`). 직접 읽지 말고 `rerolls_on_generate(settings, mode)` 로
+  읽고 `reroll_key(mode)` 에 쓴다. 화면이 받는 상태의 이름은 두 모드 모두 `reroll_on_generate` 다.
+  조건부 규칙이 캐릭터 칸을 고치면(`char:N` · `uc:N` · char_set · char_replace) 그 결과가 앞서므로 Random 때 새로 뽑고, 규칙이 맞은
+  프롬프트는 다음 Random 까지 그 캐릭터로 나간다.
 - 로컬 줄에는 작품명 가중치(`copyright_part`)도 [이름:0.75] · [전체:0.75] 도 없다(사용자 지시 2026-12-29) - 슬롯의 가중치 칸으로만 조절한다.
 - TOOLS & ASSISTANTS 의 캐릭터 줄은 NAI 에만 둔다(`launcherModes`) - 로컬은 퀵 패널 [Manage] · Ctrl+P 로 연다.
 - 성별 = `female` · `male` · `other` - "main character: 이름" 을 한 이름으로 읽는 모델이 있어 사이에 넣는다. 슬롯에 적은 girl · boy ·

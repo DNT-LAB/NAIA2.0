@@ -43,7 +43,8 @@ function isNarrowViewport() {
 import {SESSION_TOKEN, attachSessionKeyGuard} from './sessionKeyGuard.mjs?v=20261019-sk2';
 import {paintCommentLayer} from './promptCommentLayer.mjs?v=20261011-cmt5';
 import {INSERT_OPTIONS, createCharacterInsertOptions} from './characterInsertOptions.mjs?v=20261229-signature';
-import {createSessionPoolWindow} from './sessionPoolWindow.mjs?v=20261213-audit';
+import {createSessionPoolWindow} from './sessionPoolWindow.mjs?v=20261230-pages';
+import {createSessionPoolPages, nearListEnd} from './sessionPoolPages.mjs?v=20261230-pages';
 
 export function createCharacterQuickPanel({
   document, escHtml, setModuleParam, onModTextEdit,
@@ -1594,8 +1595,10 @@ export function createCharacterQuickPanel({
   let findGenderCounts = null;
   // [풀] 탭 = 스테이징(사용자 결정 2026-10-21): 지금 랜덤 풀(세션 와일드카드)을 **바로** 고친다 · ✕ = 이 풀에서만(숨김과 별개) ·
   // [풀 비우기] = 슬롯까지 지운다 · 재시작하면 사라진다(지금과 같다). 서버 = GET/POST /api/character-viewer/session-pool*.
-  let poolInfo = null;          // GET session-pool 응답 {active, key, label, count, total_picks, members}
-  let poolSeq = 0;
+  // 풀은 1만 명을 넘을 수 있다 - 줄은 [풀] 탭에서만, 보이는 만큼 받는다(sessionPoolPages.mjs).
+  let poolInfo = null;          // GET session-pool 응답 {active, key, rev, label, count, total, total_picks, members}
+  const poolPages = createSessionPoolPages({query: () => ({q: findQuery.pool.trim()})});
+  let poolQueryTimer = 0;
   let poolBusy = '';            // 진행 중인 일(캐릭터 키 · 'merge' · 'clear')
   let poolClearArmed = 0;       // [풀 비우기] 는 두 번 누른다 - 첫 번째가 이 타이머를 건다
   let poolClearKey = '';        // 첫 번째를 누른 풀 - 그사이 풀이 바뀌면 확인을 푼다(새 풀을 지우지 않게 · Codex 리뷰)
@@ -1613,8 +1616,6 @@ export function createCharacterQuickPanel({
     poolWin.open();
   }
   const poolActive = () => !!(poolInfo && poolInfo.active);
-  const poolMemberKeys = () => new Set((poolActive() ? poolInfo.members || [] : [])
-    .map(member => `${member.group}\u0000${member.character}`));
   // 줄을 누르면 그 아래 [이 캐릭터를 Favorite로 | 이 캐릭터 숨김](사용자 지시 2026-10-19) - 슬롯 추가는 [+ 슬롯] 단추만.
   let findExpand = '';                  // 펼친 줄 = `그룹\u0000캐릭터`
   let findCopy = null;                  // 펼친 줄의 [복사] 글 = {key, local, text} - [+ 슬롯] 이 담는 글과 같다
@@ -2075,7 +2076,15 @@ export function createCharacterQuickPanel({
       const input = event.target.closest('[data-cqf-q]');
       if (!input) return;
       findQuery[findTab] = input.value;
-      if (findTab === 'dex') scheduleFindDex(); else renderFindList();
+      if (findTab === 'dex') scheduleFindDex();
+      else if (findTab === 'pool') {
+        clearTimeout(poolQueryTimer);
+        poolQueryTimer = setTimeout(() => {
+          const list = findEl?.querySelector('[data-cqf-list]');
+          if (list) list.scrollTop = 0;
+          void loadPool();
+        }, 180);
+      } else renderFindList();
     });
     mount?.querySelector('[data-cq-find]')?.classList.add('is-on');
     setFindTab(findTab);
@@ -2164,19 +2173,17 @@ export function createCharacterQuickPanel({
 
   // ── [풀] 탭(스테이징 · 사용자 결정 2026-10-21) ─────────────────────────────────
   async function loadPool() {
-    const seq = ++poolSeq;
-    let next = null;
-    try {
-      const res = await fetch('/api/character-viewer/session-pool', {cache: 'no-store'});
-      const data = await res.json().catch(() => ({}));
-      next = res.ok ? data : {active: false};
-    } catch (_) {
-      next = {active: false};
-    }
-    if (seq !== poolSeq) return;          // 늦게 온 옛 답은 버린다
-    poolInfo = next;
+    if (!await poolPages.load({rows: findTab === 'pool'})) return;          // 늦게 온 옛 답은 버린다
+    const before = poolInfo;
+    poolInfo = poolPages.info;
     if (poolClearArmed && (!poolActive() || poolInfo.key !== poolClearKey)) disarmPoolClear();
     renderFindList();
+    // 풀이 바뀌었다 - 캐릭터 탭의 '풀에 있음' 점은 그 목록의 줄이 들고 있다(`in_pool`). 펼친 쪽만 다시 받는다.
+    if (before && (before.rev || '') !== (poolInfo.rev || '')) void refreshFindDex();
+  }
+
+  async function loadMorePool() {
+    if (await poolPages.more()) { poolInfo = poolPages.info; renderFindList(); }
   }
 
   /** 서버 상태가 바뀌면(슬롯 · 풀) Find 가 열려 있을 때만 풀을 다시 받는다 - 에코가 몰려 오므로 묶는다. */
@@ -2225,6 +2232,7 @@ export function createCharacterQuickPanel({
           : data.already ? `${character} - 이미 풀에 있습니다`
             : `${character} - 풀에 넣었습니다(${Number(data.count || 0).toLocaleString()}명)`, 'info');
       }
+      for (const row of findDexRows) if (row.group === group && row.character === character) row.in_pool = op === 'add';
     } catch (error) {
       showToast(error.message || String(error), 'error');
     } finally {
@@ -2288,12 +2296,11 @@ export function createCharacterQuickPanel({
   function poolListHtml(empty) {
     if (!poolInfo) return empty('불러오는 중…');
     if (!poolActive()) return empty('지금 풀이 없습니다. [캐릭터] 탭에서 줄을 눌러 [+ 풀], 또는 [결과 → 랜덤 와일드카드] 로 만듭니다.');
-    const query = findQuery.pool.trim().toLowerCase();
-    const members = (poolInfo.members || []).filter(member => !query
-      || `${member.character} ${member.group}`.toLowerCase().includes(query));
+    const members = poolInfo.members || [];
     const head = `<div class="cq-pool-head"><span>${escHtml(poolInfo.label || `랜덤 · ${Number(poolInfo.count || 0).toLocaleString()}명`)}</span>`
       + `<span>뽑힌 ${Number(poolInfo.total_picks || 0).toLocaleString()}번</span></div>`;
-    if (!members.length) return head + empty('맞는 캐릭터가 없습니다.');
+    // 다른 탭에서는 머리 정보만 받아 둔다 - 줄이 오기 전이다
+    if (!members.length) return head + empty(Number(poolInfo.total || 0) ? '불러오는 중…' : '맞는 캐릭터가 없습니다.');
     return head + members.map(member => {
       const key = `${member.group}\u0000${member.character}`;
       const busy = poolBusy === key;
@@ -2321,7 +2328,7 @@ export function createCharacterQuickPanel({
       `page=${page}`, `per_page=${FIND_PER_PAGE}`, 'thumb_first=true',
       'recent_only=false', `favorites_only=${findFavOnly ? 'true' : 'false'}`,
       ...(findGender === 'all' ? [] : [`gender=${encodeURIComponent(findGender)}`]),
-      ...featParams(),
+      ...featParams(), 'pool=true',
     ];
     return `/api/character-viewer/list?${parts.join('&')}`;
   }
@@ -2353,6 +2360,7 @@ export function createCharacterQuickPanel({
   function onFindListScroll(event) {
     const list = event.target;
     if (!list || !list.matches?.('[data-cqf-list]')) return;
+    if (findTab === 'pool') { if (nearListEnd(list)) void loadMorePool(); return; }
     if (list.scrollTop + list.clientHeight >= list.scrollHeight - 48) void loadMoreFindDex();
   }
 
@@ -2487,11 +2495,10 @@ export function createCharacterQuickPanel({
       html = empty(findDexLoading ? '찾는 중…' : '맞는 캐릭터가 없습니다.');
     } else {
       // 사전의 줄은 아직 프롬프트를 모른다(상세를 받아야 안다) - 중복 표는 이름으로 짐작하지 않는다. 서버가 판단한다.
-      const inPool = poolMemberKeys();
       html = findDexRows.map(row => {
         const key = `${row.group}\u0000${row.character}`;
         const busy = findPicking === key;
-        const pooled = inPool.has(key);
+        const pooled = !!row.in_pool && poolActive();
         const actOff = findActBusy || poolBusy ? ' disabled' : '';
         return `<button type="button" class="cq-find-row${busy ? ' is-busy' : ''}"`
           // title 을 두지 않는다 - 앱이 자체 툴팁으로 바꿔 띄우는데, 줄에 이미 보이는 이름 · 작품을 그대로 되풀이하며

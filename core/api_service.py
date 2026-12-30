@@ -57,6 +57,7 @@ from core.character_settings import (
     store_roll_if_capture_current,
     read_character_roll_snapshot,
     read_reroll_on_generate,
+    rerolls_on_generate,
     store_character_roll_snapshot,
     strip_character_comment_tags,
 )
@@ -458,7 +459,7 @@ def resolve_slot_characters(app_context, params) -> Dict[str, Any]:
                 or str(_capture.get("mode") or "") != str(_char_mode or "NAI").upper()):
             _capture = None
         if _capture is not None:
-            _reroll_on_generate = bool(_capture["settings"].get("reroll_on_generate"))
+            _reroll_on_generate = rerolls_on_generate(_capture["settings"], _char_mode)
         else:
             _reroll_on_generate = read_reroll_on_generate(app_context, _char_mode)
         _prefer_snapshot = not _reroll_on_generate

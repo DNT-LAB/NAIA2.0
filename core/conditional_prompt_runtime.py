@@ -1050,6 +1050,23 @@ class ConditionalPromptHeadlessHook:
         )
         return settings
 
+    @staticmethod
+    def _rules_text(active_settings: dict[str, Any]) -> str:
+        rules_key = "rules_v2" if str(active_settings.get("editor_mode") or "legacy") == "v2" else "rules"
+        rules_text = str(active_settings.get(rules_key) or "")
+        return rules_text if rules_text.strip() else str(
+            active_settings.get("rules") or active_settings.get("rules_v2") or "")
+
+    def writes_characters(self) -> bool:
+        """켜진 규칙 가운데 캐릭터 칸을 고치는 것(`char:N` · `uc:N` · char_set · char_replace)이 있는가."""
+        active_settings = self._active_settings()
+        if active_settings is None:
+            return False
+        engine = HeadlessConditionalRuleEngine(self.app_context)
+        actions = [rule["action"] for rule in engine._parse_rules(self._rules_text(active_settings))]
+        return any(action["type"] in ("func_char_set", "func_char_replace")
+                   or engine._is_char_uc_target(action.get("target", "")) for action in actions)
+
     def _load_module(self):
         middle_controller = getattr(self.app_context, "middle_section_controller", None)
         if middle_controller is None or not hasattr(middle_controller, "get_module_instance"):
@@ -1108,14 +1125,7 @@ class ConditionalPromptHeadlessHook:
                 module.apply_settings(active_settings)
             return module.execute_pipeline_hook(context)
 
-        editor_mode = str(active_settings.get("editor_mode") or "legacy")
-        rules_text = (
-            str(active_settings.get("rules_v2") or "")
-            if editor_mode == "v2"
-            else str(active_settings.get("rules") or "")
-        )
-        if not rules_text.strip():
-            rules_text = str(active_settings.get("rules") or active_settings.get("rules_v2") or "")
+        rules_text = self._rules_text(active_settings)
         options = normalize_conditional_engine_options(active_settings.get("engine_options") or {})
         return HeadlessConditionalRuleEngine(self.app_context).apply(
             context,

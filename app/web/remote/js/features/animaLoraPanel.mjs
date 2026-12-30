@@ -62,8 +62,11 @@ const MAX_CHAIN = 32;                // 계약서 §3.3 — 요청 크기 보호
 const STRENGTH_MIN = -2;
 const STRENGTH_MAX = 2;
 const SLIDER_MAX = 2;               // 슬라이더는 0 ~ 2(흔히 쓰는 쪽) - 음수는 칸에 적는다
-const STEP = 0.05;                  // 휠 한 칸 · 관리형 슬라이더 한 칸
+const STEP = 0.05;                  // 관리형 슬라이더 한 칸
 const FINE_STEP = 0.01;             // 외부 - 슬라이더 · 칸 · [−] [+](사용자 승인 목업 2026-12-27)
+const WHEEL_STEP = 0.01;            // 초점이 있는 칸에서 휠 한 칸(Shift = 5배)
+const WHEEL_NOTCH = 100;            // 휠 한 칸의 픽셀 - 트랙패드의 잔 움직임은 이만큼 모아 한 칸으로 센다
+const WHEEL_IDLE_MS = 250;          // 이만큼 쉬면 모으던 움직임을 버린다
 const WHEEL_SAVE_MS = 400;          // 휠은 멈춘 뒤 한 번 저장한다(돌리는 동안 매번 보내지 않는다)
 const RECHECK_MS = 5000;             // params 에코마다 상태를 다시 묻지 않는다
 const MAX_THUMB_BYTES = 10 * 1024 * 1024;
@@ -178,7 +181,7 @@ const STYLE = `
 /* 외부 - 적용 중인 LoRA 는 한 줄에 하나(썸네일 · 이름 · 강도). 순서 단추는 강도에서 떨어진 왼쪽 끝에 둔다. */
 .anima-lora-popup.is-library .alr-item { flex-wrap: nowrap; padding: 4px 10px; }
 .anima-lora-popup.is-library .alr-item > .alr-strength { flex: 1 1 150px; min-width: 164px; padding-left: 0; }
-/* 목록이 좁으면 [−] [+] 를 접는다 - 이름 · 에폭 자리가 먼저다(강도는 슬라이더 · 휠 · 칸으로 바꾼다) */
+/* 목록이 좁으면 [−] [+] 를 접는다 - 이름 · 에폭 자리가 먼저다(강도는 슬라이더 · 칸으로 바꾼다) */
 .anima-lora-popup.is-library .alr-chain { container-type: inline-size; }
 @container (max-width: 480px) {
   .anima-lora-popup.is-library .alr-item .alr-nudge { display: none; }
@@ -318,6 +321,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   let dragging = false;      // 강도 슬라이더를 끄는 중 - 그동안 줄을 다시 그리지 않는다(손잡이가 사라진다)
   let dragPointer = null;    // 끌기를 시작한 포인터(pointerId) - 다른 포인터(펜 hover · 다른 손가락)는 이 끌기를 끝내지 않는다
   let wheelTimer = 0;
+  let wheelTurn = {control: null, at: 0, sum: 0};   // 한 칸이 되기 전까지 모은 휠 움직임
   let windowRelease = false;   // 창(window)의 pointerup 도 듣는가 - 줄 · LoRA 창 밖에서 놓아도 끌기는 끝났다
   // 휠로 바꾸고 아직 저장하지 않은 강도 - LoRA 이름별. 행 번호로 쥐면 그사이 순서를 바꾸거나 뺀 뒤 다른 LoRA 에 들어갔다.
   const wheelEdits = new Map();
@@ -704,7 +708,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   }
 
   // 강도 - 슬라이더(0~2)로 끌고 칸에는 정확한 값을 적는다(-2~2, 음수 포함). 놓을 때 한 번 저장한다.
-  // 더블클릭 = 1.00 · 휠 = ±0.05(Shift ±0.25). 음수면 슬라이더는 0 에 서 있다(칸이 정본).
+  // 더블클릭 = 1.00. 휠은 칸을 눌러 초점을 준 때만 ±0.01(Shift ±0.05) - 슬라이더 위에서는 목록을 굴린다. 음수면 슬라이더는 0 에 서 있다(칸이 정본).
   // 외부는 0.01 단위다 - 0.05 칸이면 0.14 를 적어도 슬라이더가 0.15 에 섰다. 창의 줄에는 [−] [+] 도 둔다(nudge).
   function strengthHtml(i, strength, nudge = false) {
     const step = source.external ? FINE_STEP : STEP;
@@ -712,7 +716,7 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
         title="${label}" aria-label="강도 ${label}"${busy ? ' disabled' : ''}>${text}</button>` : '');
     const value = Number.isFinite(Number(strength)) ? Number(strength) : 1;
     const slider = Math.min(SLIDER_MAX, Math.max(0, value));
-    return `<span class="alr-strength" title="강도 · 더블클릭 = 1.00 · 휠 = ±0.05 · 음수는 칸에 적습니다">
+    return `<span class="alr-strength" title="강도 · 슬라이더 더블클릭 = 1.00 · 칸을 누른 뒤 휠 = ±0.01 · 음수는 칸에 적습니다">
         <input type="range" data-lora-slider="${i}" min="0" max="${SLIDER_MAX}" step="${step}" value="${slider}"
                aria-label="강도"${busy ? ' disabled' : ''}>${nudgeHtml(-1, '0.01 내리기', '−')}
         <input class="alr-w" data-lora-w="${i}" type="number" step="${step}" min="${STRENGTH_MIN}" max="${STRENGTH_MAX}"
@@ -1609,12 +1613,23 @@ export function createAnimaLoraPanel({ document, window: win = window, fetch: fe
   }
 
   function onWheel(event) {
-    const control = event.target.closest('[data-lora-slider], [data-lora-w]');
-    if (!control || busy || control.disabled) return;
-    const index = Number(control.getAttribute('data-lora-slider') ?? control.getAttribute('data-lora-w'));
+    // 초점이 있는 칸에서만 바꾼다 - 목록을 굴리다 강도 위를 지나가면 값이 크게 바뀌었다(제보 2026-12-30)
+    const control = event.target.closest('[data-lora-w]');
+    if (!control || control !== document.activeElement || busy || control.disabled) return;
+    const index = Number(control.getAttribute('data-lora-w'));
     if (!chain[index]) return;
-    event.preventDefault?.();      // 휠이 강도 위에 있으면 목록 · 입력칸을 굴리지 않는다
-    bump(control, index, (event.shiftKey ? 0.25 : STEP) * (event.deltaY < 0 ? 1 : -1));
+    event.preventDefault?.();
+    const delta = event.deltaY || event.deltaX || 0;       // Shift 를 누르면 가로 움직임으로 오는 브라우저가 있다
+    if (!delta) return;
+    const now = Date.now();
+    if (wheelTurn.control !== control || now - wheelTurn.at > WHEEL_IDLE_MS || wheelTurn.sum * delta < 0) {
+      wheelTurn = {control, at: now, sum: 0};
+    }
+    wheelTurn.at = now;
+    wheelTurn.sum += event.deltaMode ? Math.sign(delta) * WHEEL_NOTCH : delta;
+    if (Math.abs(wheelTurn.sum) < WHEEL_NOTCH) return;
+    wheelTurn.sum = 0;                                     // 한 번에 크게 굴려도 한 칸이다
+    bump(control, index, WHEEL_STEP * (event.shiftKey ? 5 : 1) * (delta < 0 ? 1 : -1));
   }
 
   // 다른 줄의 칸에 적던 강도 - 단추가 초점을 빼앗지 않아 change 가 오지 않는다. 이번 저장에 함께 싣는다(Codex 12-27).

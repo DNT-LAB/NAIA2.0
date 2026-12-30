@@ -140,7 +140,9 @@ def record_removed(context, history_id, *, deleted=False):
         entries[history_id]["in_memory"] = False
 
 
-def history_payload(roster):
+def history_payload(roster, member_limit=None):
+    """이 풀의 그림 목록. member_limit = 왼쪽 캐릭터 목록에서 돌려줄 수 - 장 수 많은 차례로 자른다(None = 풀 차례로 전부).
+    풀이 1만 명을 넘으면 0장인 캐릭터가 대부분이라, 화면은 보이는 만큼만 받는다(제보 2026-12-30)."""
     entries = list((roster.get("history") or {}).values())
     items = []
     counts = {}
@@ -163,6 +165,8 @@ def history_payload(roster):
         items.append({"id": history_id, "group": identity[0], "character": identity[1],
                       "created": entry["created"], "saved": saved, "in_memory": memory,
                       "thumbnail_url": thumb, "image_url": full})
+    if member_limit == 0:
+        return {"key": roster["pool_id"], "total": len(items), "lost": lost, "members": [], "items": items}
     members = []
     seen = set()
     for _, owner in roster.get("source") or []:
@@ -170,5 +174,9 @@ def history_payload(roster):
         if owner not in seen and (owner in roster["present"] or owner in counts):
             seen.add(owner)
             members.append({"group": owner[0], "character": owner[1], "count": counts.get(owner, 0)})
-    return {"key": roster["pool_id"], "total": len(items), "lost": lost,
+    member_total = len(members)
+    if member_limit is not None:
+        members.sort(key=lambda member: -member["count"])          # 안정 정렬 - 같은 수는 풀 차례 그대로
+        members = members[:member_limit]
+    return {"key": roster["pool_id"], "total": len(items), "lost": lost, "member_total": member_total,
             "members": members, "items": items}

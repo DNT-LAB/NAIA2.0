@@ -907,9 +907,10 @@ class HeadlessRandomPromptService:
         # and Generate are the only authoritative writers; state reads never re-roll.
         #
         # reroll_on_generate ("Process wildcards on Generate"):
-        #   - False (default): RANDOM rolls the character wildcards ONCE here and
+        #   - False (NAI default): RANDOM rolls the character wildcards ONCE here and
         #     stores the snapshot; Generate then reuses the snapshot (no re-roll).
-        #   - True: RANDOM does NOT touch the character wildcards (snapshot stays);
+        #   - True (default in ANIMA/ComfyUI/WEBUI, which insert the characters at send time):
+        #     RANDOM does NOT touch the character wildcards (snapshot stays);
         #     Generate re-rolls once and updates the snapshot.
         # Either way we ALWAYS publish the (just-rolled or reused) snapshot into
         # settings["characters"]/["uc"] so the random prompt grounds
@@ -927,6 +928,11 @@ class HeadlessRandomPromptService:
 
         mode = self.context.get_api_mode()
         reroll_on_generate = read_reroll_on_generate(self.context, mode)
+
+        # 끼우는 모드(기본 켬)에서 조건부 규칙이 캐릭터를 고치면 그 결과가 Generate 의 굴림보다 먼저다 - 앞 장의 스냅샷에
+        # 규칙을 붙이면 [Random] 을 눌러도 옛 캐릭터가 나간다(Codex 리뷰 2026-12-30). 그때는 여기서 새로 뽑는다.
+        if reroll_on_generate and roll_characters and self._conditional_rules_write_characters(mode):
+            reroll_on_generate = False
 
         if reroll_on_generate or not roll_characters:
             # Roll deferred to Generate — reuse the existing snapshot (if any) for
@@ -954,6 +960,12 @@ class HeadlessRandomPromptService:
             settings["characters"] = list(params.get("characters") or [])
             settings["uc"] = list(params.get("uc") or [])
             settings["character_ids"] = list(params.get("character_ids") or [])
+
+    def _conditional_rules_write_characters(self, mode: str) -> bool:
+        from core.comfyui_character_prompt import inserts_into_prompt
+        from core.conditional_prompt_runtime import ConditionalPromptHeadlessHook
+
+        return inserts_into_prompt(mode) and ConditionalPromptHeadlessHook(self.context).writes_characters()
 
     def _clear_conditional_character_override(self) -> None:
         context = getattr(self.context, "current_prompt_context", None)

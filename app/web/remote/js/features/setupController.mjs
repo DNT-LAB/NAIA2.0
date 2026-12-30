@@ -331,6 +331,11 @@ export function createSetupController({
     setupOverlay.classList.remove('open');
   }
 
+  // 이 창에서 백엔드를 골라 들어가는 중이다 - 강제 상태가 풀리는 순간(다음 api_status) 닫는다.
+  function closeWhenConnected() {
+    pendingForcedClose = true;
+  }
+
   function onSetupBackdrop(event) {
     if (event.target !== event.currentTarget) return;
     if (setupForced) return;
@@ -464,7 +469,8 @@ export function createSetupController({
       return;
     }
     clearInputForMode(mode);
-    probeState[mode] = null;
+    // ANIMA 를 쓰는 동안 COMFYUI 자리의 연결은 관리형 엔진의 것이다 - 외부 주소를 지워도 그대로다
+    if (!(mode === 'COMFYUI' && isComfyManaged())) probeState[mode] = null;
     refreshDotsFromProbe();
     refreshClearButtons();
   }
@@ -650,6 +656,7 @@ export function createSetupController({
     reprobeConnections,
     onProbeResult,
     closeApiPopup,
+    closeWhenConnected,
     onSetupBackdrop,
     switchSetupTab,
     toggleSetupReveal,

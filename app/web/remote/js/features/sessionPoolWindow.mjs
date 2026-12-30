@@ -15,7 +15,8 @@
  * 요청에는 **그린 때의 풀 키**를 싣는다 - 그사이 풀이 바뀌면 서버가 409 로 거절한다(Find 풀 탭 Codex 리뷰와 같은 규칙).
  */
 import {createDraggablePanel} from './draggablePanel.mjs?v=20260926-childalign';
-import {createSessionPoolHistoryWindow} from './sessionPoolHistoryWindow.mjs?v=20261022-sph2';
+import {createSessionPoolHistoryWindow} from './sessionPoolHistoryWindow.mjs?v=20261230-pages';
+import {createSessionPoolPages, nearListEnd} from './sessionPoolPages.mjs?v=20261230-pages';
 import {createImageLightbox} from './imageLightbox.mjs?v=20261213-audit';
 
 /** 지금 출력 옵션 -> 슬롯의 단추 이름 그대로(묶음 [이름+작품만] = drop_features · [이름만] = 그것 + drop_copyright). */
@@ -40,8 +41,13 @@ export function createSessionPoolWindow({
 } = {}) {
   let panel = null;
   let info = null;
-  let seq = 0;
+  let queryTimer = 0;
   let query = '';
+  // 줄은 보이는 만큼만 받는다 - 검색(실제로 나가는 줄까지) · 정렬은 서버가 한다.
+  const pages = createSessionPoolPages({query: () => {
+    const q = query.trim();
+    return {q, lines: q ? 'true' : '', sort: sort === 'picks' ? 'picks' : ''};
+  }});
   let sort = 'order';                 // order(풀 차례) | picks(뽑힌 수)
   let openKey = '';                   // 펼친 줄 하나 = `그룹\u0000캐릭터`(하나 펼치면 다른 것은 접힌다 · 사용자 결정)
   let busy = '';                      // 진행 중인 일 = `할 일\u0000그룹\u0000캐릭터` · 'clear'
@@ -83,8 +89,14 @@ export function createSessionPoolWindow({
     panel.body.addEventListener('input', event => {
       if (!event.target.closest('[data-spw-q]')) return;
       query = event.target.value || '';
-      render();
+      clearTimeout(queryTimer);
+      queryTimer = setTimeout(() => { void restart(); }, 180);
     });
+    // 목록 끝에 닿으면 다음 쪽(scroll 은 버블링이 안 된다 - 캡처로 받는다)
+    panel.body.addEventListener('scroll', event => {
+      if (!event.target?.matches?.('[data-spw-list]') || !nearListEnd(event.target)) return;
+      void pages.more().then(got => { if (got) { info = pages.info; render(); } });
+    }, true);
     return panel;
   }
 
@@ -94,13 +106,11 @@ export function createSessionPoolWindow({
     clearKey = '';
   }
 
-  function visibleMembers() {
-    if (!active()) return [];
-    const q = query.trim().toLowerCase();
-    const rows = (info.members || []).filter(member => !q
-      || `${member.character} ${member.group} ${member.line || ''}`.toLowerCase().includes(q));
-    if (sort === 'picks') rows.sort((a, b) => (Number(b.picks) || 0) - (Number(a.picks) || 0));
-    return rows;
+  /** 검색 · 정렬이 바뀌었다 - 첫 쪽부터 맨 위로. */
+  async function restart() {
+    const list = panel?.body.querySelector('[data-spw-list]');
+    if (list) list.scrollTop = 0;
+    await refresh();
   }
 
   function lineHtml(line) {
@@ -173,7 +183,7 @@ export function createSessionPoolWindow({
     if (pinEl._html !== pinHtml) { pinEl._html = pinHtml; pinEl.innerHTML = pinHtml; }
     panel.body.querySelectorAll('[data-spw-sort]').forEach(button =>
       button.classList.toggle('is-on', button.dataset.spwSort === sort));
-    const rows = visibleMembers();
+    const rows = active() ? info.members || [] : [];
     let html;
     if (!info) {
       html = '<div class="spw-empty">불러오는 중…</div>';
@@ -210,16 +220,8 @@ export function createSessionPoolWindow({
       if (history && history.isOpen()) await followHistoryOnly();
       return;
     }
-    const mine = ++seq;
-    let next;
-    try {
-      const res = await fetch('/api/character-viewer/session-pool', {cache: 'no-store'});
-      const data = await res.json().catch(() => ({}));
-      next = res.ok ? data : {active: false};
-    } catch (_) {
-      next = {active: false};
-    }
-    if (mine !== seq) return;                   // 늦게 온 옛 답은 버린다
+    if (!await pages.load()) return;            // 늦게 온 옛 답은 버린다
+    const next = pages.info;
     const changedPool = !info || !next.active || !info.active || info.key !== next.key;
     info = next;
     if (clearArmed && (!active() || info.key !== clearKey)) disarmClear();
@@ -233,7 +235,7 @@ export function createSessionPoolWindow({
 
   async function followHistoryOnly() {
     try {
-      const res = await fetch('/api/character-viewer/session-pool', {cache: 'no-store'});
+      const res = await fetch('/api/character-viewer/session-pool?limit=0', {cache: 'no-store'});
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.active && data.key) {
         if (!info || info.key !== data.key) info = data;
@@ -338,7 +340,7 @@ export function createSessionPoolWindow({
       return;
     }
     const sortBtn = event.target.closest('[data-spw-sort]');
-    if (sortBtn) { sort = sortBtn.dataset.spwSort === 'picks' ? 'picks' : 'order'; render(); return; }
+    if (sortBtn) { sort = sortBtn.dataset.spwSort === 'picks' ? 'picks' : 'order'; render(); void restart(); return; }
     if (event.target.closest('[data-spw-save]')) { void openWcSave(); return; }
     if (event.target.closest('[data-spw-clear]')) { void clearPool(); }
   }

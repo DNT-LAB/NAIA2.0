@@ -140,7 +140,7 @@ const REMOTE_NOTE = '설치와 엔진 제어는 NAIA 를 켠 PC 에서만 할 �
 const VCREDIST = 'VCREDIST_MISSING';
 
 export function createAnimaSetupPanel({ document, fetch: fetchFn = window.fetch.bind(window), showToast = () => {},
-  onEngineChanged = () => {}, onModelsChanged = () => {} }) {
+  onEngineChanged = () => {}, onModelsChanged = () => {}, needsStart = () => false, onStart = async () => {} }) {
   const section = document.getElementById('setupAnimaSection');
   if (!section) return { init() {}, refresh() {} };
   const elStatus = section.querySelector('[data-anima-status]');
@@ -515,6 +515,12 @@ export function createAnimaSetupPanel({ document, fetch: fetchFn = window.fetch.
     // [생성 엔진: 외부 ComfyUI | ANIMA] 줄은 없앴다(사용자 지정 09-27) — 메인 모드 선택의 COMFYUI ↔ ANIMA 와 같은
     // 스위치라 혼란스러웠다. 엔진은 메인 모드 선택에서만 바꾼다(app.js onComfyEngineChanged).
     const parts = [];
+    // 연결된 모드가 하나도 없으면(NO API 포함) 메인 모드 선택이 잠기거나 이 창에 가려 ANIMA 로 들어갈 길이 없다 - 그때만
+    // 여기서 들어간다(제보 2026-12-30). 다른 모드가 연결돼 있으면 위 규칙대로 메인 모드 선택만 쓴다.
+    if (!remote && needsStart()) {
+      parts.push('<div class="anima-row"><span class="anima-val">설치된 ANIMA로 바로 시작할 수 있습니다.</span>'
+        + '<button type="button" class="setup-btn-primary" data-anima-act="use">ANIMA로 시작</button></div>');
+    }
     const engText = {
       running: `실행 중${eng.port ? ` · 127.0.0.1:${eng.port}` : ''}`, starting: '시작 중…', stopping: '끄는 중…',
       crashed: '비정상 종료', stopped: '꺼짐',
@@ -576,7 +582,8 @@ export function createAnimaSetupPanel({ document, fetch: fetchFn = window.fetch.
     if (elStatus) elStatus.textContent = headline();
     paintNav();
     const key = JSON.stringify([missing, remote, st, plan, planError, inspecting, lic && lic.bundle_sha256,
-      [...licOpen], Object.keys(licText), agreed, busy, artsOpen, licMore, diag, diagOpen, diagLoading, lastError]);
+      [...licOpen], Object.keys(licText), agreed, busy, artsOpen, licMore, diag, diagOpen, diagLoading, lastError,
+      needsStart()]);
     if (key === drawn && elBody.childElementCount) return;
     drawn = key;
     // 입력 중인 칸을 지킨다(폴링이 칸을 다시 그려도 글자 · 커서가 남게)
@@ -838,6 +845,8 @@ export function createAnimaSetupPanel({ document, fetch: fetchFn = window.fetch.
         showToast('브라우저에서 Microsoft 설치 파일을 엽니다 — 설치한 뒤 다시 시도해 주세요', 'success');
       } else if (act === 'cancel') {
         await call('POST', '/cancel', {});
+      } else if (act === 'use') {
+        await onStart();
       } else if (act === 'start') {
         await call('POST', '/engine/start', {});
       } else if (act === 'stop') {
@@ -904,5 +913,5 @@ export function createAnimaSetupPanel({ document, fetch: fetchFn = window.fetch.
     refresh();   // 탭 이름 밑 상태를 처음부터 채운다(탭이 안 보이면 폴링은 이어 가지 않는다)
   }
 
-  return { init, refresh };
+  return { init, refresh, render };
 }

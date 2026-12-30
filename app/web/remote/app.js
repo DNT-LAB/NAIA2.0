@@ -2991,7 +2991,7 @@ const remoteAccessPanelReady = import('./js/features/remoteAccessPanel.mjs?v=202
   .catch(error => {
     console.error('Failed to initialize remote access panel module', error);
   });
-const setupControllerReady = import('./js/features/setupController.mjs?v=20260927-anima3')
+const setupControllerReady = import('./js/features/setupController.mjs?v=20261230-anima-only')
   .then(({createSetupController}) => {
     setupController = createSetupController({
       document,
@@ -3127,10 +3127,14 @@ const dataBootstrapReady = import('./js/features/dataBootstrapPanel.mjs?v=202605
 // 백엔드는 /api/anima-engine/*(docs/ANIMA_MANAGED_ENGINE_CONTRACT_2026_09_27.md §8). 엔진을 고르거나 설치가 끝나면
 // 기존 연결 확인(probe_api)을 다시 태운다 — 새 연결 경로를 만들지 않는다.
 let animaSetupPanel = null;
-import('./js/features/animaSetupPanel.mjs?v=20261001-gpu-probe')
+import('./js/features/animaSetupPanel.mjs?v=20261230-anima-only')
   .then(({createAnimaSetupPanel}) => {
     // 엔진을 골랐거나 설치가 끝났다 — 메인 모드 표시(ANIMA) · 연결 · 옵션을 새 엔진으로(onComfyEngineChanged)
     animaSetupPanel = createAnimaSetupPanel({document, showToast, onEngineChanged: engine => onComfyEngineChanged(engine),
+      // 연결된 모드가 없거나 NO API 에서 막 연 설정이다 — 04 ANIMA 에 [ANIMA로 시작] 을 보인다
+      needsStart: () => !!setupController && !setupController.isNoApiMode()
+        && (setupController.isApiSetupPending() || !(setupController.hasConnectedMode() || setupController.isProbePending())),
+      onStart: () => switchComfyEngine('managed', {fromSetup: true}),
       // ANIMA 모델 폴더가 바뀌었다 — Model 칸 목록을 새로 받는다(sync = 활성 모드 옵션 새로 고침 + 스키마 재전송)
       onModelsChanged: () => { if (ws && ws.readyState === WebSocket.OPEN) ws.send('sync'); }});
     animaSetupPanel.init();
@@ -3159,7 +3163,7 @@ import('./js/features/webuiLoraPanel.mjs?v=20261228-previews')
 let animaLoraPanel = null;
 let comfyuiLoraPanel = null;   // 외부 ComfyUI 의 LoRA(12-22) - 같은 창, 다른 목록
 // 카드 -> 적용 순서 끌어다 놓기(09-30)는 리모컨 · 그룹 창과 **같은** 끌기 중개자다 - 주소(쿼리까지)가 같아야 한 인스턴스다.
-Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261229-epochs'),
+Promise.all([import('./js/features/animaLoraPanel.mjs?v=20261230-wheel'),
   import('./js/features/dragBroker.mjs?v=20260919-strip')])
   .then(([{createAnimaLoraPanel, comfyuiLoraSource}, {dragBrokerFor}]) => {
     animaLoraPanel = createAnimaLoraPanel({
@@ -3382,7 +3386,7 @@ const characterPanelReady = import('./js/features/characterPanel.mjs?v=20261229-
 // ⚠️ `?v=` 는 이 파일을 고칠 때마다 **함께 바꾼다.** 안 바꾸면 브라우저가 옛
 //    모듈을 계속 쓴다 - 서버가 새 코드를 줘도 import 는 URL 로 캐시된다(실측:
 //    ResizeObserver 를 넣었는데 새로고침해도 안 붙었다).
-const characterQuickPanelReady = import('./js/features/characterQuickPanel.mjs?v=20261229-enabled')
+const characterQuickPanelReady = import('./js/features/characterQuickPanel.mjs?v=20261230-pages')
   .then(({createCharacterQuickPanel}) => {
     characterQuickPanel = createCharacterQuickPanel({
       document, escHtml,
@@ -4083,7 +4087,7 @@ const chunkPanelReady = import('./js/features/chunkPanel.mjs?v=20260903-tochunkw
   .catch(error => {
     console.error('Failed to initialize chunk panel module', error);
   });
-const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261216-testing')
+const danbooruFeedbackReady = import('./js/features/danbooruFeedback.mjs?v=20261230-words')
   .then(({createDanbooruFeedbackController}) => {
     // Auto-Weight 창(2026-12-06 개편) - 미리보기는 지금 메인 프롬프트를 서버 엔진에 돌려 본다.
     danbooruFeedbackControl = createDanbooruFeedbackController({
@@ -11951,12 +11955,28 @@ function reconcileActiveApiMode(reason = '') {
 
   const probeSettled = setupController.hasProbeCompleted?.() && !setupController.isProbePending?.();
   if (probeSettled && !setupController.hasConnectedMode?.()) {
+    if (startAnimaAlone(apiStatus)) return;
     // 자동 재프로브가 12초마다 실패 결과를 다시 가져오므로, 이미 강제 상태면 openApiPopup 을
     // 반복 호출하지 않는다 (dataBootstrapPanel.refresh 등 부수효과 반복 방지).
     const alreadyForced = setupController.isRuntimeSetupForced?.();
     setupController.setRuntimeSetupForced?.(true, '연결된 백엔드가 없습니다. API 설정을 확인하세요.');
     if (reason !== 'api_status' && !alreadyForced) openApiPopup();
   }
+}
+
+// 쓸 수 있는 백엔드가 설치된 ANIMA 하나뿐인데 엔진은 외부로 되어 있다 — API 설정에 가두지 않고 ANIMA 로 들어간다
+// (제보 2026-12-30: 이 상태에서는 [NO API 모드] 만 고를 수 있었다). 저장된 백엔드가 하나라도 있으면 끼어들지 않는다:
+// 잠깐 끊긴 것일 수 있다. 실패하면 되풀이하지 않고 원래대로 설정을 연다.
+let animaAloneFailed = false;
+function startAnimaAlone(status) {
+  if (comfyEngineSwitching) return true;
+  if (animaAloneFailed || !status || status.anima_ready !== true || comfyEngine() === 'managed'
+      || status.nai_configured || status.webui_url || status.comfyui_url) return false;
+  void switchComfyEngine('managed').then(() => {
+    animaAloneFailed = comfyEngine() !== 'managed';
+    reconcileActiveApiMode('anima_alone');
+  });
+  return true;
 }
 
 function syncMode(mode) {
@@ -12072,7 +12092,7 @@ function setMode(mode, engine = '') {
 }
 
 // 엔진을 바꾼다(메인 셀렉트의 COMFYUI ↔ ANIMA). 저장된 설정을 고치는 일이라 로컬에서만 된다(계약 §8.3).
-async function switchComfyEngine(engine) {
+async function switchComfyEngine(engine, {fromSetup = false} = {}) {
   if (comfyEngineSwitching) return;
   comfyEngineSwitching = true;
   updateModeSelectAvailability();
@@ -12100,6 +12120,7 @@ async function switchComfyEngine(engine) {
     if (failure.code === 'ENGINE_NOT_READY') { openApiPopup(); switchSetupTab('anima'); }
     return;
   }
+  if (fromSetup) setupController?.closeWhenConnected?.();   // API 설정에서 골랐다 — 들어가면 창을 닫는다
   onComfyEngineChanged(engine, {enter: true});
   if (animaSetupPanel) animaSetupPanel.refresh();
 }
@@ -12120,6 +12141,8 @@ function onComfyEngineChanged(engine, {enter = false} = {}) {
   syncNaiReferenceToolChrome();   // REF 알약 · 창 - 외부 ComfyUI 엔 없고 ANIMA 엔 Char Ref 만
   // COMFYUI 도구 ↔ ANIMA 도구가 갈린다 — 떠 있는 모듈은 모드를 바꿀 때처럼 닫는다
   if (changed && currentMode === 'COMFYUI') closeOpenModulesForModeSwitch();
+  // 04 ANIMA 의 상태 조회가 같은 선택을 되알린 것이다 — 재는 중이면 들어가려던 뜻(comfyEngineAfterProbe)을 덮지 않는다
+  if (!changed && !enter && comfyEngineAfterProbe && setupController?.isProbePending?.()) return;
   const wantComfy = enter || currentMode === 'COMFYUI';
   // 원격 기기는 연결 확인(probe)을 못 보낸다 — 서버의 모드 전환 검사(저장된 연결 정보)를 믿고 바로 들어간다
   const canProbe = setupController?.canProbe?.() !== false;
@@ -12384,6 +12407,7 @@ function reprobeApiConnections() {
 function onProbeResult(m) {
   if (setupController) setupController.onProbeResult(m);
   reconcileActiveApiMode('probe_result');
+  animaSetupPanel?.render?.();
   finishComfyEngineProbe();
 }
 
@@ -13041,6 +13065,7 @@ function updateApiStatus(m) {
     updateNaiDirectorButton();
   }
   reconcileActiveApiMode('api_status');
+  animaSetupPanel?.render?.();          // [ANIMA로 시작] 은 연결 상태에 매인다
   void remoteAccessPanel?.refresh();   // 같은 PC 의 다른 창이 스위치 · 코드를 바꾸면 이 방송이 온다
 }
 
@@ -13537,20 +13562,21 @@ function openLoraTrainTool() {
     showToast('LoRA 학습 창을 열지 못했습니다', 'error');
   });
 }
-// 학습기에 연결돼 있거나 [트레이너로 보내기 버튼 활성화] 를 켜 두었으면, 창을 열지 않아도 결과 화면에 단추가 있어야 한다(사용자 지정 2026-12-29)
+// [트레이너로 보내기 버튼 활성화] 를 켜 두었거나, 정한 적 없이 학습기에 연결돼 있으면 창을 열지 않아도 결과 화면에 단추가 있어야 한다
 async function showLoraTrainSender() {
   try {
-    const on = localStorage.getItem('naia-lora-train-send') === '1';
+    const choice = localStorage.getItem('naia-lora-train-send');
+    if (choice === '0') return;
     const response = await fetch('/api/lora-train/link', {cache: 'no-store'});      // 다른 기기에서 연 화면은 403 - 학습 창을 쓸 수 없다
     if (!response.ok) return;
     const {linked} = await response.json();
-    if (on || linked) await loadLoraTrainPanel(linked);
+    if (choice === '1' || linked) await loadLoraTrainPanel(linked);
   } catch (error) { console.warn('LoRA training button not shown', error); }
 }
 window.setTimeout(showLoraTrainSender, 2500);
 function loadLoraTrainPanel(paired = false) {
   if (loraTrainPanel) return Promise.resolve(loraTrainPanel);
-  loraTrainPanelLoading ??= import('./js/features/loraTrainPanel.mjs?v=20261229-send')
+  loraTrainPanelLoading ??= import('./js/features/loraTrainPanel.mjs?v=20261230-send')
     .then(({createLoraTrainPanel}) => {
       loraTrainPanel = createLoraTrainPanel({
         document,

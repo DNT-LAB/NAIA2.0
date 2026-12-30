@@ -553,14 +553,24 @@ def register_character_viewer_routes(
         compact: bool = False,
         offset: int | None = None,
         limit: int | None = None,
+        pool: bool = False,
     ):
         try:
             group_key = str(group or CharacterViewerService.GROUP_ALL)
-            return await run_in_thread(lambda: JSONResponse(
-                character_viewer_service(session_context).build_list(
+
+            def read() -> JSONResponse:
+                listed = character_viewer_service(session_context).build_list(
                     group_key, query, page, per_page, thumb_first, include_all,
                     recent_only, favorites_only, inc, exc, False, gender,
-                    compact=compact, offset=offset, limit=limit)))
+                    compact=compact, offset=offset, limit=limit)
+                if pool:            # Find 의 '풀에 있음' 점 - 풀 전체를 화면에 보내 견주지 않는다
+                    roster, _manager = _session_roster(session_context)
+                    present = (roster or {}).get("present") or ()
+                    listed["items"] = [{**item, "in_pool": (item["group"], item["character"]) in present}
+                                       for item in listed.get("items") or []]
+                return JSONResponse(listed)
+
+            return await run_in_thread(read)
         except Exception as exc:
             return JSONResponse({"error": f"Character Viewer list failed: {exc}"}, status_code=500)
 
@@ -656,8 +666,14 @@ def register_character_viewer_routes(
             print(f"[CharacterViewer] session pool broadcast failed: {ascii(str(exc))}")
 
     @app.get("/api/character-viewer/session-pool")
-    async def api_character_viewer_session_pool():
+    async def api_character_viewer_session_pool(limit: int | None = None, offset: int = 0, q: str = "",
+                                                sort: str = "", lines: bool = False, marks: bool = False):
+        """지금 랜덤 풀. limit 을 주면 그 구간의 캐릭터만 싣는다(0 = 머리 정보만) - 풀이 1만 명을 넘으면 전부 싣는 데
+        5MB 가 넘고, 화면은 그것을 상태가 바뀔 때마다 다시 받아 그렸다(제보 2026-12-30). `total` = q 에 맞는 수.
+        sort = picks(뽑힌 수) · 그 밖은 풀 차례. lines = 실제로 나가는 줄에서도 q 를 찾는다.
+        marks = 줄 없이도 바뀌는 표시(뽑힌 수 · 숨김)만 따로 싣는다 - 많이 펼친 목록을 통째로 다시 받지 않게."""
         service = character_viewer_service(session_context)
+        words = str(q or "").strip().lower()
 
         def read() -> dict[str, Any]:
             service._refresh_search_sources()
@@ -672,19 +688,34 @@ def register_character_viewer_routes(
                     identity = _roll_identity(roster, line)
                     if identity is not None:
                         counts[identity] = counts.get(identity, 0) + 1
-                members = []
                 options = _line_options(roster)
-                for line, identity in roster["source"]:
-                    if identity not in roster["present"]:
-                        continue
+                present = roster["present"]
+
+                # 줄은 여기서 바로 만든다 - 사람마다 `_session_line_for` 로 명단을 훑으면 1만 7천 명에 8초다.
+                def text_of(line: str, identity: tuple[str, str]) -> str:
+                    return transform_session_line(line, identity, options, roster["series"].get(identity, ""),
+                                                  roster["works"].get(identity, ""))
+
+                rows = [(line, identity) for line, identity in roster["source"] if identity in present]
+                count = len(rows)
+                if words:
+                    rows = [(line, identity) for line, identity in rows
+                            if words in f"{identity[1]} {identity[0]}".lower()
+                            or (lines and words in text_of(line, identity).lower())]
+                if sort == "picks":
+                    rows.sort(key=lambda row: -counts.get(row[1], 0))
+                total = len(rows)
+                if limit is not None:
+                    start = max(0, offset)
+                    rows = rows[start:start + max(0, limit)]
+                members = []
+                for line, identity in rows:
                     try:
                         data = service._get_character(*identity)
                     except KeyError:
                         data = None
                     member = {"group": identity[0], "character": identity[1],
-                              # 줄은 여기서 바로 만든다 - 사람마다 `_session_line_for` 로 명단을 훑으면 1만 7천 명에 8초다.
-                              "line": transform_session_line(line, identity, options, roster["series"].get(identity, ""),
-                                                             roster["works"].get(identity, "")),
+                              "line": text_of(line, identity),
                               "picks": counts.get(identity, 0),
                               "gender": service.prompt_head(data) if data is not None else None,
                               "danbooru_posts": data.get("danbooru_posts") if data is not None else None,
@@ -700,8 +731,18 @@ def register_character_viewer_routes(
                 # 세션 와일드카드 창(2026-10-21): 와일드카드 이름 · 지금 출력 옵션 · 마지막으로 뽑힌 캐릭터(초록 표시).
                 last = _roll_identity(roster, picks[-1]) if picks else None
                 with session_context.result_store._mutation_lock:
-                    history = history_payload(roster)
-                return {"active": True, "key": roster["pool_id"], "label": label, "count": len(members),
+                    history = history_payload(roster, 0)
+                rev = f'{roster["pool_id"]}:{getattr(manager, "session_generation", 0)}:{count}'
+                if sort == "picks":           # 뽑힐 때마다 차례가 바뀐다 - 이어 받던 쪽의 경계가 어긋난다
+                    rev += f":{hash(frozenset(counts.items()))}"
+                extra = {}
+                if marks:
+                    hidden = [tuple(key.partition("::")[::2]) for key in service.hidden()]
+                    extra["marks"] = {"picks": [[*identity, number] for identity, number in counts.items()],
+                                      "hidden": [list(identity) for identity in hidden if identity in present]}
+                return {"active": True, "key": roster["pool_id"], "label": label, "count": count, "total": total, **extra,
+                        # 구성 · 옵션(뽑힌 수 차례면 뽑힘도)이 바뀌면 달라진다 - 화면이 이어 받던 쪽을 처음부터 다시 받는다.
+                        "rev": rev,
                         "history_total": history["total"], "history_lost": history["lost"],
                         "total_picks": len(picks), "members": members,
                         "pin": ({"group": roster["pin"][0], "character": roster["pin"][1]}
@@ -1040,16 +1081,16 @@ def register_character_viewer_routes(
             start_generation_runner(session_context, clients)
         return {"ok": True, **dispatch.websocket_payload()}
 
-    def read_pool_history(key):
+    def read_pool_history(key, member_limit=None):
         with _HIDE_LOCK, session_context._character_service()._commit_lock:
             roster, _ = require_session_pool(key)
             with session_context.result_store._mutation_lock:
-                return history_payload(roster)
+                return history_payload(roster, member_limit)
 
     @app.get("/api/character-viewer/session-pool/history")
-    async def api_character_viewer_session_pool_history(key: str = ""):
+    async def api_character_viewer_session_pool_history(key: str = "", limit: int | None = None):
         try:
-            return await run_in_thread(read_pool_history, key)
+            return await run_in_thread(read_pool_history, key, None if limit is None else max(1, limit))
         except _SessionPoolError as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
 

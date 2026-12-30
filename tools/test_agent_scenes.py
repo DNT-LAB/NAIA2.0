@@ -45,6 +45,21 @@ class Explore(tiny.Narrow):
     def explore(self, *words):
         return self.ok("--mode", "NAI", "explore", *words)
 
+    def test_draft_checks_both_dictionaries_without_mixing_related_tags_into_the_query(self):
+        from types import SimpleNamespace
+        service = SimpleNamespace(_ensure_loaded=lambda: True, tag_card=lambda word: {
+            "tag": word, "kor": "도서관", "description": "책을 읽는 곳", "broader": [], "narrower": [], "together": [{"tag": "bookshelf"}]})
+        with patch("core.agent_tags.prepare", side_effect=lambda ctx, _: setattr(ctx, "kr_tags_raw", {"library": {}})), \
+             patch("core.agent_tags.lookup", return_value={"tags": [{"tag": "library", "desc": "도서관"}]}), \
+             patch("core.e621_event_service.E621EventService", return_value=service):
+            found = self.ok("draft", "library")
+            self.assertEqual(found["counted_tags"], ["library"])
+            self.assertEqual(found["dictionary"][0]["matches"][0]["desc"], "도서관")
+            self.assertEqual(found["e621"][0]["together"], ["bookshelf"])
+            service._ensure_loaded = lambda: False
+            self.assertTrue(self.ok("draft", "library")["e621"]["unavailable"])
+            self.assertNotIn("dictionary", self.explore("library"))
+
     def test_the_users_korean_words_become_tags_that_narrow_posts(self):
         found = self.explore("비, 우산")
         self.assertEqual([(row["said"], row["tag"], row["posts_left"]) for row in found["read"]], [("비", "rain", 9), ("우산", "umbrella", 7)])
@@ -214,7 +229,7 @@ class Words(unittest.TestCase):
 
     def test_the_tools_lead_to_it(self):
         folder = Path("x")
-        self.assertEqual(agent_mcp.command("explore", {"words": "비, 우산", "from": "r1"}, folder), ["explore", "--from=r1", "--", "비, 우산"])
+        self.assertEqual(agent_mcp.command("explore", {"words": "비, 우산", "from": "r1"}, folder), ["draft", "--from=r1", "--", "비, 우산"])
         words = agent_mcp.command("generate", {"from": "r6.2", "characters": ["rumia"], "output": "a.png"}, folder)
         self.assertEqual(words[:4], ["--no-wait", "generate", "--scene=", "--from=r6.2"])
         self.assertEqual(agent_mcp.command("tag_sets", {"kind": "scene", "word": "scene-female-rain-2"}, folder), ["preset-sets", "text", "--id=scene-female-rain-2"])

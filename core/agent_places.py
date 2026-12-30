@@ -14,7 +14,9 @@ from core.agent_pictures import PictureError
 
 WORDS = "far left, left, center, right, far right, top, bottom, top left, top right, bottom left, bottom right, panel 1, panel 2 left"
 CELLS = (.1, .3, .5, .7, .9)
+GRID = "ABCDEFGHIJKLMNOPQRSTUVWXY"
 STEP = .1
+_FINE = r"\b(nudge|slightly|tiny)\b|살짝|한\s*칸"
 _SIDES = {"left": r"\bleft(most)?\b|왼|좌측", "right": r"\bright(most)?\b|오른|우측", "top": r"\b(top(most)?|upper|up)\b|위(?!치)|상단",
           "bottom": r"\b(bottom|lower|down)\b|아래|밑|하단", "center": r"\b(cent(er|re)|middle|mid)\b|가운데|중앙|중간"}
 _FAR = r"\b(far|edge|corner|end|very|leftmost|rightmost|topmost)\b|끝|맨|구석|모서리|귀퉁이"
@@ -30,11 +32,20 @@ class PlaceError(PictureError):
     pass
 
 
+def grid_cell(point: dict[str, float]) -> str:
+    x, y = (min(len(GRID) - 1, int(point[axis] * len(GRID))) for axis in "xy")
+    return GRID[x] + str(y + 1)
+
+
 def place(text: str) -> dict[str, Any]:
     """What a place means: {x, y} with None for a side that was not named, `panel`, or a change (`again`) of the last image."""
     said = " ".join(text.lower().split())
+    # Bare A1-E5 have a saved meaning. "grid" always selects the finer scale.
     if cell := re.fullmatch(r"([a-e])([1-5])", said):
         return {"said": said, "x": CELLS["abcde".index(cell[1])], "y": CELLS[int(cell[2]) - 1], "exact": True}
+    if fine := re.fullmatch(r"(move(?: to)? )?(?:(?:grid|격자)\s*)?([a-y])([1-9]|1\d|2[0-5])", said):
+        return {"said": said, "x": (GRID.index(fine[2].upper()) + .5) / len(GRID), "y": (int(fine[3]) - .5) / len(GRID),
+                "exact": True, "fine": True, **({"again": True} if fine[1] else {})}
     if pair := re.fullmatch(r"\(?\s*([01]?\.\d+|[01])\s*[, ]\s*([01]?\.\d+|[01])\s*\)?", said):
         return {"said": said, "x": min(1., float(pair[1])), "y": min(1., float(pair[2])), "exact": True}
     panel = re.search(_PANEL, said)
@@ -42,18 +53,19 @@ def place(text: str) -> dict[str, Any]:
     has = {name: bool(re.search(pattern, rest)) for name, pattern in _SIDES.items()}
     far, much, by, move = (bool(re.search(pattern, rest)) for pattern in (_FAR, _MUCH, _BY, _MOVE))
     left = rest
-    for pattern in (*_SIDES.values(), _FAR, _MUCH, _BY, _MOVE, _FILLERS):
+    fine_step = bool(re.search(_FINE, rest))
+    for pattern in (*_SIDES.values(), _FAR, _MUCH, _FINE, _BY, _MOVE, _FILLERS):
         left = re.sub(pattern, " ", left)
     if left.strip() or not (panel or any(has.values())) or has["left"] and has["right"] or has["top"] and has["bottom"]:
         raise PlaceError("invalid_arguments", f"\"{text}\" is not a place in the image", {
-            "places": WORDS, "note": "Or a cell from A1 (top left) to E5 (bottom right). To move somebody in the last image: \"more left\", \"more up\". "
+            "places": WORDS, "note": "Use grid A1 to grid Y25 (grid M13 = center), or legacy A1-E5. Last image: nudge left, move to grid K13. "
                                      "Next to or behind somebody belongs into scene (standing side by side)"})
     across, down = has["right"] - has["left"], has["bottom"] - has["top"]
-    if (by or much) and not panel:
+    if (by or much or fine_step) and not panel:
         if not (across or down):
             raise PlaceError("invalid_arguments", "Say in which direction: more left, more right, more up or more down")
-        size = STEP * (2 if much else 1)
-        return {"said": said, "again": True, "by": (across * size, down * size)}
+        size = 1 / len(GRID) if fine_step else STEP * (2 if much else 1)
+        return {"said": said, "again": True, "by": (across * size, down * size), **({"fine": True} if fine_step else {})}
     reach = .4 if far else .2
     x = round(.5 + across * reach, 3) if across or has["center"] and not down else None
     y = round(.5 + down * (reach if far else .3), 3) if down else .5 if has["center"] and not across else None
@@ -169,6 +181,9 @@ def arrange(context: Any, people: list[dict[str, Any]], model: Any, *, apart: bo
             for row, point in zip(people, coordinates([row.get("place") for row in people], _family(context, model),
                                                           [row.get("gender") == "object" for row in people])):
                 row.update(position=point, at=f"x {point['x']:g}, y {point['y']:g}" + ("" if row.get("place") else " (free place, not said)"))
+                row["grid"] = grid_cell(point)
+                if not v5 and (row.get("place") or {}).get("fine"):
+                    warnings.append("V4/V4.5 uses 5x5 positions. Check the actual coordinates in cast.")
             if any((row.get("place") or {}).get("order") for row in people):   # as one reads, so that the texts meet their panels
                 for row in people:
                     if named := (row.get("place") or {}).get("named"):
@@ -235,12 +250,19 @@ def moved(context: Any, source: Any, args: Any, session: Any) -> list[dict[str, 
                 "note": "Use its number, for example \"C1 @ more left\""})
         index, where = fits[0], row["place"]
         if by := where.get("by"):
-            by = by if family == "v5" else tuple(2 * part for part in by)   # one cell
-            new[index] = {axis: round(min(.95, max(.05, old[index][axis] + part)), 3) for axis, part in zip("xy", by)}
+            if family != "v5":
+                factor = len(GRID) / len(CELLS) if where.get("fine") else 2
+                by = tuple(part * factor for part in by)
+            edge = .5 / len(GRID) if where.get("fine") else .05
+            for axis, part in zip("xy", by):
+                start = old[index][axis]
+                low, high = min(edge, start), max(1 - edge, start)
+                new[index][axis] = round(min(high, max(low, start + part)), 3) if part else start
         else:
             new[index] = {axis: old[index][axis] if where[axis] is None else where[axis] for axis in "xy"}
         told.append((index, row["prompt"]))
     new = new if family == "v5" else _cells(new)
     values["character_positions"] = new
-    return [{"character": name, **{key: f"x {point[index]['x']:g}, y {point[index]['y']:g}" for key, point in (("from", old), ("to", new))},
-             **({"note": "It already stands at the edge"} if new[index] == old[index] else {})} for index, name in told]
+    return [{"character": name, "grid": grid_cell(new[index]),
+             **{key: f"x {point[index]['x']:g}, y {point[index]['y']:g}" for key, point in (("from", old), ("to", new))},
+             **({"note": "Position unchanged after applying the model's grid and edges"} if new[index] == old[index] else {})} for index, name in told]

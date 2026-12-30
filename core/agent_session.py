@@ -18,7 +18,7 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 _KEEP = {"results": 50, "images": 500}
 # What a result remembers, by kind; the same names as the command options.
 CONDITIONS = {"archive": ("query", "exclude", "ratings", "parquet", "no_permanent_exclude"),
-              "event_map": ("include", "exclude", "ratings", "persons", "no_permanent_exclude")}
+              "event_map": ("include", "exclude", "ratings", "persons", "people", "no_permanent_exclude")}
 
 
 class SessionError(ValueError):
@@ -125,7 +125,7 @@ def keep_result(session: Session, args: Any, kind: str, total: int) -> str:
     wanted = {key: value for key, value in wanted.items() if value}
     phrases = list(getattr(args, "phrases", None) or [])   # narrowed further, still the same wish
     for row in reversed(session.data["results"]):
-        if row.get("kind") == kind and row.get("conditions") == wanted and row.get("total") == total and (row.get("phrases") or []) == phrases:
+        if not row.get("unresolved") and row.get("kind") == kind and row.get("conditions") == wanted and row.get("total") == total and (row.get("phrases") or []) == phrases:
             return row["id"]   # asked again, nothing changed
     return session.add("results", {"kind": kind, "conditions": wanted, "total": total, **({"phrases": phrases} if phrases else {})})
 
@@ -138,16 +138,31 @@ def apply_result(session: Session, args: Any) -> None:
     if number and not (number.isdecimal() and 0 < int(number) <= len(scenes)):
         raise SessionError("result_not_found", f"{name} has no scene {number}", {"scenes": [f"{name}.{at}" for at in range(1, len(scenes) + 1)]})
     kind, stored = row["kind"], row["conditions"]
+    if row.get("unresolved"):
+        from core.agent_intent import require_ready
+        if args.command != "explore" or number:
+            require_ready(row["unresolved"], name)
+        args.unresolved = list(row["unresolved"])
     if kind != "event_map" and (args.command in {"event-map", "explore"} or getattr(args, "scene", None) is not None):
         raise SessionError("invalid_arguments", f"{row['id']} is a tag archive search; this continues results of explore or event-map narrow")
     foreign = [key for key in ("query", "parquet", "include", "persons", "pins") if key not in CONDITIONS[kind]]
     if used := [key for key in foreign if getattr(args, key, None) and not (key == "query" and args.command in {"event-map", "explore"})]:
         raise SessionError("invalid_arguments", f"--{used[0]} does not go with {row['id']}, which is a "
                            + ("tag archive search" if kind == "archive" else "event map result"))
+    if stored.get("people"):
+        if getattr(args, "people", None) and args.people != stored["people"]:
+            raise SessionError("people_conflict", "People per image changed. Start a new Draft search")
+        args.people = stored["people"]
     for key in ("query", "include", "exclude", "persons"):
         if key in stored:
             more = getattr(args, key, "") or ""
-            if key != "query" or args.command != "explore":
+            if key == "persons" and more:   # person groups within a filter are alternatives
+                from core.agent_explore import split_list
+                common = [name for name in split_list(stored[key]) if name in split_list(more)]
+                if not common:
+                    raise SessionError("people_conflict", "The new people filter does not overlap the previous search")
+                args.persons = ", ".join(common)
+            elif key != "query" or args.command != "explore":
                 setattr(args, key, stored[key] + (", " + more if more else ""))
     if number:
         args.include = ", ".join([args.include, *("*" + tag for tag in scenes[int(number) - 1])]).strip(", ")

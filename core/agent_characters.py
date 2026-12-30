@@ -28,6 +28,9 @@ def add_command(commands: Any) -> None:
                      "works such as 'blue archive', or part of a name")
     sub.add_argument("--exclude", default="", help="Comma list of looks or works to leave out")
     sub.add_argument("--gender", choices=("girl", "boy", "other"))
+    sub.add_argument("--deep", action="store_true", help="One named character: count companions, weapon tags and other tags across the random-prompt archive")
+    sub.add_argument("--ratings", help="Post ratings for --deep, default g")
+    sub.add_argument("--parquet", action="append", default=[], help="Archive files for --deep only")
     sub.add_argument("--page", action="store_true", help="Also open all of them as pictures in the user's browser, where they can choose some: when "
                                                          "they want to look through many. A few are in the answer's `picture` for the chat")
     sub.add_argument("--picked", action="store_true", help="What the user chose on that page (waits up to 90 seconds for it)")
@@ -176,6 +179,8 @@ def find(context: Any, source: Any, args: Any, session: Any = None) -> dict[str,
         raise CharacterError("server_unavailable", "The page needs the CLI server; run the command without --page to get the list only")
     query, said = by_chance(args.query)
     chance = said or bool(getattr(args, "random", False))
+    if chance and getattr(args, "deep", False):
+        raise CharacterError("invalid_arguments", "Choose one named character before investigating the archive")
     if chance:
         args.offset = 0   # every call is a new draw
     asked, left_out = ([word.strip() for word in text.split(",") if word.strip()] for text in (name_and_work(query), args.exclude))
@@ -226,18 +231,47 @@ def find(context: Any, source: Any, args: Any, session: Any = None) -> dict[str,
                    "Characters the user hid in the app are left out.",
            **({} if names or chance else {"from_a_picture": "If you took these looks from a picture the user showed you, stop searching: that picture itself is the "
                                                             "character. Read guide reference"})}
+    if getattr(args, "deep", False):
+        if out.get("about") and "which" not in out:
+            from core.agent_character_research import investigate
+            out["research"] = investigate(source, args, out["about"]["name"])
+            out["note"] = out["research"]["note"]
+        else:
+            out["note"] = "Research needs a single unambiguous name. Resolve the name before counting."
     if args.page:   # taken out again by the server, which makes the page of it (core.agent_character_page)
         out["grid"] = {"folder": str(source.user_root), "mode": args.mode, "plan": plan, "total": found["total"],
                        "read_as": [{"word": word, "tag": tag} for word, (_, tag, _) in zip(asked, read)],
                        "exclude": [tag for _, tag, _ in without], "gender": args.gender}
     elif missing := missing_pack(source):
         out["pictures"] = missing
+    if session is not None:
+        # Numbered results and the next random draw refer to the same displayed page.
+        rows = [{key: row[key] for key in ("number", "name", "work")} for row in people]
+
+        def remember(data):
+            data["listed"] = rows if not args.offset else [
+                row for row in data.get("listed") or [] if row["number"] <= args.offset] + rows
+            if not chance and rows:
+                _remember_page(data, plan, args.offset, len(rows))
+        session.update(remember)
     return out
+
+
+def _question(plan: dict) -> str:
+    return hashlib.sha256(repr(plan).encode("utf-8")).hexdigest()[:16]
+
+
+def _remember_page(data: dict, plan: dict, offset: int, count: int) -> None:
+    """A normal lookup showed these characters too. Prefer unseen matches on the next draw."""
+    question = _question(plan)
+    last = data.get("drawn") or {}
+    seen = last["seen"] if last.get("question") == question else []
+    data["drawn"] = {"question": question, "seen": list(dict.fromkeys([*seen, *range(offset, offset + count)]))}
 
 
 def _draw(service: Any, plan: dict[str, Any], session: Any, limit: int) -> dict[str, Any]:
     """A new order for this question. Whom the last draws of this session showed comes at its end, until everybody was there."""
-    question = hashlib.sha256(repr(plan).encode("utf-8")).hexdigest()[:16]
+    question = _question(plan)
     last = (session.data.get("drawn") if session is not None else None) or {}
     order = {"seed": random.SystemRandom().getrandbits(32), "seen": last["seen"] if last.get("question") == question else []}
     if session is not None:

@@ -28,7 +28,7 @@ VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 PATIENCE = 40      # seconds a call may take before it answers "still working"; clients give up after 60
 MOST = 16_000      # characters of one answer; clients cut the middle out of longer ones
 ABOUT = "NAIA image app on this PC: character looks, tags, prompt ideas, image generation"
-INSTRUCTIONS = ("Tools of the NAIA image app on this PC. Characters (looks, who has these looks, who is in this work): `character`. "
+INSTRUCTIONS = ("NAIA: always look up scene, tag and character questions before answering. Use only returned evidence. Use cases for separate requests in one call, never write loops. count = images, people = people per image. Characters (looks, who has these looks, who is in this work): `character`. "
                 "How to picture something, which tags, how many posts, which scenes there are: `explore`, with the user's own words. "
                 "An image: `generate` with scene and characters, or from a result of explore; it writes the prompt from real posts, so do not "
                 "write one from memory. If the user shows a picture and means that person, style or outfit (\"이 캐릭터가\", \"이 그림체로\", 캐릭터 레퍼런스), do not describe it in words: `generate` with "
@@ -42,112 +42,108 @@ def _described(kind: dict[str, Any], text: str, **more: Any) -> dict[str, Any]:
     return {**kind, "description": text, **more}
 
 
-_RATINGS = _described(_TEXT, "Letters of g (general), s (sensitive), q (questionable), e (explicit): \"gs\"")
-_FILTER = {"query": _described(_TEXT, "Tags, all must be on the post: \"1girl, library\""),
-           "exclude": _described(_TEXT, "Tags to leave out"), "ratings": _RATINGS}
+_RATINGS = _described(_TEXT, "g, s, q, e")
+_PEOPLE = _described(_NUMBER, "People per image", enum=[1, 2, 3, 4, 5])
+_DEPTH = _described(_NUMBER, "Draft steps (count, lift)", minimum=1, maximum=5)
+_CASES = {"type": "array", "maxItems": 10, "items": {"type": "object", "properties": {
+    "scene": _TEXT, "characters": {"type": "array", "items": _TEXT}, "people": {"type": "integer", "enum": [1, 2, 3, 4, 5]}, "count": {"type": "integer", "minimum": 1, "maximum": 10}, "depth": _NUMBER,
+    "exclude": _TEXT, "from": _TEXT, "no_post": _YES, "leave_out": _TEXT}, "additionalProperties": False},
+    "description": "One per scene/cast + shared scene. Count per case, 10 total. No refs, artists or shifts."}
+_PRESET = {"preset": _described(_TEXT, "Session preset, kept after preview"),
+           "preset_once": _described(_YES, "Once only")}
 
 # name -> (when to use it, its arguments, the required ones, only reads)
 TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
     "character": (
-        "Use FIRST for every question about characters: what one looks like (\"Maiden (NIKKE)\"), who has these looks (\"blonde hair, small "
-        "breasts\"), who is in a work (\"blue archive\"), and the prompt that draws them. Never guess looks from posts. Show its picture file (numbered thumbnails) when the user would like to see them.",
-        {"query": _described(_TEXT, "Comma list, all must hold: looks, a work, or one name. As the user wrote it: a Korean name stays Korean (\"로시\")"),
+        "FIRST for names, looks, works. Use deep:true for companions and weapons of one character.",
+        {"query": _described(_TEXT, "Looks, work or name. Keep Korean. Comma = AND"),
          "exclude": _described(_TEXT, "Looks or works to leave out"),
-         "gender": _described(_TEXT, "Only these", enum=["girl", "boy", "other"]),
-         "random": _described(_YES, "ALWAYS true when the user wants random or any characters (무작위, 랜덤, 아무나): a real draw from all that fit; "
-                                    "the same call again gives others. No query needed"),
+         "gender": _described(_TEXT, "Gender", enum=["girl", "boy", "other"]),
+         "deep": _described(_YES, "Archive co-occurrence"),
+         "ratings": _described(_TEXT, "Deep research only, default g"),
+         "random": _described(_YES, "True for any or random. Query optional"),
          "limit": _described(_NUMBER, "Default 8, up to 50"),
-         "offset": _described(_NUMBER, "Next page; for a draw `random`"),
-         "show_page": _described(_YES, "Open all in the user's browser; only when they want to look through many"),
-         "picked": _described(_YES, "The characters the user chose there (no query)")}, [], True),
+         "offset": _described(_NUMBER, "Next page"),
+         "show_page": _described(_YES, "Browse all on request"),
+         "picked": _described(_YES, "User's selection, no query")}, [], True),
     "explore": (
-        "Use FIRST for a scene, pose, composition or place: how to put it into a prompt, which tags exist, how many posts, which scenes are usual, "
-        "what to add. Answers with real tags, tags to add and numbered scenes. Narrow "
-        "further, or draw, with `from`.",
-        {"words": _described(_TEXT, "The user's own words, NOT translated, one thing per comma: \"비, 우산, 까치발로 서기\". For what `no_tag` comes back: "
-                                    "an English phrase"),
-         "from": _described(_TEXT, "Go on from a result: \"r6\", or its second scene: \"r6.2\""),
-         "exclude": _FILTER["exclude"], "ratings": _RATINGS}, [], True),
-    "tags": ("Find the Danbooru tag for single words, English or Korean. For a scene use explore.",
+        "FIRST for scene/pose/tags. Check intent, Draft, dictionary, E621. Use exact_posts. Resolve missing terms.",
+        {"words": _described(_TEXT, "User's words, untranslated, comma list"),
+         "from": _described(_TEXT, "Continue r6 or depth r6.2"), "people": _PEOPLE, "depth": _DEPTH,
+         "resolve": {"type": "array", "items": {"type": "object", "properties": {"ko": _TEXT, "en": _TEXT, "literal": _YES},
+                     "required": ["ko", "en"], "additionalProperties": False}, "description": "With from, original span and ONE English tag. Only for a user-confirmed free phrase use literal:true"},
+         "compare": {"type": "array", "items": {"anyOf": [_TEXT, {"type": "object", "properties": {"scene": _TEXT, "people": _PEOPLE, "depth": _NUMBER},
+                     "required": ["scene"], "additionalProperties": False}]}, "description": "Separate Draft searches"},
+         "exclude": _TEXT, "ratings": _RATINGS}, [], True),
+    "tags": ("English/Korean tag lookup. Scenes use explore.",
              {"words": _described(_TEXT, "Comma list: \"도서관, 책, 안경\""), "limit": _described(_NUMBER, "Per word, default 5")}, ["words"], True),
-    "tag_sets": ("Tag sets for outfits, poses, two-person scenes, expressions and backgrounds. Pass a returned id as `word` to see its tags.",
-                 {"kind": _described(_TEXT, "What to look for", enum=["outfit", "event", "link", "expression", "scene"]),
+    "tag_sets": ("Outfits, events, pairs, expressions, backgrounds. word=id shows tags.",
+                 {"kind": _described(_TEXT, "Category", enum=["outfit", "event", "link", "expression", "scene"]),
                   "word": _described(_TEXT, "Tag or Korean name (\"교복\"). Omit for random sets"),
                   "random": _described(_YES, "Any set (무작위, 랜덤)")}, ["kind"], True),
-    "random_prompt": ("Write prompts from matching real posts. No image is made.",
-                      {**_FILTER, "from": _described(_TEXT, "Use a result like r1 instead of query"),
-                       "count": _described(_NUMBER, "Default 1, up to 10")}, [], True),
+    "random_prompt": ("Draft prompts only. Keep every requested action and object, in Korean or short English tags. Use cases for separate wishes.",
+                      {"scene": _TEXT, "characters": {"type": "array", "items": _TEXT}, "people": _PEOPLE, "cases": _CASES, "depth": _DEPTH,
+                       "query": _described(_TEXT, "Archive only"), "exclude": _TEXT, "ratings": _RATINGS, "from": _TEXT,
+                       "count": _NUMBER, "no_post": _YES, "leave_out": _TEXT, **_PRESET}, [], False),
     "generate": (
-        "Make images, only when the user asks for one. Say WHAT to draw: scene, and characters by name. NAIA writes the prompt from a real post with "
-        "these tags and adds each character's looks. Do not write a prompt or looks yourself. A long run "
-        "answers with a job id: call job, do not generate again.",
-        {"scene": _described(_TEXT, "What the user asked to see, as a short comma list of tags without names and looks: \"library, reading\". "
-                                    "Only what they said. "
-                                    "An English phrase for what has no tag. With `from`: only what is new"),
-         "no_post": _described(_YES, "true when the user described the picture (who does what, where, clothes, light): only these tags. "
-                                     "Else a RANDOM post fills it up"),
-         "leave_out": _described(_TEXT, "Things, poses, relations of that post that do not fit the wish (dry_run: check_first)"),
-         "picked": _described(_YES, "고른 걸로, 넘긴 걸로: fills in what the user handed over. Alone, or with scene"),
-         "from": _described(_TEXT, "After explore ALWAYS: \"r6\", or its second scene \"r6.2\". Do not repeat its tags"),
-         "characters": {"type": "array", "items": _TEXT, "description": "One entry per character: only the name (\"shiroko (blue archive)\") or its number "
-                        "in the last character list (\"3\"). Another look only if wanted: \"rumia, black hair\". An own "
-                        "character: \"girl, black hair\". A place: \"rumia @ left\" (top right ..., cells A1-E5). 2+ PEOPLE: ALWAYS "
-                        "one each: side by side 2 cells apart (B3, D3), touching 1, opponents 3-4. 1 person: only if the user says. COMIC or panels (만화, 컷): FIRST read more [\"guide\", \"comic\"], then ONE call with rows; \"rumia, smile @ panel 1\", the same one again \"C1, crying @ panel 2 left\". "
-                        "Speech: \"rumia, \\\"Hi!\\\"\"; a bubble at a place of its own is an entry: \"\\\"Hi!\\\" @ top left\". "
-                        "A thing is ONE entry: \"object, hand with a mug @ bottom\". To shift somebody in the LAST image: only \"rumia @ more left\", no scene"},
+        "Images on request after setup. Do not write a prompt or looks yourself. Use cases. Poll job, never resubmit.",
+        {"scene": _described(_TEXT, "Wish without names/looks, English tags or phrases. With from, additions only"),
+         "people": _PEOPLE, "cases": _CASES, "depth": _DEPTH,
+         "plan": _described(_TEXT, "Only preview plan id to generate once"),
+         "no_post": _described(_YES, "True for detailed scenes. Else Draft"),
+         "leave_out": _described(_TEXT, "Drop unrelated tags from check_first"),
+         "picked": _described(_YES, "고른 걸로, 넘긴 걸로. May add scene"),
+         "from": _described(_TEXT, "r6 or r6.2 (depth 2). No repeated tags"),
+         "characters": {"type": "array", "items": _TEXT, "description": "One name, list number or custom (girl, black hair). Only requested looks. "
+                        "2+ PEOPLE: place each. 25x25 grid A1-Y25, center M13. rumia @ grid H13, flandre scarlet @ grid R13. "
+                        "Solo: only on request (@ left). Last image: C1 @ nudge left or C1 @ move to grid J13. "
+                        "Comic: FIRST more [\"guide\", \"comic\"]. One call with rows. rumia @ panel 1, C1 @ panel 2 left. "
+                        "Speech: rumia, \"Hi!\". Thing: object, mug @ bottom"},
          "rows": _described(_TEXT, "Comic: panels per row from the top, \"1 2 1\""),
-         "references": {"type": "array", "items": _TEXT, "description": "Pictures to draw after (캐릭터 레퍼런스), NovelAI V4.5 and V5. Entry = PICTURE, WHAT: a file, "
-                        "a saved name, g1, or clipboard (after the user copied the picture from the chat). WHAT: \"character\" = this person, clothes too (이 캐릭터가 ...); "
-                        "\"character, clothes off\" = this person in other clothes (의상 바꿔줘), the new ones in scene; \"style\" = 이 그림체로; \"outfit\" = 이 옷 입혀줘 (V5). "
-                        "Unclear what to take: ask. The person needs 1girl or 1boy in scene, no looks. 5 Anlas each per image: say so"},
+         "references": {"type": "array", "items": _TEXT, "description": "NovelAI V4.5/V5. FIRST more [\"guide\", \"reference\"]. "
+                        "One string per picture: PICTURE, character (includes clothes) or PICTURE, character, clothes off (new clothes in scene), "
+                        "PICTURE, style or PICTURE, outfit (V5). PICTURE is a file, g1, or a saved reference. Ask when unclear. "
+                        "No guessed looks. Tell user 5 Anlas per reference per image"},
          "artists": {"type": "array", "items": _TEXT, "description": "Samples of art styles; FIRST read more [\"guide\", \"style\"]. One entry = one image: "
                      "[\"wlop\", \"wlop:0.9, ask (askzy):0.5\"]. Without scene: the last picture again"},
          "exact_prompt": _described(_TEXT, "Only a whole prompt the user dictated; replaces scene and the preset's tags"),
          "ratings": _RATINGS, "exclude": _described(_TEXT, "Tags the post must not have"),
          "negative": _described(_TEXT, "Replaces the preset's negative; omit it"),
-         "count": _described(_NUMBER, "Default 1, up to 10"), "width": _NUMBER, "height": _NUMBER,
+         "count": _described(_NUMBER, "Images, not people. 1-10"), "width": _NUMBER, "height": _NUMBER,
          "size": _described(_TEXT, "Omit it: the app's settings decide. random = 랜덤 해상도; post = the source post's shape", enum=["random", "post", "preset"]),
          "seed": _NUMBER,
-         "preset": _described(_TEXT, "Saved preset or art style; omit it for the current one"),
+         **_PRESET,
          "output": _described(_TEXT, "New PNG path; omit it"),
          "dry_run": _described(_YES, "Only check request and cost")}, [], False),
     "image": (
-        "The user's own PAST pictures: find them, make one again (\"어제 만든 미쿠 그림 찾아줘\", \"3번 다시 만들어줘\"), LARGER (\"방금 그거 크게 해줘\", upscale) or "
-        "NEATER (\"다듬어줘\", enhance), or CHANGE A PART (\"손만 고쳐줘\", inpaint). They open in the user's browser, with the button. You hear only how many. New pictures, or moving somebody: generate.",
-        {"words": _described(_TEXT, "The user's WHOLE sentence, unchanged, NOT translated"),
-         "change": _described(_TEXT, "To change a part: what shall be SEEN there, English tags: \"hand holding a mug, five fingers\". The user paints the place"),
+        "Find/repeat/upscale/enhance/inpaint via browser. Counts only. Moving uses generate.",
+        {"words": _described(_TEXT, "User's words verbatim"),
+         "change": _described(_TEXT, "English tags for replacement. User marks the area"),
          "picture": _described(_TEXT, "Which one: \"g2\", an image made here, or a file the user gave")}, ["words"], True),
     "look": (
-        "Only if YOU can see pictures: a small copy of an image made here, to check it; or, "
-        "with characters, where they would stand before anything is made (free).",
+        "For vision models. Preview a result, or "
+        "preview positions for free.",
         {"image": _described(_TEXT, "\"g1\", or a file"),
          "characters": {"type": "array", "items": _TEXT, "description": "As for generate: \"rumia @ left\""},
          "rows": _described(_TEXT, "As for generate")}, [], True),
     "save": (
-        "Keep something for later, here and in the app, when the user wants that (저장해줘, 기억해줘): the art style and settings of an image as a preset, a "
-        "character, or a reference picture. Later: generate with preset NAME, characters asset:ID, references NAME.",
+        "On request only: save a preset, character or reference for later in NAIA.",
         {"what": _described(_TEXT, "Which", enum=["preset", "character", "reference"]),
          "name": _described(_TEXT, "The user's name for it; ask if none"),
          "from": _described(_TEXT, "An image made here (\"g3\") or a sample's number (\"2\"). Not for preset: a file"),
          "as": _described(_TEXT, "reference only", enum=["character", "style", "outfit"]),
          "prompt": _described(_TEXT, "character: looks as tags, if asked for"),
          "replace": _described(_YES, "Only after the user said yes to overwriting")}, ["what", "name", "from"], False),
-    "job": ("State or answer of a generation that was still running. It waits a while by itself.",
+    "job": ("Wait for status/result",
             {"id": _TEXT, "cancel": _described(_YES, "Stop before the next image")}, ["id"], False),
     "setup": (
-        "Engine and settings that would be used, and everything still missing with a question for the user (`ask`). Run it before the first "
-        "generate and when a tool answers with `needs`. After the user's answer, pass that answer's `then` list as run. Also shows and changes "
-        "how `generate` works in this session (`options`), and stops the CLI server. With `resumed` tell the user only `summary`, in one line.",
-        {"run": {"type": "array", "items": _TEXT, "description": "A `then` list from `needs`, unchanged; or [\"options\"], [\"options\", \"set\", "
-                 "NAME, VALUE] when the user wants generate to work differently; or [\"server\", \"stop\"]; or [\"remote\"]: opens the small NAIA window (리모컨 띄워줘)"},
-         "show_page": _described(_YES, "Only when the user asks for the settings page; it opens by itself when something is missing"),
-         "wait": _described(_YES, "Wait for the user's answer on that page")}, [], False),
+        "Before first generation or on needs. Ask each ask and pass then as run. On resumed say only summary.",
+        {"run": {"type": "array", "items": _TEXT, "description": "then list, [\"options\"], [\"options\",\"set\",NAME,VALUE], [\"server\",\"stop\"], [\"remote\"] or [\"connections\",\"use\",ENGINE,\"--app-preset\"] to reset"},
+         "show_page": _described(_YES, "Settings page only on request"),
+         "wait": _described(_YES, "Wait for selection")}, [], False),
     "more": (
-        "Other read-only commands of NAIA, as a list of words. [\"search\", \"tag, tag\"] posts of the whole archive; [\"artists\", \"tag\"] who draws it; "
-        "[\"viewpoint\", \"--view\", \"rear\"] camera as tags; [\"e621\", \"search\", \"tail\"]; [\"event-map\", \"narrow\", \"--include\", \"library, *solo\"] "
-        "tags that occur together; [\"picked\"] what the user handed over; [\"presets\"]; [\"models\"]; [\"library\", \"list\", \"--kind\", \"character\"] what the user saved "
-        "(kind reference: reference pictures); [\"inspect\", \"file.png\"] "
-        "prompt of an image. Add \"--help\" for the options of one.",
+        "Other read-only commands: [\"presets\"], [\"models\"], [\"picked\"], [\"e621\",\"show\",\"tail\"], [\"artists\",\"tag\"], "
+        "[\"library\",\"list\",\"--kind\",\"reference\"], [\"inspect\",\"file.png\"], [\"viewpoint\",\"--view\",\"rear\"], [\"search\",\"tag\"]. Add --help for options.",
         {"words": {"type": "array", "items": _TEXT}}, ["words"], True),
 }
 # What `more` may run: command -> allowed actions, or None for a command that only reads.
@@ -213,21 +209,42 @@ def _query(given: dict[str, Any], name: str = "query") -> str:
     return ", ".join(str(item) for item in value) if isinstance(value, list) else str(value)
 
 
+def _cases(given: dict[str, Any], name: str = "cases") -> list[str]:
+    if name not in given:
+        return []
+    cases = _unpacked(given[name])
+    if not isinstance(cases, list) or not 1 <= len(cases) <= 10:
+        raise Refused(f"{name} must contain 1 to 10 entries")
+    if name == "compare" and not all(isinstance(text, dict) or isinstance(text, str) and text.strip() for text in cases):
+        raise Refused("compare needs search phrases or objects with scene and people")
+    if name == "cases":
+        if any(not isinstance(case, dict) for case in cases):
+            raise Refused("Give an object per case, with scene or characters")
+        if sum(_whole(case, "count", 1, 11) for case in cases) > 10:
+            raise Refused("Give at most 10 images or prompts in total")
+    return ["--cases=" + json.dumps(cases, ensure_ascii=False)]
+
+
 def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
     """The CLI words for one tool call."""
     if tool == "character":
+        if "deep" in given and not isinstance(given["deep"], bool):
+            raise Refused("deep must be a boolean")
+        if given.get("deep") and given.get("picked"):
+            raise Refused("Research needs one character name")
         if given.get("picked"):
             return ["characters", "--picked"]
         # One name needs one row; `about` has the details.
-        return ["characters", *_options(given, "exclude", "gender"), f"--limit={max(1, _whole(given, 'limit', 8, 50))}",
+        return ["characters", *_options(given, "exclude", "gender", "ratings"), *(["--deep"] if given.get("deep") else []), f"--limit={max(1, _whole(given, 'limit', 8, 50))}",
                 f"--offset={_whole(given, 'offset', 0, 10**6)}", *(["--random"] if given.get("random") else []),
                 *(["--page"] if given.get("show_page") else []), "--", _query(given)]
     if tool == "tags":
         return ["tags", f"--limit={max(1, _whole(given, 'limit', 5, 20))}", "--", _query(given, "words")]
     if tool == "explore":
-        if not given.get("words") and not given.get("from"):
+        if not given.get("words") and not given.get("from") and not given.get("compare") and not given.get("people"):
             raise Refused("explore needs words, or from")
-        return ["explore", *_options(given, "from", "exclude", "ratings"), "--", _query(given, "words")]
+        resolution = ["--resolve=" + json.dumps(_unpacked(given["resolve"]), ensure_ascii=False)] if "resolve" in given else []
+        return ["draft", *_options(given, "from", "exclude", "ratings", "people", "depth"), *resolution, *_cases(given, "compare"), "--", _query(given, "words")]
     if tool == "tag_sets" and re.fullmatch(r"[a-z]+-.+-\d+", _query(given, "word")):
         return ["preset-sets", "text", "--id=" + _query(given, "word")]
     if tool == "tag_sets":
@@ -236,28 +253,46 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
         if given.get("random") or not word or by_chance(word)[1]:
             return ["preset-sets", *_options(given, "kind"), "--count=6", "--", "random", word]
         return ["preset-sets", *_options(given, "kind"), "--limit=12", "--", "search", _query(given, "word")]
-    if tool == "random_prompt":
-        return ["random", *_options(given, "query", "exclude", "ratings", "from"), f"--count={max(1, _whole(given, 'count', 1, 10))}"]
-    if tool == "generate":
-        if given.get("exact_prompt") and (given.get("scene") or given.get("from") or given.get("picked")):
-            raise Refused("Give scene or from, or exact_prompt when the user dictated the whole prompt; not both")
+    if tool in ("random_prompt", "generate"):
+        if any(key in given and not isinstance(given[key], bool) for key in ("preset_once", "dry_run", "no_post")):
+            raise Refused("preset_once, dry_run and no_post must be booleans")
+        if tool == "generate" and "plan" in given:
+            if not given["plan"] or set(given) - {"plan", "dry_run", "output"}:
+                raise Refused("Give only the plan id. It already includes the cast, counts, preset and settings")
+            return [*([] if given.get("dry_run") else ["--no-wait"]), "generate", *_options(given, "plan", "output"),
+                    *(["--dry-run"] if given.get("dry_run") else [])]
+        cases = _cases(given)
+        preset = _options(given, "preset")
+        if preset:
+            preset.append("--preset-once" if given.get("preset_once") else "--remember-preset")
+        count = _whole(given, "count", 1, 101)
+        if not 1 <= count <= 10:
+            raise Refused("Give 1 to 10 images or prompts per call, or counts inside cases")
         people = _unpacked(given.get("characters")) or []
         people = [people] if isinstance(people, str) else people
+        if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
+            raise Refused("characters must be a list of names")
+        if tool == "random_prompt":
+            scene = given.get("scene") is not None or people or given.get("people") or given.get("no_post") or given.get("leave_out") or cases
+            return ["random", *_options(given, "query", "exclude", "ratings", "from", "people", "depth"),
+                    *(["--leave-out=" + str(given["leave_out"])] if given.get("leave_out") else []), *preset, *cases,
+                    *([f"--scene={_query(given, 'scene')}"] if scene else []), *(["--no-post"] if given.get("no_post") else []),
+                    *(f"--character={person}" for person in people), f"--count={count}"]
+        if given.get("exact_prompt") and (given.get("scene") or given.get("from") or given.get("picked")):
+            raise Refused("Give scene or from, or exact_prompt when the user dictated the whole prompt; not both")
         mixes = _unpacked(given.get("artists")) or []
         mixes = mixes if isinstance(mixes, list) else [mixes]
         if not all(isinstance(mix, str) for mix in mixes):
             raise Refused("artists must be a list, one entry per image: [\"wlop\", \"wlop:0.9, ask (askzy):0.5\"]")
         if mixes and given.get("exact_prompt"):
             raise Refused("artists needs scene, not exact_prompt")
-        if not mixes and not any(given.get(name) for name in ("exact_prompt", "scene", "characters", "from", "references", "picked")) and given.get("scene") is None:
+        if not cases and not mixes and not any(given.get(name) for name in ("exact_prompt", "scene", "characters", "from", "references", "picked")) and given.get("scene") is None:
             raise Refused("generate needs scene, characters or both")
         what = [f"--prompt={given['exact_prompt']}"] if given.get("exact_prompt") else [
             *(["--again"] if mixes and not any(given.get(name) for name in ("scene", "from", "characters", "references", "picked")) else [f"--scene={_query(given, 'scene')}"]),
             *(["--picked"] if given.get("picked") else []),
             *(["--no-post"] if given.get("no_post") else []), *([f"--leave-out={_query(given, 'leave_out')}"] if given.get("leave_out") else []),
             *_options(given, "ratings", "exclude", "from", "rows"), *(f"--artists={mix}" for mix in mixes)]
-        if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
-            raise Refused("characters must be a list of names")
         pictures = _unpacked(given.get("references")) or []
         pictures = pictures if isinstance(pictures, list) else [pictures]
         if not all(isinstance(picture, (str, dict)) for picture in pictures):
@@ -265,9 +300,9 @@ def command(tool: str, given: dict[str, Any], folder: Path) -> list[str]:
         output = given.get("output") or str(folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() // 1000 % 1000:03d}.png")
         return [*([] if given.get("dry_run") else ["--no-wait"]), "generate", *what,
                 *(["--negative=" + str(given["negative"])] if given.get("negative") is not None else []),
-                *_options(given, "width", "height", "size", "seed", "preset"), *(f"--character={person}" for person in people),
+                *_options(given, "width", "height", "size", "seed", "people", "depth"), *preset, *cases, *(f"--character={person}" for person in people),
                 *(f"--reference={picture if isinstance(picture, str) else json.dumps(picture, ensure_ascii=False)}" for picture in pictures),
-                f"--count={1 if mixes else max(1, _whole(given, 'count', 1, 10))}", f"--output={output}", *(["--dry-run"] if given.get("dry_run") else [])]
+                f"--count={1 if mixes else count}", f"--output={output}", *(["--dry-run"] if given.get("dry_run") else [])]
     if tool == "image":
         if re.search(r"옮[겨기길]|(더|조금|살짝|약간)\s*(왼쪽|오른쪽|위|아래)(으?로)|\b(move|shift)\b", str(given.get("words") or "")):
             raise Refused("Nothing is searched for that. To shift somebody in the last image call generate with only characters: [\"NAME @ more left\"] "
@@ -318,6 +353,18 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(result, dict):
         return {"result": result}
     result = {**warning, **result}
+    if result.get("cases"):
+        cases = []
+        for row in result["cases"]:
+            case = {name: row[name] for name in ("case", "result", "people", "persons", "exact_posts", "counted_tags", "not_counted", "count_note",
+                                                 "posts", "read", "dictionary", "e621", "add", "scenes", "written_as_words", "depths", "intent", "preset_additions",
+                                                 "warnings", "cast", "count", "check_first", "cost", "image", "output", "prompt", "negative_prompt") if name in row}
+            if row.get("items"):
+                case["items"] = [{name: item[name] for name in ("prompt", "negative_prompt", "image", "output", "depths", "preset_additions", "same_prompt_as") if name in item} for item in row["items"]]
+            if row.get("made_from"):
+                case["source"] = {key: value for key, value in row["made_from"].items() if key in ("source", "method", "posts", "posts_have", "people", "persons", "why")}
+            cases.append(case)
+        return {**{key: value for key, value in result.items() if key != "cases"}, "cases": cases}
     if tool == "setup" and "engine" in result:
         result["naia_folder"] = profile.get("user_data")
         if result.get("resumed"):   # nothing to choose: a long answer would be read out to the user
@@ -351,8 +398,11 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
         result["presets"], result["total"] = result["presets"][:20], len(result["presets"])
     if tool == "explore":
         name = result["result"]
-        result["next"] = (f"Narrow further: explore with from \"{name}\" and more words. Draw these: generate with from \"{name}\" (or the id of the scene the user "
-                          "chose) and characters; leave scene empty, do not type the tags again")
+        if result.get("intent", {}).get("unresolved"):
+            result["next"] = (f'If a term is invented or ambiguous, ask the user its meaning and wait. Do not guess. '
+                              f'Once clear, use explore from "{name}" with resolve. Use one English tag per span, no commas.')
+        else:
+            result["next"] = f'Answer with findings. Only on request use from "{name}" or a numbered optional depth, without repeating its tags.'
     if tool == "random_prompt":
         result.pop("dataset", None)
         if result.pop("continue", None) and result.get("result"):
@@ -364,6 +414,8 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
         result["to_user"] = "Plain words in the user's language; no tool names or ids"
     if tool in {"generate", "job"} and result.get("job") and result.get("state") != "done":
         result["next"] = "job with this id. Do not call generate again"
+    if "preset" in result:
+        result = {"preset": result["preset"], **({"preset_remembered": result["preset_remembered"]} if "preset_remembered" in result else {}), **result}
     return result
 
 
@@ -380,6 +432,55 @@ def seen(tool: str, answer: dict[str, Any]) -> list[dict[str, str]]:
 
 def written(answer: dict[str, Any]) -> str:
     text = json.dumps(answer, ensure_ascii=False, separators=(",", ":"))
+    layered = "cases" in answer or "depths" in answer or (
+        isinstance(answer.get("items"), list) and any(isinstance(row, dict) and "depths" in row for row in answer["items"]))
+    if len(text) > MOST and layered:
+        # Keep the path, its verified counts and any unresolved terms ahead of examples,
+        # repeated negative prompts and alternative shortlists.
+        def compact(row):
+            folded = {k: v for k, v in row.items() if k not in ("negative_prompt", "depth_note")}
+            if row.get("depths"):
+                folded["depths"] = [{k: v for k, v in step.items() if k != "candidates"} for step in row["depths"]]
+            for key in ("items", "cases"):
+                if isinstance(row.get(key), list):
+                    folded[key] = [compact(item) if isinstance(item, dict) else item for item in row[key]]
+            return folded
+        answer = compact(answer)
+        answer["shortened"] = "Repeated negatives and alternatives omitted. Do not regenerate."
+        text = json.dumps(answer, ensure_ascii=False, separators=(",", ":"))
+    if len(text) > MOST and answer.get("cases"):
+        # Keep every case visible, especially the last one. Never lose the list of saved files.
+        small = {key: value for key, value in answer.items() if key != "cases"}
+        small["shortened"] = "Details shortened. Never repeat generation to recover text."
+        small["cases"] = [{key: row[key] for key in ("case", "result", "exact_posts", "posts", "people", "count", "image", "output", "depths") if key in row}
+                          for row in answer["cases"]]
+        for short, row in zip(small["cases"], answer["cases"]):
+            if row.get("intent", {}).get("unresolved"):
+                short["unresolved"] = row["intent"]["unresolved"]
+            if row.get("items"):
+                short["items"] = [{k: item[k] for k in ("image", "output", "depths", "same_prompt_as") if k in item} for item in row["items"]]
+        budget = max(0, (MOST - len(json.dumps(small, ensure_ascii=False)) - 400) // len(answer["cases"]))
+        for short, row in zip(small["cases"], answer["cases"]):
+            allowance = len(json.dumps(short, ensure_ascii=False)) + budget
+            for key in ("counted_tags", "not_counted", "persons", "warnings", "preset_additions", "prompt", "items", "read", "add", "dictionary", "e621", "scenes", "cast"):
+                if key in row and len(json.dumps({**short, key: row[key]}, ensure_ascii=False)) <= allowance:
+                    short[key] = row[key]
+        text = json.dumps(small, ensure_ascii=False, separators=(",", ":"))
+    if len(text) > MOST and layered:
+        def essentials(row):
+            copy = {k: row[k] for k in ("case", "result", "preset", "plan", "count", "people", "posts", "exact_posts",
+                                               "image", "output", "executed", "job", "cost", "same_prompt_as") if k in row}
+            missing = row.get("unresolved") or row.get("intent", {}).get("unresolved")
+            if missing:
+                copy["unresolved"] = missing
+            if row.get("depths"):
+                copy["depths"] = [{k: step[k] for k in ("chosen", "after", "lift", "result") if k in step} for step in row["depths"]]
+            for key in ("cases", "items"):
+                if isinstance(row.get(key), list) and all(isinstance(x, dict) for x in row[key]):
+                    copy[key] = [essentials(x) for x in row[key]]
+            return copy
+        text = json.dumps({**essentials(answer), "shortened": "Summary only. Do not repeat generation."},
+                          ensure_ascii=False, separators=(",", ":"))
     return text if len(text) <= MOST else text[:MOST] + "\n[cut: ask for less, with a smaller limit or more words]"
 
 

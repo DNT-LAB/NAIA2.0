@@ -108,10 +108,10 @@ class Guide(unittest.TestCase):
             agent_guides.guide("poem")
 
     def test_people_get_a_distance(self):
-        """What the guide calls 1, 2 or 3 to 4 cells apart is that far in the picture, and nobody shares a cell."""
+        """What the guide calls 5, 10 or 15 to 20 cells apart is that far in the picture, and nobody shares a cell."""
         lines = {found[1].strip(): found[2] for found in re.finditer(r"(?m)^    (\S.*?)\s{2,}(.*)$", agent_guides.guide("places")["text"])}
         for start, low, high in (("hugging", .2, .2), ("talking", .4, .4), ("facing off", .6, .9), ("three", .4, .9), ("four", .4, .9)):
-            groups = [re.findall(r"\b[A-E][1-5]\b", part) for part in next(text for name, text in lines.items() if name.startswith(start)).split(";")]
+            groups = [re.findall(r"\bgrid [A-Y][0-9]+\b", part) for part in next(text for name, text in lines.items() if name.startswith(start)).split(";")]
             for cells in groups:
                 points = [agent_places.place(cell) for cell in cells]
                 near = min(((a["x"] - b["x"]) ** 2 + (a["y"] - b["y"]) ** 2) ** .5 for at, a in enumerate(points) for b in points[at + 1:])

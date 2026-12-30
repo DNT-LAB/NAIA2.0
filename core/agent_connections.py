@@ -145,6 +145,26 @@ def picked(session: Any, mode: str, args: Any = None) -> tuple[str | None, str |
     return preset, model
 
 
+def remember_preset(session: Any, mode: str, result: dict[str, Any], before: tuple) -> None:
+    """After a successful request, remember only this engine's preset. A newer user choice wins."""
+    def change(data: dict[str, Any]) -> bool:
+        presets, models = data.setdefault("presets", {}), data.setdefault("models", {})
+        if (presets.get(mode), models.get(mode)) != before:
+            return False
+        if presets.get(mode) != result["preset"]:
+            models.pop(mode, None)
+        presets[mode] = result["preset"]
+        return True
+
+    try:
+        result["preset_remembered"] = session.update(change)
+    except (OSError, ValueError):
+        # A failure to write session settings must never invite a second paid generation.
+        result["preset_remembered"] = False
+    if not result["preset_remembered"]:
+        result.setdefault("warnings", []).append("Preset used for this request only. Check the current session before continuing.")
+
+
 def choose(args: Any, source: Any, session: Any) -> dict[str, Any]:
     """`connections use <engine> [--preset P] [--model X]`: remember the user's answer for this session. The app is not changed."""
     if args.preset:
@@ -190,7 +210,7 @@ def used_lately(session: Any) -> bool:
 
 def take_over(args: Any, source: Any, session: Any) -> str | None:
     """A session without an engine of its own starts with what the last one of this folder used; when that was, or None."""
-    if args.mode or session.data.get("engine") in ENGINES:
+    if args.mode or session.data.get("engine") in ENGINES or session.data.get("presets"):
         return None
     from core.agent_session import Session
     others = [Session(source, file.stem) for file in session.file.parent.glob("*.json") if file != session.file]

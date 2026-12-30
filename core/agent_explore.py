@@ -234,10 +234,44 @@ def draw_event_rows(context: Any, source: Any, args: Any, count: int) -> tuple[l
 
 # -- narrowing (the calculation behind the app's Draft Mode, without its session) --
 
+def _counted_draft(service: Any, people: int):
+    """Three to five people have no exact partition. Use the numeric tags in this index only.
+    Share the same restriction across counting, suggestions, rating splits and random picks.
+    """
+    import numpy as np
+    from core.event_map.draft import EventMapDraft
+    index = service.index()
+    total = np.zeros(index.offsets.size - 1, dtype=np.uint8)
+    for gender in ("girl", "boy", "other"):
+        count = np.zeros_like(total)
+        for number in range(1, 7):
+            tag = ("6+" if number == 6 else str(number)) + gender + ("s" if number > 1 else "")
+            if (tid := index.resolve(tag)) is not None:
+                rows = index.posting(tid)
+                count[rows] = np.where(count[rows] == 0, number, 6)  # conflicting tags cannot be counted
+        if (tid := index.resolve("multiple " + gender + "s")) is not None:
+            rows = index.posting(tid)
+            count[rows[count[rows] < 2]] = 6  # no definite number
+        total += count
+    mask = np.packbits(total == people)
+
+    class CountedDraft(EventMapDraft):
+        def _condition_key(self, state):
+            return f"people={people}:" + super()._condition_key(state)
+
+        def _auxiliary(self, state, idx, block):
+            partition, live, blocked = super()._auxiliary(state, idx, block)
+            return mask if partition is None else partition & mask, live, blocked
+
+    return CountedDraft(service)
+
+
 def _conditions(service: Any, args: Any) -> tuple[Any, dict[str, Any]]:
     """(engine, state) for --include/--exclude/--ratings/--persons. Never touches the user's draft."""
     from core.event_map.draft import EventMapDraft, new_state
-    engine, state = EventMapDraft(service), new_state()
+    people = getattr(args, "people", None)
+    engine = _counted_draft(service, people) if people and people > 2 else EventMapDraft(service)
+    state = new_state()
     known = [str(row.get("id")) for row in service.status().get("persons") or []]
     persons = split_list(args.persons)
     if wrong := [name for name in persons if name not in known]:

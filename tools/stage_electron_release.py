@@ -88,7 +88,8 @@ AGENT_CLI_README = [
     "     NAIA_cli.py --mode COMFYUI workflow status            (workflow and model really sent; set-model changes them)",
     "     NAIA_cli.py search \"library, reading\"                (tag archive; ratings only with --ratings)",
     "     NAIA_cli.py event-map suggest \"library, reading\"     (find tag names; Korean words work too)",
-    "     NAIA_cli.py explore \"rain, umbrella, tiptoes\"             (your words -> tags, posts, usual scenes; Korean works too)",
+    "     NAIA_cli.py draft \"rain, umbrella\" --depth 3             (intent, exact conditional counts, lift and optional tags)",
+    "     NAIA_cli.py characters \"tenko shibuki\" --deep           (frequent companions and weapons, general posts by default)",
     "     NAIA_cli.py generate --scene \"\" --from r1                (draws from that result; r1.2 = its second scene)",
     "     NAIA_cli.py event-map narrow --include \"library, *solo\" --exclude \"hat\"   (posts and tags that are left)",
     "     NAIA_cli.py generate --random --query \"library\" --count 4 --output out.png --dry-run",
@@ -147,16 +148,16 @@ AGENT_CLI_README = [
 AGENT_GUIDE = """# NAIA: guide for AI agents
 
 This is the folder of the NAIA image app (`NAIA.exe`). When the user asks for something from NAIA (setup, a character, a scene,
-tags, an image), run its command-line tool from this folder. Do not search the files for how it works: they are many gigabytes.
+tags, an image), prefer the NAIA MCP tools if present. Otherwise use its command-line tool from here. Do not search the files for how it works: they are many gigabytes.
 
 | The user asks | Run |
 |---|---|
 | "NAIA 셋업해 줘", is it ready | `resources/python/python.exe resources/naia-backend/NAIA_cli.py setup` |
 | how a character looks, who looks like this | `... NAIA_cli.py characters "하츠네 미쿠"` |
-| scenes, poses, tags | `... NAIA_cli.py explore "비, 우산"` (the user's own words, any language) |
+| scenes, poses, tags | `... NAIA_cli.py draft "비, 우산"` (the user's own words, any language) |
 | an image | `... NAIA_cli.py generate --scene "library, reading" --character "NAME"` |
 | an image the user has described in detail (who does what, where, clothes, light) | the same with `--no-post`: nothing from a random post. Without it drop what does not fit the wish: `--leave-out "TAGS"` |
-| an image with two or more people | the same with a place for each, 2 cells apart on a 5x5 grid: `--character "NAME @ B3" --character "NAME @ D3"`; touching 1, facing off 3 to 4 (`guide places`) |
+| an image with two or more people | the same with a place for each, 10 cells apart on a 25x25 grid: `--character "NAME @ grid H13" --character "NAME @ grid R13"`. Touching 5, facing off 15 to 20 (`guide places`) |
 | "리모컨 띄워줘" (a small window beside the chat; only when asked) | `... NAIA_cli.py remote` |
 | "고른 걸로 그려줘" (what they picked in the remote, not in the app) | `... NAIA_cli.py generate --picked`; what they say besides goes into `--scene "night"` |
 | "지금 켜 둔 NAIA 봐줘", "화면의 프롬프트 고쳐줘", "NAIA에서 지금 선택한 캐릭터로" (the open app) | `... NAIA_cli.py capabilities overview --server http://127.0.0.1:7243`, then `capabilities search WORD` and `call ID` with the same `--server` |
@@ -164,6 +165,20 @@ tags, an image), run its command-line tool from this folder. Do not search the f
 
 `...` is the same beginning as in the first row. Anything else: `... NAIA_cli.py --help`, then `README_RELEASE.txt`.
 
+- First split the request into people per image, separate scenes, actions, objects and exclusions. Look up named characters separately.
+  For a scene or a prompt question use Draft (MCP `explore`) with the user's words. Check intent, dictionary and E621 before answering.
+  If `intent.unresolved` has terms, resolve them before drawing. Use `from` and `resolve` with an array of {ko, en} pairs.
+  Use the original span as ko and one short English tag as en. Ask about invented or ambiguous words before guessing.
+  An unverified translation stays unresolved. Use literal:true only for a user-confirmed free phrase. It cannot establish a count.
+- Use short English tags and phrases for random prompts and generation. Verify every action, object and person count in the results.
+  Draft suggests one tag per depth (1 to 5). Show each chosen tag, remaining posts and lift when asked. Use `exact_posts` for all conditions.
+  Null means not fully countable. `posts` may count a broader pool. Continue from the base result, or a depth only if wanted.
+  Quote the chosen tags. A book alone does not establish holding it. Check `in_prompt`, `preset_additions` and `same_prompt_as`.
+- For frequent companions or weapons use `characters "NAME" --deep` (MCP `character` with `deep: true`). One name at a time.
+  Use the full matching archive. Read totals even if some rows are omitted. Use `posts_with_any_weapon` for the union.
+  Co-occurrence alone cannot establish who owns an item. Ordinary character lookups stay light.
+  For different scenes or casts use `--cases` in one call. `--people` is people per picture, `--count` is images or prompts.
+  A named scene preset stays selected in this session unless you pass `--preset-once`.
 - Each command prints one JSON object. `setup`: if `needs` is empty, tell the user `summary` in one line; otherwise ask them the
   questions in `needs`.
 - The error `runtime_env_missing` means: ask the user to start `NAIA.exe` once.

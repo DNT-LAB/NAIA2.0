@@ -28,6 +28,20 @@ def points(*said, family="v5"):
 
 
 class Words(unittest.TestCase):
+    def test_fine_cells_round_trip_without_changing_legacy_cells(self):
+        from core import agent_look
+        cells = [f"{letter}{number}" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXY" for number in range(1, 26)]
+        spots = [agent_places.place("grid " + cell) for cell in cells]
+        self.assertEqual([agent_places.grid_cell(point) for point in spots], cells)
+        self.assertEqual(len(set((point["x"], point["y"]) for point in spots)), 625)
+        self.assertEqual(points("grid A1", "grid M13", "grid Y25", "grid B3", "B3"),
+                         [(.02, .02), (.5, .5), (.98, .98), (.06, .1), (.3, .5)])
+        self.assertEqual(points("F9", "Y25"), points("grid F9", "grid Y25"))
+        for bad in ("grid A0", "grid B26", "grid Z1", "grid 5", "grid A-1"):
+            with self.assertRaises(agent_places.PlaceError):
+                agent_places.place(bad)
+        self.assertEqual([p["grid"] for p in agent_look.plan(["one @ grid I13", "two @ grid R13"], None, "v5")[0]], ["I13", "R13"])
+
     def test_words_in_both_languages(self):
         for text, spot in (("left", (.3, .5)), ("왼쪽", (.3, .5)), ("far right", (.9, .5)), ("맨 오른쪽", (.9, .5)), ("top right", (.7, .2)), ("오른쪽 위", (.7, .2)),
                            ("bottom-left corner", (.1, .9)), ("the center of the image", (.5, .5)), ("middle left", (.3, .5)), ("B3", (.3, .5)),
@@ -35,7 +49,7 @@ class Words(unittest.TestCase):
             self.assertEqual(points(text), [spot], text)
 
     def test_what_is_no_place_is_said(self):
-        for text in ("behind rumia", "left right", "more", "", "next to miku", "F9", "panel 0", "panel 5 of 4"):
+        for text in ("behind rumia", "left right", "more", "", "next to miku", "Z9", "panel 0", "panel 5 of 4"):
             with self.assertRaises(agent_places.PlaceError, msg=text) as raised:
                 agent_places.place(text)
             self.assertEqual(raised.exception.code, "invalid_arguments")
@@ -124,6 +138,56 @@ class Placed(scenes.Scene):
         result, request = self.make("rumia", "flandre scarlet")
         self.assertFalse(request["v4_prompt"]["use_coords"])
         self.assertNotIn("at", result["cast"][0])
+
+    def test_fine_placement_and_move_reach_both_captions(self):
+        result, first = self.make("rumia @ grid I13", "flandre scarlet @ grid R13")
+        self.assertEqual([row["grid"] for row in result["cast"]], ["I13", "R13"])
+        self.assertEqual(self.centers(first), [(.34, .5), (.7, .5)])
+        _, second = self.make("C1 @ nudge right", scene=None)
+        self.assertEqual(self.centers(second), [(.38, .5), (.7, .5)])
+        self.assertEqual(first["seed"], second["seed"])
+        self.assertEqual(second["v4_negative_prompt"]["caption"]["char_captions"][0]["centers"], [{"x": .38, "y": .5}])
+        _, fourth = self.make("C1 @ move to grid Y25", scene=None)
+        self.assertEqual(self.centers(fourth), [(.98, .98), (.7, .5)])
+        result, old = self.make("rumia @ grid I13", model="nai:NAID4.5F", source="NovelAI Diffusion V4.5 4BDE2A90")
+        self.assertEqual(self.centers(old), [(.3, .5)])
+        self.assertIn("5x5", result["warnings"][0])
+
+    def test_cases_check_every_scene_before_sending_then_keep_order_and_seed(self):
+        seen = []
+
+        def post(_, url, **given):
+            body = given.get("json") or json.loads(dict(given["files"])["request"][1])
+            seen.append(body)
+            pack = io.BytesIO()
+            with zipfile.ZipFile(pack, "w") as archive:
+                archive.writestr("image_0.png", drawn(body, self.SOURCE))
+            return SimpleNamespace(status_code=200, content=pack.getvalue(), headers={"Content-Type": "application/zip"}, text="", ok=True,
+                                   raise_for_status=lambda: None, close=lambda: None)
+
+        cases = [{"scene": "library", "characters": ["rumia"], "count": 2},
+                 {"scene": "library", "characters": ["rumia @ grid I13", "flandre scarlet @ grid R13"]}]
+        words = ("--mode", "NAI", "--credential-env", "NAIA_CLI_TEST_TOKEN", "generate", "--model", self.MODEL, "--seed", "18", "--cases")
+        with patch("requests.Session.post", post), patch.dict(os.environ, {"NAIA_HEADLESS_GENERATION_EXECUTE": "1", "NAIA_CLI_TEST_TOKEN": "cli-secret-123456"}):
+            error = self.fails("people_conflict", *words, json.dumps([cases[0], {**cases[1], "people": 1}]))
+            self.assertEqual(error["details"]["failed_case"], 2)
+            self.assertFalse(seen)
+            preview = self.ok(*words, json.dumps(cases), "--dry-run")
+            self.assertEqual(preview["cost"]["images"], 3)
+            self.assertFalse(seen)
+            use = (*words[:5], "--plan", preview["plan"])
+            self.fails("invalid_arguments", *use, "--count", "2")
+            made = self.ok(*use)
+            self.fails("plan_unavailable", *use)
+        self.assertEqual(made["count"], 3)
+        self.assertEqual([body["parameters"]["seed"] for body in seen], [18, 19, 20])
+        self.assertEqual(self.centers(seen[-1]["parameters"]), [(.34, .5), (.7, .5)])
+        def tags(result):
+            # The provider drops comments and empty separators such as #랜덤프롬프트.
+            return [[tag.strip() for tag in item["prompt"].split(",") if tag.strip() and not tag.strip().startswith("#")]
+                    for case in result["cases"] for item in case.get("items") or [case]]
+        self.assertEqual(tags(preview), tags(made))
+        self.assertEqual(len(self.ok("session")["images"]), 3)
 
     def test_a_comic_of_one_person(self):
         result, request = self.make("rumia, school uniform, smile @ panel 1", "C1, crying @ panel 2 left", "object, coffee mug @ panel 2 right", "C1 @ panel 3", scene="library, comic", more=("--rows", "1 2 1"))

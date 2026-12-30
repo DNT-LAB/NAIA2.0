@@ -24,8 +24,8 @@ SHOWN = 6         # characters to choose from, for one name
 # name -> (what it decides, {value: meaning}); the first value is the default
 OPTIONS: dict[str, tuple[str, dict[str, str]]] = {
     "prompt_from": ("Where the prompt of a scene comes from", {
-        "auto": "a real post with the wished tags: the event map, or the tag archive when there is no event map",
-        "event-map": "only the event map (Draft Mode's data)", "archive": "only the tag archive (the app's search)",
+        "auto": "Draft with counted additions. A named character alone or a missing Draft index may use the archive",
+        "event-map": "only Draft Mode, using the event map index", "archive": "only the tag archive (the app's search)",
         "written": "only the wished tags, with the preset's own parts"}),
     "characters_in": ("Where a named character goes", {
         "auto": "a character prompt of its own where the model has them (NovelAI V4 and later), else the main prompt",
@@ -77,7 +77,9 @@ def keep_options(session: Any, chosen: dict[str, str]) -> None:
 
 def options_command(session: Any, args: Any) -> dict[str, Any]:
     if args.action == "set":
-        keep_options(session, {args.name: args.value})
+        # Persist the same value the setup page and older clients understand.
+        value = "event-map" if args.name == "prompt_from" and args.value == "draft" else args.value
+        keep_options(session, {args.name: value})
     elif args.action == "reset":
         session.update(lambda data: data.pop("options", None))
     now = options(session)
@@ -306,6 +308,52 @@ def head_count(people: list[dict[str, Any]]) -> list[str]:
     return [*tags, "solo"] if len(people) == 1 else tags
 
 
+_GROUPS = {1: ["1girl_solo", "1boy_solo"], 2: ["2girls", "1girl_1boy", "2boys"]}
+
+
+def _total(tags: list[str]) -> int:
+    return sum(int(tag[0]) for tag in set(tags) if re.fullmatch(r"[1-5](girls?|boys?|others?)", tag))
+
+
+def _people_groups(tags: list[str], wanted: int | None) -> list[str]:
+    from core.tag_combo.person import person_group_of
+    crowd = set(tags)
+    number = _total(tags)
+    if ("solo" in crowd and max(number, wanted or 0) > 1) or (wanted and number > wanted):
+        raise ComposeError("people_conflict", "People per image and the count tags disagree", {"people": wanted, "tags": tags})
+    if wanted and number < wanted and "solo" not in crowd:
+        # "1boy" can narrow a search for three people without specifying the other two.
+        return _GROUPS.get(wanted, [])
+    if number == 1 and wanted == 1:
+        crowd.add("solo")
+    group = person_group_of(crowd)
+    if group in _GROUPS[1] + _GROUPS[2] and number <= 2:
+        return [group]
+    if "solo" in crowd and not number:
+        return _GROUPS[1]
+    return _GROUPS.get(wanted, [])
+
+
+def draft_people(args: Any, tags: list[str], status: dict[str, Any]) -> str:
+    """Use the same person partitions as Draft. Intersect with a previous search, never widen it."""
+    explicit = agent_explore.split_list(args.persons)
+    if not getattr(args, "people", None):
+        total = _total(tags)
+        if 3 <= total <= 5:
+            args.people = total
+    choices = _people_groups(tags, getattr(args, "people", None))
+    if not choices:
+        return args.persons
+    known = [row["id"] for row in status["persons"]]
+    if any(name not in known for name in explicit):
+        raise ComposeError("invalid_arguments", "Unknown person group", {"persons": known})
+    left = [name for name in choices if name in known and (not explicit or name in explicit)]
+    if not left:
+        raise ComposeError("people_conflict" if explicit else "no_matches", "No Draft group fits the requested people",
+                           {"wanted": choices, "from": explicit, "available": known})
+    return ", ".join(left)
+
+
 def in_main(row: dict[str, Any]) -> str:
     """A character's tags for the main prompt, which counts its people itself (1girl)."""
     tags = _split(row["prompt"])
@@ -388,8 +436,50 @@ def is_beside(tag: str, asked: set[str], *, together: bool = False) -> bool:
 # -- the post --
 
 _PARTICLES = ("에서", "으로", "로", "을", "를", "이", "가", "은", "는", "에", "의", "과", "와", "도")
-_PEOPLE = re.compile(r"(\S+?)\s*(한|두|세|네|[1-5])\s*명")   # "여자아이 두 명" -> 2girls
-_NUMBERS = {"한": "1", "두": "2", "세": "3", "네": "4"}
+_PEOPLE = re.compile(r"(\S+?)\s*(한|두|세|네|다섯|[1-5])\s*명")   # "여자아이 두 명" -> 2girls
+_NUMBERS = {"한": "1", "두": "2", "세": "3", "네": "4", "다섯": "5"}
+_ENGLISH_NUMBERS = ("one", "two", "three", "four", "five")
+_PAIR = re.compile(r"(?<!\w)남녀\s*(?:(?:두|2)\s*명|둘|한\s*쌍|한\s*명씩)[이가은는]?(?!\w)")
+_TOGETHER = re.compile(r"(?<!\w)(둘|셋|넷|다섯)이서(?!\w)")
+_PER_PICTURE = re.compile(r"(?<!\w)(?:(한|두|세|네|다섯|[1-5])\s*(?:사람|명)|([1-5])인(?:조)?|([1-5]|one|two|three|four|five)\s+(?:people|persons?))(?:이|가|은|는|을|를)?(?!\w)", re.I)
+
+
+def read_people(args: Any, key: str) -> None:
+    """Handle neutral counts before dictionary matching ('두 사람' otherwise looks like 'crowd')."""
+    text = getattr(args, key, None)
+    if not text:
+        return
+
+    specified = []
+
+    def take(match: re.Match) -> str:
+        count = (match[1] or match[2] or match[3]).lower()
+        number = _ENGLISH_NUMBERS.index(count) + 1 if count in _ENGLISH_NUMBERS else int(_NUMBERS.get(count, count))
+        # Keep '여자 두 명' together for the existing gender-specific parser.
+        before = match.string[:match.start()].split()
+        if before and before[-1] in _HEADS and "명" in match[0]:
+            specified.append(number)
+            return match[0]
+        if args.people and args.people != number:
+            raise ComposeError("people_conflict", "The number of people per image is inconsistent")
+        args.people = number
+        return " "
+
+    if _PER_PICTURE.search(text) or _PAIR.search(text) or _TOGETHER.search(text) or " 장면" in text:
+        parts = []
+        for term in _terms(text):
+            if not _WRITTEN_IN.match(term) and '"' not in term:
+                term = _PAIR.sub(", 1girl, 1boy, ", term)
+                term = _TOGETHER.sub(lambda m: str(("둘", "셋", "넷", "다섯").index(m[1]) + 2) + "명", term)
+                term = re.sub(r"(명)(?:과|와)(?=\s+(?:여자|남자|여성|남성|소녀|소년))", r"\1, ", term)
+                term = ", ".join(_PER_PICTURE.sub(take, part).strip() for part in term.removesuffix(" 장면").split(",")).strip(" ,")
+            if term:
+                parts.append(term)
+        if specified and sum(specified) <= 5 and not args.people:
+            args.people = sum(specified)
+        setattr(args, key, ", ".join(parts))
+
+
 RARE = 200         # posts below which a tag that is not called so is not what somebody means
 _VAGUE = {"한", "두", "세", "양", "이", "그", "손", "팔", "다른", "위", "앞", "뒤", "옆", "속", "등"}   # "한 손으로 ...": no wish by themselves
 
@@ -400,7 +490,7 @@ _LIGHT = re.compile(r"(있|하|되|오|가|내리|나오|보이)(는|기)$")   #
 # "노는" is no oar (노) and "자는" no ruler (자): what these forms of a verb mean by themselves.
 _VERBS = {tag: stems.split() for tag, stems in {
     "playing": "노 놀", "sleeping": "자", "crying": "우 울", "smile": "웃", "running": "뛰 달리", "eating": "먹", "sitting": "앉", "standing": "서",
-    "lying": "눕", "walking": "걷", "reading": "읽", "dancing": "춤추", "drinking": "마시", "swimming": "헤엄치", "singing": "노래하"}.items()}
+    "lying": "눕", "walking": "걷", "reading": "읽 독서하", "dancing": "춤추", "drinking": "마시", "swimming": "헤엄치", "singing": "노래하"}.items()}
 _STEMS = {stem for stems in _VERBS.values() for stem in stems} | set("나여파미드도부보쓰타쉬사하오가주지끼피치")
 
 
@@ -511,7 +601,7 @@ def _korean_parts(context: Any, source: Any, text: str, knows: Any, left: list[s
                 at = end
                 break
         else:
-            if left is not None and (at in denied or not (_bare(words[at]) in _VAGUE or words[at] in _OPINION or _LIGHT.search(words[at]))):
+            if left is not None and (at in denied or not (_bare(words[at]) in _VAGUE or words[at] in _OPINION or _LIGHT.fullmatch(words[at]))):
                 left.append(words[at])
             at += 1
     return list(dict.fromkeys(found))
@@ -560,6 +650,13 @@ def read_words(context: Any, source: Any, text: str, knows: Any, ratings: str = 
         word = _plain(term)
         word = _people_tag(word) or word
         if not word:
+            continue
+        # Agents often collapse two filters into an English weather phrase.
+        # Retain a real compound tag when present. Only split known outdoor places.
+        weather = re.fullmatch(r"(rainy|snowy|windy) (street|city|alley|beach|park|forest|road|village)", word)
+        if weather and not knows(word) and knows(weather[1][:-1]) and knows(weather[2]):
+            for tag in (weather[1][:-1], weather[2]):
+                out.append({"said": term, "tag": tag, "phrase": "", "or": [], "parts": []})
             continue
         row: dict[str, Any] = {"said": term, "tag": "", "or": [], "phrase": "", "parts": []}
         out.append(row)
@@ -626,28 +723,40 @@ def _wishes(context: Any, source: Any, args: Any, knows: Any) -> tuple[list[str]
 
 def _from_event_map(context: Any, source: Any, args: Any, people: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any], list[str]]:
     from core.event_map.draft import EventMapDraft
-    service, _, standing = agent_explore.event_map_service(context, source, args)
+    service, status, standing = agent_explore.event_map_service(context, source, args)
     index = service.index()
     search, write, lost = _wishes(context, source, args, lambda tag: index.resolve(tag) is not None)
-    engine, state = agent_explore._conditions(service, SimpleNamespace(include=args.include, exclude=args.exclude, ratings=args.ratings, persons=args.persons))
+    crowd = head_count(people) or [tag for tag in [*search, *write] if _COUNTED.fullmatch(tag)]
+    persons = draft_people(args, crowd, status)
+    engine, state = agent_explore._conditions(service, SimpleNamespace(include=args.include, exclude=args.exclude, ratings=args.ratings, persons=persons, people=getattr(args, "people", None)))
     assert isinstance(engine, EventMapDraft)
     given = [chip["text"] for chip in state["include"]]   # --from: what the user already narrowed down to, however few posts that are
-    used, missing, crowd = list(given), [], head_count(people)
+    used, missing = list(given), []
     for tag in dict.fromkeys([*crowd, *search]):
         found = engine.check("include", "*" + tag, state=state)
-        if found["kind"] == "chip" and found["count_after"] >= (1 if given and tag in crowd else max(ENOUGH, args.count)):
+        if found["kind"] == "chip" and (tag in crowd or found["count_after"] >= max(ENOUGH, args.count)
+                                        or engine.count(state) < ENOUGH):
             state["include"].append({"id": f"c{len(state['include']) + len(state['exclude']) + 1}", "text": found["text"], "exact": True})
             used.append(tag)
+        elif tag in crowd and tag not in used:
+            raise ComposeError("no_matches", "No matching Draft post for the requested cast", {"tags": crowd, "persons": persons})
         elif found.get("reason") != "duplicate":
             missing.append(tag)
-    rows, total = agent_explore.rows_of(engine, state, args.count), engine.count(state)
     missing = _said(missing, write)
+    extra = _extra(missing, write, lost, used)
+    from core import agent_draft
+    total = engine.count(state)
+    rows = agent_draft.draw(engine, state, args.count, [*extra, *used], getattr(args, "depth", None) or agent_draft.DEFAULT_DEPTH,
+                            getattr(args, "draft_recent", ()))
     record = _record("event map", total, used, missing, standing)
+    record.update(method="draft", persons=state["tags"]["persons"])
+    if getattr(args, "people", None):
+        record["people"] = args.people
     rare = [tag for tag in missing if (counts := service.rating_counts(tag)) and sum(counts.values())
             and sum(counts.get(letter, 0) for letter in args.ratings) * 5 < sum(counts.values())]
     if rare and not args.ratings_given:
         record["ratings_note"] = f"{', '.join(rare)}: rare on posts rated {args.ratings}. If the user wants another rating, pass it as ratings"
-    return rows, record, _extra(missing, write, lost, used)
+    return rows, record, extra
 
 
 def _said(missing: list[str], write: list[str]) -> list[str]:
@@ -662,15 +771,15 @@ def _from_archive(context: Any, source: Any, args: Any, people: list[dict[str, A
     prepare(context, source)
     counts = agent_explore._tag_posts(source.project_root)
     search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
-    first = head_count(people)
+    first = head_count(people) or [tag for tag in search if _COUNTED.fullmatch(tag)]
     fixed = [_plain(row["name"]) for row in people] if named else []
     trying = [tag for tag in dict.fromkeys([*first, *search])][:16]
     while True:
         query = ", ".join("*" + tag for tag in [*fixed, *trying])
         matches, dataset, _ = agent_explore.match_archive(source, SimpleNamespace(**{**vars(args), "query": query}))
-        if matches.total >= max(ENOUGH, args.count) or not trying or named:
+        if matches.total >= max(ENOUGH, args.count) or len(trying) <= len(first) or named:
             break
-        trying = trying[:-1] if len(trying) <= 3 else trying[:len(trying) * 2 // 3]   # what was said first matters most
+        trying = trying[:max(len(first), len(trying) - 1 if len(trying) <= 3 else len(trying) * 2 // 3)]
     if not matches.total:
         raise ComposeError("no_matches", "No post fits", {"query": query, "ratings": args.ratings})
     rows = []
@@ -698,9 +807,8 @@ def _extra(missing: list[str], write: list[str], lost: list[dict[str, Any]], use
         hints = {row["said"]: row["hints"] for row in lost if row.get("hints")}
         raise ComposeError("words_not_understood", "No tag was found for: " + ", ".join(words),
                            {"words": words, **({"hints": hints} if hints else {}),
-                            "note": "Nothing to ask the user: write these yourself in English, one thing per entry, as tags or short phrases "
-                                    "(\"rain, night, neon lights, light reflected in puddles\"), and call this again at once. If the user described "
-                                    "the picture, add --no-post (no_post)"})
+                            "note": "Check the original words with Draft first. Ask if ambiguous. For clear meanings use one English tag or "
+                                    "short phrase per entry. If the user described the whole picture, add --no-post (no_post)"})
     return [tag for tag in [*missing, *write] if tag not in used]
 
 
@@ -725,12 +833,20 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     """(source rows for the prompt pipeline, what the answer says about them). `apart`: characters have prompts of their own."""
     from core.agent_setup import SetupRequired
     way, asked = chosen["prompt_from"], args.scene
+    if getattr(args, "depth", None):
+        way = "event-map"
     everyone, people = people, distinct(people)
+    requested = getattr(args, "people", None)
+    if requested and people and requested != len(people):
+        raise ComposeError("people_conflict", "People per image and the number of distinct characters disagree",
+                           {"people": requested, "characters": len(people)})
+    if requested and way == "archive":
+        raise ComposeError("invalid_arguments", "--people needs Draft. Use count tags for an archive search")
     names = [row for row in people if row.get("name") and not row.get("asset")]
     if getattr(args, "layout", "") and way == "auto":   # what somebody does on a post ("eating", "looking to the side") would be in every panel
         way = "written"
     described = len([term for term in _split(asked) if not _COUNTED.match(_plain(term))]) >= DESCRIBED and way == "auto" and not (
-        args.include or args.from_result or args.persons or getattr(args, "leave_out", "") or getattr(args, "shown_posts", None))
+        args.include or args.from_result or args.persons or requested or getattr(args, "leave_out", "") or getattr(args, "shown_posts", None))
     if no_post := bool(getattr(args, "no_post", False)) or described:   # this picture only: a post would only add what is not the user's
         way = "written"
         # _korean_tags prepares the full dictionary on demand. A direct idiom needs only the tag counts.
@@ -755,16 +871,27 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
             search, write, lost = _wishes(context, source, args, lambda tag: tag in counts or tag.replace(" ", "_") in counts)
             asked = ", ".join([*search, *_extra([], write, lost, search)])
         tags = list(dict.fromkeys([*head_count(people), *(_plain(term) for term in _split(asked))]))
+        counts = [tag for tag in tags if _COUNTED.fullmatch(tag)]
+        groups = _people_groups(counts, requested)
+        previous = set(agent_explore.split_list(args.persons))
+        if previous and groups and previous.isdisjoint(groups):
+            raise ComposeError("people_conflict", "The requested people do not match the previous search")
+        if not requested and previous:
+            requested = next((n for n, values in _GROUPS.items() if previous.issubset(values)), None)
+        if not people and requested == 1 and "solo" not in tags:
+            tags.insert(0, "solo")
+        elif not people and requested and requested > 1 and _total(counts) < requested:
+            tags.insert(0, _ENGLISH_NUMBERS[requested - 1] + " people")
         drawn = ([{"general": ", ".join(tags), "event_map_combo": True, "draft_protected": tags, "draft_extra": "", "rating": args.ratings[0]}
                   for _ in range(args.count)], {"source": "as written"}, [])
-    elif way in {"auto", "archive"} and names and len(names) == len(people) and not _split(asked) and not args.persons:
+    elif way in {"auto", "archive"} and names and len(names) == len(people) and not _split(asked) and not (args.persons or requested):
         try:   # nothing but a name: posts of that character have the fitting clothes
             drawn = _from_archive(context, source, args, people, named=True)
             if drawn[1]["posts"] < ENOUGH:
                 drawn = None
         except (ComposeError, SetupRequired, OSError):
             drawn = None
-    if drawn is None and way == "auto" and getattr(args, "sized_posts", False) and not args.persons:
+    if drawn is None and way == "auto" and getattr(args, "sized_posts", False) and not (args.persons or requested):
         try:   # Auto Res: only the posts of the archive have a size
             drawn = _from_archive(context, source, args, people)
         except (ComposeError, SetupRequired):
@@ -773,14 +900,22 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
         try:
             drawn = _from_event_map(context, source, args, people)
         except SetupRequired:
-            if way == "event-map":
+            if way == "event-map" or args.persons or requested:
                 raise
+        except (ComposeError, agent_explore.ExploreError) as exc:
+            if exc.code != "no_matches" or not people or args.persons or requested or way != "auto":
+                raise
+            # Sparse or absent cast: use the stated scene instead of a post of the wrong people.
+            args.no_post = True
+            rows_out, info = rows(context, source, args, everyone, chosen, apart=apart)
+            info["made_from"]["why"] = "No Draft post fits the cast. Used the requested scene and people alone"
+            return rows_out, info
     if drawn is None:
         drawn = _from_archive(context, source, args, people)
     posts, record, extra = drawn
     if described and record["source"] == "as written":
         record["why"] = (f"The scene names {DESCRIBED} or more things, so nothing was taken from a random post. If the user wants a post all the same: "
-                         "options set prompt_from event-map")
+                         "options set prompt_from draft")
     elif record.get("posts_have") is not None:
         posts = _same_posts(args, posts, record, extra)
         args.drawn_posts = {"source": record["source"], "have": list(record["posts_have"]), "posts": [dict(post) for post in posts]}
@@ -795,6 +930,11 @@ def rows(context: Any, source: Any, args: Any, people: list[dict[str, Any]], cho
     borrowed = way != "written" and not getattr(args, "picked_post", None)   # the user saw a picked one
     beside: dict[str, None] = {}
     unwanted = {_plain(tag) for tag in _split(getattr(args, "leave_out", "") or "")}
+    if record.get("method") == "draft":
+        from core.agent_draft import filter_boost
+        omitted = unwanted | {_plain(tag.lstrip("*")) for tag in _split(args.exclude)}
+        if omitted:
+            filter_boost(context, sorted(omitted))
     if not apart:
         extra = [*(in_main(row) for row in everyone), *extra]
     if layout := getattr(args, "layout", ""):

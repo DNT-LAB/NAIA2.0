@@ -13,6 +13,10 @@ from core import assist_korean, assist_slang
 # https://github.com/jeongwonhyeong38-ux/K-Text-Normalizer/tree/6c65e0614801f37858e35b315734a0cfaa74620c
 # Exact entries only. Do not replace parts of character names or quoted text.
 _SCENES = {
+    "공놀이": ("ball", "playing with a ball"),
+    "공을 주고받는": ("ball", "passing the ball to each other"),
+    "우산 쓰고": ("umbrella", "holding umbrella"),
+    "빗속": ("rain",), "빗속에서": ("rain",), "독서하는": ("reading",), "독서하고": ("reading",),
     "열공": ("studying",), "버정": ("bus stop",), "치맥": ("fried chicken", "beer"),
     "눙물": ("tears",), "롬곡": ("tears",), "오운완": ("after exercise",), "킹받네": ("annoyed",),
     "귀척": ("acting cute",), "짱귀": ("very cute",), "존예": ("very beautiful",), "존잘": ("very handsome",),
@@ -95,6 +99,39 @@ def _idiom(match: re.Match) -> tuple[str, ...]:
     return ()
 
 
+_SCENE_PART = re.compile(
+    r"(?<!\S)(?P<flight>(?:배구공|비치볼|공)(?:이|은)?\s+(?:사이(?:에|에서|로)?\s+)?"
+    r"(?:공중|하늘|네트\s*위)(?:에|에서)?\s*(?:떠\s*(?:있(?:는|음|고|다)?|오른|있는)|뜬|날아가는))(?=\s|$)"
+    r"|(?<!\S)(?P<ball>공놀이(?:를)?(?:\s*하(?:는|고|며|기))?)"
+    r"(?!\S)|(?<!\S)(?P<pass_ball>공(?:을)?\s*주고\s*받(?:는|고|으며|기))(?=\s|$)"
+    r"|(?<!\S)(?P<umbrella>우산(?:을)?\s*쓰(?:고|며|는))(?=\s|$)"
+    r"|(?<!\S)(?P<between>사이(?:에|에서|로)?)(?=\s|$)"
+    r"|(?<!\S)(?:빗속(?:에서)?|독서하[는고])(?!\S)")
+
+
+def _scene_words(text: str):
+    start = 0
+    for match in _SCENE_PART.finditer(text):
+        if match.lastgroup == "between" and text == "사이":
+            continue  # a standalone dictionary query can also mean the weapon
+        if before := text[start:match.start()].strip():
+            yield before, _SCENES.get(before, ())
+        name = match[0]
+        if match.lastgroup == "flight":
+            # 공이 can also denote a pestle. Keep the moving object and its position together.
+            tag = "volleyball (object)" if name.startswith("배구공") else "beachball" if name.startswith("비치볼") else "ball"
+            place = "above the net" if "네트" in name else "in midair"
+            yield name, (tag, "ball " + place + (" between them" if "사이" in name else ""))
+        elif match.lastgroup == "between":
+            yield name, ("between them",)
+        else:
+            key = {"ball": "공놀이", "pass_ball": "공을 주고받는", "umbrella": "우산 쓰고"}.get(match.lastgroup, name)
+            yield name, _SCENES[key]
+        start = match.end()
+    if tail := text[start:].strip():
+        yield tail, _SCENES.get(tail, ())
+
+
 def segments(text: str):
     """Keep the rest of the wish. Two tags in an idiom are joint requirements, not alternatives."""
     start = 0
@@ -102,11 +139,11 @@ def segments(text: str):
         tags = _idiom(match)
         if tags:
             if before := text[start:match.start()].strip():
-                yield before, _SCENES.get(before, ())
+                yield from _scene_words(before)
             yield match[0], tags
             start = match.end()
     if tail := text[start:].strip():
-        yield tail, _SCENES.get(tail, ())
+        yield from _scene_words(tail)
 
 
 def hints(text: str, ratings: str = "g") -> dict[str, str]:

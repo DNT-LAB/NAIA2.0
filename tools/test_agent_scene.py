@@ -104,6 +104,162 @@ class Scene(tiny.Narrow):
         self.assertIn("2girls", result["made_from"]["posts_have"])
         self.assertNotIn("rumia", result["prompt"])
 
+    def test_draft_people_are_hard_conditions_even_when_rare(self):
+        with patch.object(agent_compose, "ENOUGH", 12):
+            made = self.scene("library", "rumia", "flandre scarlet", more=("--count", "3"))
+        self.assertEqual((made["made_from"]["persons"], made["matched_rows"]), (["2girls"], 1))
+        for row in made["items"]:
+            self.assertIn("2girls", row["prompt"])
+            self.assertNotIn("solo", row["prompt"])
+        named = self.scene("library", "girl, black hair", "boy, brown hair")
+        self.assertEqual(named["made_from"]["source"], "as written")
+        self.assertIn("1boy", named["prompt"])
+        self.assertIn("1girl", named["prompt"])
+
+    def test_comparing_searches_keeps_draft_people_and_full_counts(self):
+        cases = [{"scene": "library", "people": 1}, "library, 두 사람", "library, reading, 두 사람"]
+        found = self.ok("explore", "--cases", json.dumps(cases))["cases"]
+        self.assertEqual([row["exact_posts"] for row in found], [1, 1, 0])
+        self.assertEqual([row["persons"] for row in found], [["1girl_solo"], ["2girls"], ["2girls"]])
+        self.assertEqual(found[-1]["not_counted"], ["reading"])
+        self.assertEqual(found[-1]["posts"], 1)
+        self.fails("people_conflict", "random", "--scene", "", "--from", found[0]["result"], "--people", 2)
+        self.assertEqual(self.ok("random", "--scene", "", "--from", found[1]["result"])["made_from"]["persons"], ["2girls"])
+        self.fails("people_conflict", "explore", "--from", found[0]["result"], "--persons", "2girls")
+        self.fails("people_conflict", "random", "--scene", "1girl, 1boy", "--no-post", "--people", 1)
+        self.assertIn("two people", self.ok("random", "--scene", "", "--from", found[1]["result"], "--no-post")["prompt"])
+        self.assertIsNone(self.ok("explore", "library, an entirely invented description")["exact_posts"])
+
+    def test_counted_draft_filters_three_to_five_across_search_and_draw(self):
+        data = self.data.parent / "groups"
+        names = ["1girl", "solo", "1boy", "library", "2girls", "3girls", "4girls", "5girls", "multiple girls", "multiple boys"]
+        posts = [(0, [0, 1, 3]), (1, [2, 3, 4, 8]), (2, [3, 5, 8]), (2, [3, 6, 8]), (2, [3, 7, 8]),
+                 (2, [3, 5, 8, 9]), (3, [3, 5, 8])]
+        with patch.object(tiny, "NAMES", names), patch.object(tiny, "POSTS", posts), patch.object(
+                tiny, "PARTS", ["g_1girl_solo", "g_1boy_multiple_girls", "g_multiple_girls", "s_multiple_girls"]):
+            tiny.write_index(data / "data" / "event_map" / "event_map.naiamap")
+        self.data = data
+        three = self.ok("explore", "library, 세 사람")
+        self.assertEqual((three["people"], three["posts"], three["posts_by_rating"]["s"]), (3, 2, 1))
+        self.assertEqual(self.ok("explore", "library", "--people", 4)["posts"], 1)
+        self.assertEqual(self.ok("explore", "library", "--people", 5)["posts"], 1)
+        self.assertEqual(self.ok("explore", "1boy", "--from", three["result"])["posts"], 1)
+        drawn = self.ok("random", "--from", three["result"], "--count", 2)
+        self.assertEqual(drawn["made_from"]["people"], 3)
+        self.assertEqual(sum("3girls" in row["prompt"] for row in drawn["items"]), 1)
+        self.assertEqual(sum("2girls" in row["prompt"] and "1boy" in row["prompt"] for row in drawn["items"]), 1)
+
+    def test_draft_alias_keeps_the_setup_page_value(self):
+        self.assertEqual(self.ok("options", "set", "prompt_from", "draft")["options"]["prompt_from"], "event-map")
+        self.assertEqual(self.scene("library")["made_from"]["method"], "draft")
+        self.assertEqual(self.ok("explore", "library, 한 사람")["persons"], ["1girl_solo"])
+        rows = self.ok("explore", "library", "--cases", '[{"persons":1},{"persons":["2girls"]}]')["cases"]
+        self.assertEqual([r["persons"] for r in rows], [["1girl_solo"], ["2girls"]])
+
+    def test_mcp_preset_survives_next_prompt_but_not_a_one_off_or_failure(self):
+        directory = self.data / "save" / "presets" / "NAI"
+        directory.mkdir(parents=True)
+        for name in ("ink", "wash"):
+            (directory / (name + ".json")).write_text(json.dumps({"api_mode": "NAI", "main_settings": {"model": "NAID5F"},
+                "module_settings": {"pre_prompt": name + ", "}}), encoding="utf-8")
+
+        def words(tool="random_prompt", **given):
+            return ["--mode", "NAI", *agent_mcp.command(tool, {"scene": "library", **given}, self.data)]
+
+        with patch.dict(os.environ, {"NAIA_CLI_TEST_TOKEN": "mock-only"}):
+            preview = self.ok("--credential-env", "NAIA_CLI_TEST_TOKEN", *words("generate", dry_run=True, preset="ink"))
+        self.assertTrue(preview["preset_remembered"])
+        self.assertEqual(self.ok(*words(preset="wash", preset_once=True))["preset"], "wash")
+        self.fails("preset_not_found", *words(preset="missing"))
+        self.assertEqual(self.ok("session")["presets"], {"NAI": "ink"})
+        again = self.ok(*words(count=2))
+        self.assertEqual(again["preset"], "ink")
+        self.assertTrue(all("ink," in row["prompt"] for row in again["items"]))
+        self.assertEqual(self.ok("--session", "other", *words())["preset"], "default")
+        self.ok("connections", "use", "NAI", "--app-preset")
+        self.assertEqual(self.ok(*words())["preset"], "default")
+        self.assertFalse((directory.parent / "last_used_preset.json").exists())
+
+    def test_cli_scene_preset_is_kept_unless_explicitly_temporary(self):
+        self.ok("random", "--scene", "library", "--preset", "default", "--preset-once")
+        self.assertEqual(self.ok("session")["presets"], {})
+        self.ok("random", "--scene", "library", "--preset", "default")
+        self.assertEqual(self.ok("session")["presets"], {"NAI": "default"})
+        from core import agent_connections, agent_session
+        from types import SimpleNamespace
+        session = agent_session.Session(SimpleNamespace(cache_dir=self.data / "cache"), "default")
+        self.assertIsNone(agent_connections.take_over(SimpleNamespace(mode=None), None, session))
+        before = agent_connections.picked(session, "NAI")
+        session.choose(presets={"NAI": "other"})
+        answer = {"preset": "older"}
+        agent_connections.remember_preset(session, "NAI", answer, before)
+        self.assertFalse(answer["preset_remembered"])
+        self.assertEqual(session.data["presets"], {"NAI": "other"})
+
+    def test_missing_or_changed_plan_never_sends_a_request(self):
+        with patch("requests.Session.post", side_effect=AssertionError("No generation allowed")) as send, patch.dict(
+                os.environ, {"NAIA_CLI_TEST_TOKEN": "mock-only", "NAIA_HEADLESS_GENERATION_EXECUTE": "1"}):
+            base = ("--mode", "NAI", "--credential-env", "NAIA_CLI_TEST_TOKEN", "generate")
+            preview = self.ok(*base, "--model", "nai:NAID5F", "--cases", '["library","rain"]', "--dry-run")
+            self.fails("plan_unavailable", "--session", "other", *base, "--plan", preview["plan"])
+            same = self.ok(*base, "--plan", preview["plan"], "--dry-run")
+            self.assertEqual([c["parameters"]["seed"] for c in preview["cases"]], [c["parameters"]["seed"] for c in same["cases"]])
+            self.fails("plan_unavailable", *base, "--plan", preview["plan"])
+            self.ok("options", "set", "prompt_from", "written")
+            self.fails("preview_changed", *base, "--plan", same["plan"])
+            self.ok("session", "clear")
+            self.fails("plan_unavailable", *base, "--plan", same["plan"])
+        send.assert_not_called()
+
+    def test_cases_report_completed_files_without_resubmitting(self):
+        from core import agent_cases, agent_cli
+        from types import SimpleNamespace
+        args = agent_cli.parse_args(["--mode", "NAI", "generate", "--cases", '["library","rain","street"]',
+                                     "--output", str(self.data / "out.png")])
+        agent_cli.validate(args)
+        sent = []
+
+        def submit(child, *_):
+            if not child.dry_run:
+                sent.append(child.scene)
+                if len(sent) == 2:
+                    raise agent_cli.CliError("provider_failed", "failed here")
+            return {"preset": "default", "parameters": {"seed": 1}, "output": child.output}
+
+        with patch.object(agent_cli, "dispatch", submit), self.assertRaises(agent_cli.CliError) as error:
+            agent_cases.run(args, None, SimpleNamespace(data={}), [], {})
+        self.assertEqual(sent, ["library", "rain"])
+        self.assertEqual(error.exception.code, "batch_incomplete")
+        self.assertEqual(error.exception.details["failed_case"], 2)
+        self.assertEqual(error.exception.details["completed"], [{"case": 1, "outputs": [str(self.data / "out-case01.png")]}])
+
+    def test_cases_reject_unsafe_or_conflicting_inputs(self):
+        for case in ({"scene": "book", "command": "generate"}, {"scene": "book", "output": "x.png"},
+                     {"scene": "book", "dry_run": False}, {"count": True}, {"scene": "x", "people": 6},
+                     {"characters": ["C1 @ nudge left"]}, {"scene": "x", "count": 101}):
+            self.fails("invalid_arguments", "random", "--cases", json.dumps([case]))
+        self.fails("invalid_arguments", "random", "--count", "2", "--cases", '["rain","book"]')
+
+    def test_new_korean_scene_phrases(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(scene="도서관에서 나란히 독서하는 두 사람", people=None)
+        agent_compose.read_people(args, "scene")
+        self.assertEqual((args.scene, args.people), ("도서관에서 나란히 독서하는", 2))
+        for phrase in ("남녀 두 명", "남녀 둘", "남녀 한 쌍", "남녀 한 명씩"):
+            args = SimpleNamespace(scene=phrase, people=None)
+            agent_compose.read_people(args, "scene")
+            self.assertEqual(args.scene, "1girl, 1boy")
+        for phrase, number in (("셋이서", 3), ("여자 한 명과 남자 한 명", 2)):
+            args = SimpleNamespace(scene=phrase, people=None)
+            agent_compose.read_people(args, "scene")
+            self.assertEqual(args.people, number)
+        args = SimpleNamespace(scene='korean text: "두 사람"', people=None)
+        agent_compose.read_people(args, "scene")
+        self.assertIsNone(args.people)
+        with patch.object(agent_compose, "_korean_tags", side_effect=lambda c, s, word, knows: ["red umbrella"] if word == "빨간 우산" else []):
+            rows = agent_compose.read_words(None, None, "빗속 빨간 우산", lambda tag: tag in ("rain", "red umbrella"))
+            self.assertEqual([r["tag"] for r in rows], ["rain", "red umbrella"])
+
     def test_a_wish_no_post_has_is_still_in_the_prompt(self):
         result = self.scene("beach, swimsuit, reading book, polar bear")
         self.assertEqual(result["made_from"]["posts_have"], ["beach"])
@@ -421,6 +577,17 @@ class Tool(unittest.TestCase):
         for given in ({}, {"scene": "x", "exact_prompt": "y"}):
             with self.assertRaises(agent_mcp.Refused):
                 self.words(**given)
+
+    def test_mcp_cases_limits_and_preview(self):
+        for inputs in ({"cases": [{"scene": "rain", "count": 11}]}, {"plan": "abc", "scene": "new"}, {"dry_run": "false", "scene": "book"}):
+            with self.assertRaises(agent_mcp.Refused):
+                self.words(**inputs)
+        self.assertIn("--plan=abc", self.words(plan="abc"))
+        self.assertIn("--preset-once", self.words(scene="test", preset="ink", preset_once=True))
+        long = {"cases": [{"case": n, "prompt": "words " * 3000} for n in range(10)], "plan": "abc"}
+        text = agent_mcp.written(long)
+        self.assertEqual(len(json.loads(text)["cases"]), 10)
+        self.assertEqual(json.loads(text)["plan"], "abc")
 
     def test_the_description_asks_for_wishes_not_for_a_prompt(self):
         about, takes = agent_mcp.TOOLS["generate"][:2]

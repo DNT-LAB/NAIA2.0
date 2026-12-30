@@ -71,13 +71,14 @@ Pictures differ each time. If one panel is wrong, change the entry of that panel
     "places": """One picture, no comic. NAIA turns the words into coordinates; never work out numbers yourself.
 
 - ONE person: a place only when the user says where.
-- TWO OR MORE people: ALWAYS give everybody a place, with a fitting distance between them. Think of a grid of 5 x 5 cells over the picture:
-  A to E from left to right, 1 to 5 from top to bottom, C3 is the middle. "rumia @ B3", "flandre scarlet @ D3". Choose by what they do:
-    hugging, holding hands, leaning on each other      1 cell apart    C3, D3
-    talking, walking or sitting side by side           2 cells apart   B3, D3
-    facing off, playing against each other, a chase    3 to 4 cells    A3, E3; or across the picture: A2, D4
-    three people                                       A3, C3, E3; in a narrow picture B2, C4, D2
-    four people                                        B2, D2, B4, D4
+- TWO OR MORE people: ALWAYS place each person. Use the 25 x 25 grid. Write "grid" before the cell, from grid A1 (top left)
+  to grid Y25 (bottom right). grid M13 is the center. Each step is 4% of the picture width or height.
+    hugging, holding hands, leaning on each other      5 cells apart    grid K13, grid P13
+    talking, walking or sitting side by side           10 cells apart   grid H13, grid R13
+    facing off, playing against each other, a chase    15 to 20 cells   grid C13, grid W13; or across the picture: grid C8, grid R18
+    three people                                       grid C13, grid M13, grid W13; in a narrow picture grid H8, grid M18, grid R8
+    four people                                        grid H8, grid R8, grid H18, grid R18
+  "rumia @ grid H13" places her at x 0.30 and y 0.50. Bare A1-E5 still use the original 5 x 5 grid.
   Who is nearer stands lower, who is farther away higher. Never two in one cell. Where the user puts somebody comes first; the others keep
   their distance from there.
 - Words work as well: "rumia @ left", far left, center, right, far right, top, bottom, top left ... "left" is the left side of the picture, as
@@ -86,7 +87,8 @@ Pictures differ each time. If one panel is wrong, change the entry of that panel
 - What happens between people (hugging, back to back, holding hands, fighting) belongs into scene as well: a place alone does not say it.
 - Near or small is no place either: "close-up", "full body, in the distance" go into the entry before the @.
 - Speech: "rumia, \\"Hi!\\" @ left". A bubble somewhere else: "\\"Hi!\\" @ top right".
-- To move somebody in the last picture: ONLY "rumia @ more left" (more right, more up, more down) as characters, nothing else.
+- To move somebody in the last picture, give only characters. "C1 @ nudge right" moves the first character one fine cell on V5.
+  Left, right, up and down work. "C1 @ move to grid I13" chooses an exact cell. "rumia @ more left" keeps the larger step.
 - Limits: a place is a wish, not a measure. V5 follows it roughly, V4 and V4.5 have 5x5 fields, V3 and other engines have none: the answer
   then has a warning. Tell the user.""",
 }

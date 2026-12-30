@@ -19,20 +19,23 @@ Which command for which question:
   which characters did I choose there                                              characters --picked
   open the remote (리모컨 띄워줘), the small window beside the chat                remote
   draw it with what I picked (고른 걸로 그려줘)                                    generate --picked (what was it: picked)
-  how do I put this scene, pose or composition into a prompt; what goes with it    explore "비, 우산, 까치발로 서기" (the user's own words)
-  more of it, narrower; draw it                                                    explore "밤" --from r1; generate --scene "" --from r1 (or r1.2)
+  look up scene, pose or tag questions before answering (Draft, dictionary, E621) draft "비, 우산, 까치발로 서기" (the user's own words)
+  more of it, narrower; draw it                                                    draft "밤" --from r1; generate --scene "" --from r1 (or r1.2)
   what is the tag for this (Korean or English) word                                tags "도서관, 책"
   how many posts have these tags                                                   search "tag, tag"
   ideas for an outfit, pose, expression, background                                preset-sets search <word> --kind outfit
   draw something / draw this character                                             generate --scene "library, reading" --character "shiroko (blue archive)"
   the user described the picture (who does what, where, clothes, light)            generate --no-post --scene "rain, night, neon lights, ..." (in English)
-  two or more people in one picture: each with a place (5x5 grid, guide places)    generate --scene "talking" --character "A @ B3" --character "B @ D3"
+  two or more people in one picture: each with a place (25x25, guide places)      generate --scene "talking" --character "A @ grid H13" --character "B @ grid R13"
                                                                                    (random --scene ...: only the prompt)
   is everything ready to generate                                                  setup
-For an image use --scene: say what the user wants, a few tags and the names. NAIA finds a real post with these tags, takes the
-looks of the person on it out, gives each character its own prompt from the character data and adds the preset. A tag list written from
-memory is worse. The post is a random one: what has nothing to do with the wish has to go. Relations (mother and daughter), chibi, comic and
-other manners of drawing nobody asked for go by themselves; things and poses that do not fit: --leave-out "sheath, arms up" (the same post).
+For a scene question, start with draft in the user's words. Read intent. For unresolved terms, ask only if ambiguous,
+then call draft --from ID --resolve '[{"ko":"original span","en":"English meaning"}]'. Use exact_posts for all conditions.
+Use --depth 1..5 for ranked Draft steps. Each shows the exact post count after adding a tag and lift vs the whole index.
+Use --from r6.2 to select the first two additions. A random scene picks a path before its source post. Check in_prompt
+and preset_additions separately. --leave-out removes suggested details on this call. Preserve the preset.
+For common companions and weapon tags of one named character use characters NAME --deep. This reads the full matching archive.
+For an image use --scene in short English phrases with the actions and objects intact. NAIA places the characters and adds the preset.
 When the user has described the picture (who does what, where, clothes, light), add --no-post: nothing is borrowed. --prompt sends exactly your words, without the preset's artists and quality tags: only for a prompt the user dictated.
 explore turns the user's words into tags, counts the posts that have them, and lists tags to add and usual scenes. A part without a tag is
 said back: give it as a short English phrase, it is written into the prompt. Never conclude from one empty search that no tag exists.
@@ -41,7 +44,8 @@ never paste a dictionary explanation into the prompt. Kiwi is optional for unusu
 `options` shows and changes how --scene works, for this session. When a name fits several characters the answer is `character_unclear`
 with a numbered picture: show it, ask the user, and repeat the command with the number. --dry-run shows a prompt; the same command without
 it makes that one.
-One call answers such a question. `mcp --config` gives an agent these as permanent tools.
+Use --cases for separate searches, prompts or images in one call. --people is per image. --count counts images or prompts.
+A preset named with --scene or --cases stays selected for this session after success. Add --preset-once for a one-off.
 
 Start a task with `setup`: it says which image engine (NovelAI, WebUI, ComfyUI) would be used and lists everything
 missing, each with a question for the user (`ask`) and the command to run on their answer (`then`). When several engines
@@ -53,7 +57,7 @@ the NAIA web app.
 
 Every result names the NAIA folder it used (`profile`). See `profile` and `workflow status`
 first when a model, preset or workflow is not the expected one. Typical flow:
-  setup -> explore "the user's words" -> generate --scene "" --from r1 --character NAME
+  setup -> draft "the user's words" -> generate --scene "" --from r1 --character NAME
 By hand: search "tag, tag", or event-map narrow --include "tag, *tag" --exclude "tag"; then generate --random with the same conditions.
 An explore, search or narrow result has a short name (r1); --from r1 continues it. `page` gives the user an address that shows this
 session's images. Commands run in a resident server that starts by itself; if a call is cut off, look at `jobs` and
@@ -191,7 +195,9 @@ def parser() -> argparse.ArgumentParser:
     workflow.add_argument("--keep-preset", action="store_true", help="set-model: leave the current preset's model as it is")
     workflow.add_argument("--force", action="store_true", help="set-model: accept a name the server does not list")
     search = commands.add_parser("search", help="Count and sample posts of the tag archive; no prompt is made. Which characters have some looks: characters")
-    explore = commands.add_parser("explore", help="From the user's words to real posts: the tags they mean, posts left, tags to add, their usual scenes")
+    explore = commands.add_parser("explore", aliases=["draft"], help="Draft Mode: look up words, posts, tags to add and usual scenes before answering")
+    explore.add_argument("--research", action="store_true", help="Also check the tag dictionary and E621. draft enables this by default")
+    explore.add_argument("--resolve", help="With --from, JSON list of {ko, en} pairs. Only use literal:true for a user-confirmed free phrase")
     explore.add_argument("query", nargs="?", default="", help="The user's own words, untranslated, one thing per comma: \"비, 우산, 까치발\"; "
                          "an English phrase for what no tag says. With --from: what to add")
     explore.add_argument("--limit", type=int, default=8, help="Tags to add that are shown")
@@ -279,8 +285,11 @@ def parser() -> argparse.ArgumentParser:
     agent_remote.add_command(commands)
     composing = []
     for name in ("random", "generate"):
-        sub = commands.add_parser(name, help="Compose a parquet prompt" if name == "random" else "Generate and save one image")
+        sub = commands.add_parser(name, help="Compose Draft prompts or use an explicit archive query" if name == "random" else "Generate and save one image")
         sub.add_argument("--preset", help="Omit to use the preset chosen for this session, or else the app's current preset and settings")
+        keeping = sub.add_mutually_exclusive_group()
+        keeping.add_argument("--remember-preset", action="store_true", help="Keep --preset for this session and engine after success (default with --scene and --cases)")
+        keeping.add_argument("--preset-once", action="store_true", help="Apply --preset only to this call, including a scene or a batch")
         sub.add_argument("--query", default="", help="Existing search syntax: comma AND, {a|b} OR, *exact; not ratings")
         sub.add_argument("--count", type=int, default=1, help="Number of different prompts/images (random: 1..100, generate: 1..50)")
         sub.add_argument("--negative", help="Override the preset negative, including an empty string")
@@ -292,8 +301,8 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--seed", type=int, help="Image generation seed")
         sub.add_argument("--character", action="append", default=[], help="A character: just the name as in `characters`, or its number in the last "
                          "list; its looks are added from the character data. Or a description \"girl, black hair, red eyes\", or asset:ID[:VARIATION] "
-                         "for one saved in Assets (see library). Repeatable, one per character. Two or more people: always give each a place on the 5x5 grid, 2 cells apart side by side "
-                         "(\"rumia @ B3\", \"flandre scarlet @ D3\"), 1 when they touch, 3 to 4 when they face off; see `guide places`")
+                         "for one saved in Assets (see library). One per character. 25x25: grid A1 to grid Y25. Side by side "
+                         "(\"rumia @ grid H13\", \"flandre scarlet @ grid R13\"). Last image: \"C1 @ nudge left\". See `guide places`")
         sub.add_argument("--rows", help="Comic (see `guide comic`): panels in each row from the top, \"1 2 1\", with --character \"... @ panel 2 left\"")
         if name == "generate":
             sub.add_argument("--reference", action="append", default=[], help="NovelAI V4.5 and V5: draw it after this picture (Character Reference). "
@@ -311,7 +320,8 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--leave-out", default="", metavar="TAGS", help="With --scene: tags of the random post to drop because they have nothing to do with "
                          "the wish (made_from.from_the_post lists them). Relations, chibi, comic and other manners of drawing go by themselves")
         if name == "generate":
-            source.add_argument("--random", action="store_true", help="Compose a parquet prompt, then generate it")
+            source.add_argument("--random", action="store_true", help="Compose as for random, then generate. Use --query or --parquet for the archive")
+            source.add_argument("--plan", help="Reuse a checked multi-scene preview of this session once, without retyping the cases")
             source.add_argument("--prompt", help="Exactly this prompt, without the preset's own tags; for a prompt the user dictated")
             source.add_argument("--like", metavar="FILE", help="NovelAI: with the prompt and all settings written in this NovelAI picture, and a new seed")
             source.add_argument("--again", action="store_true", help="With --artists: the picture of the last samples once more, same post and seed")
@@ -331,6 +341,11 @@ def parser() -> argparse.ArgumentParser:
                              "exactly the shown prompts")
         composing.append(sub)
     search.add_argument("query", nargs="?", default="", help="Existing search syntax: comma AND, {a|b} OR, *exact; not ratings")
+    for sub in (*composing, explore):
+        sub.add_argument("--depth", type=int, choices=range(1, 6), help="Draft: number of successive tag choices. Each reports exact support and lift")
+        sub.add_argument("--people", type=int, choices=range(1, 6), help="People in one picture, regardless of gender. For a specific cast give characters or count tags instead")
+        example = '[{"scene":"rain","people":2},{"scene":"sun"}]' if sub is explore else '[{"scene":"rain","count":2},{"scene":"sun"}]'
+        sub.add_argument("--cases", help=f"Independent scenes as one JSON array, e.g. {example}. Shared options apply to each")
     for sub in (*composing, search, event_map, explore):
         everything = sub is search
         sub.add_argument("--exclude", default="", help="Terms or tags to leave out")
@@ -363,11 +378,23 @@ _POSITIONALS = {"tags": ("query",), "explore": ("query",), "search": ("query",),
 _REPEATED = {"parquet", "extra", "gaze", "item", "character", "character_negative", "reference", "artists"}
 _DEFAULT_ACTIONS = {"event-map": "state", "profile": "status", "workflow": "status", "connections": "status", "session": "show", "options": "show", "server": "status",
                     "e621": "categories", "thumbs": "kinds", "library": "kinds", "remote": "open"}
-_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked", "same_seed", "again", "replace"}
+_FLAGS = {"random", "dry_run", "details", "standalone", "include_separate", "apply", "keep_preset", "force", "no_permanent_exclude", "check", "cancel", "open", "wait", "page", "no_open", "app_preset", "picked", "same_seed", "again", "replace", "research", "remember_preset", "preset_once", "deep"}
 
 
 def parse_args(argv=None):
     args = _parse(argv)
+    if args.command == "draft":
+        args.command, args.research = "explore", True
+    if (args.command in ("random", "generate") and args.from_result and args.scene is None
+            and (args.people or args.depth) and not getattr(args, "prompt", None)):
+        args.scene = ""
+    # The bare prompt-only draw and its generation must choose the same source.
+    if ((args.command == "random" or args.command == "generate" and args.random)
+            and args.scene is None and not any((args.query, args.parquet, args.include, args.pins, args.persons,
+                                                args.from_result, args.cases, args.picked, args.no_post, args.leave_out, args.character))):
+        args.scene = ""
+    if args.command in ("random", "generate") and args.preset and not args.preset_once and (args.scene is not None or args.cases):
+        args.remember_preset = True
     args.engine_from = "argument" if args.mode else None   # settled in respond(), where the session is known
     if hasattr(args, "ratings"):
         args.ratings_given = args.ratings is not None
@@ -385,11 +412,13 @@ def _parse(argv):
         request = json.loads(raw)
     except (OSError, ValueError) as exc:
         raise CliError("invalid_request", "Cannot read JSON request") from exc
-    if not isinstance(request, dict) or request.get("command") not in {"auth", "models", "assets", "presets", "preset-sets", "tags", "random", "generate", "capabilities", "call", "batch", *_POSITIONALS}:
+    if not isinstance(request, dict) or request.get("command") not in {"auth", "models", "assets", "presets", "preset-sets", "tags", "random", "generate", "capabilities", "call", "batch", "draft", *_POSITIONALS}:
         raise CliError("invalid_request", "Request must be an object with a supported command")
     tokens = []
     request = dict(request)
     command = request.pop("command")
+    if command == "draft":
+        command, request["research"] = "explore", True
     for key in ("user_data", "credentials_file", "credential_env", "mode", "session", "log"):
         value = request.pop(key, getattr(args, key))
         if value is not None:
@@ -408,7 +437,7 @@ def _parse(argv):
     if "from" in request and command in {"random", "generate", "event-map", "explore", "save"}:
         tokens.append("--from=" + str(request.pop("from")))
     for key, value in request.items():
-        if key == "input" and command in {"call", "batch"} and isinstance(value, (dict, list)):
+        if (key in {"cases", "resolve"} and isinstance(value, list)) or (key == "input" and command in {"call", "batch"} and isinstance(value, (dict, list))):
             value = json.dumps(value, ensure_ascii=False)
         if key in _FLAGS:
             if not isinstance(value, bool):
@@ -442,6 +471,34 @@ def check_log(args):
 
 def validate(args):
     check_log(args)
+    if args.command == "characters":
+        if not args.deep and (args.parquet or args.ratings_given):
+            raise CliError("invalid_arguments", "Use --deep with character ratings or parquet files")
+        if args.deep and (not args.query.strip() or args.picked or args.page or args.random or args.offset or not args.ratings
+                          or set(args.ratings) - set("gsqe")):
+            raise CliError("invalid_arguments", "Character research needs one name and ratings g, s, q or e")
+    if getattr(args, "plan", None) is not None:
+        defaults = parse_args(["generate"])
+        allowed = {"plan", "mode", "session", "user_data", "credentials_file", "credential_env", "engine_from", "log",
+                   "output", "from_request", "dry_run", "no_server", "no_wait"}
+        if not args.plan or any(getattr(args, name) != value for name, value in vars(defaults).items() if name not in allowed):
+            raise CliError("invalid_arguments", "Use --plan with the preview id alone, without new scene or settings")
+        return
+    if getattr(args, "preset_once", False) and not args.preset:
+        raise CliError("invalid_arguments", "--preset-once needs --preset")
+    if getattr(args, "remember_preset", False) and not args.preset:
+        raise CliError("invalid_arguments", "--remember-preset needs --preset")
+    if getattr(args, "cases", None) is not None:
+        from core.agent_cases import expand
+        args.series = expand(args)
+        for child in args.series:
+            validate(child)
+        return
+    if getattr(args, "people", None) and args.command in {"random", "generate"} and args.scene is None:
+        raise CliError("invalid_arguments", "--people goes with --scene")
+    if getattr(args, "depth", None) and args.command in {"random", "generate"} and (
+            args.no_post or args.picked or args.scene is None and not args.from_result):
+        raise CliError("invalid_arguments", "--depth needs a Draft scene or a Draft result")
     if args.command == "tags" and not 1 <= args.limit <= 100:
         raise CliError("invalid_arguments", "--limit must be between 1 and 100")
     if args.command == "preset-sets":
@@ -469,7 +526,9 @@ def validate(args):
         if args.action != "narrow" and args.include:
             raise CliError("invalid_arguments", f"--include is for event-map narrow; event-map {args.action} takes --pins")
     if args.command == "explore":
-        if not args.query.strip() and not args.include.strip() and not args.from_result:
+        if args.resolve is not None and (not args.from_result or not args.resolve):
+            raise CliError("invalid_arguments", "--resolve needs an earlier Draft result and its unresolved terms")
+        if not args.query.strip() and not args.include.strip() and not args.from_result and not args.people:
             raise CliError("invalid_arguments", "explore needs the user's words, or --from a result")
         if args.pins:
             raise CliError("invalid_arguments", "explore takes words or --include, not --pins")
@@ -550,6 +609,7 @@ def isolated_session(args, secrets: list[str]):
     from core.secure_token_manager import SecureTokenManager
     from core.headless_token_store import InMemoryTokenManager
 
+    resident = getattr(args, "case_resident", RESIDENT)
     source, selected_by = agent_profile.resolve(args)
     if args.user_data and source.user_root.exists() and not source.user_root.is_dir():
         raise CliError("missing_data", "--user-data must be a directory")
@@ -609,8 +669,8 @@ def isolated_session(args, secrets: list[str]):
             from core.web_session_context import WebSessionContext
             context = WebSessionContext(runtime_paths=paths, token_manager=InMemoryTokenManager(values))
             context.agent_source_paths = source
-            if RESIDENT is not None:
-                RESIDENT.lend(context)
+            if resident is not None:
+                resident.lend(context)
             # Read installed previews from persistent storage; panel preferences
             # remain private even though images live alongside them in Web mode.
             from core.artist_thumbnail_service import ArtistThumbnailService
@@ -624,8 +684,8 @@ def isolated_session(args, secrets: list[str]):
                 context.remote_params["comfyui_engine"] = "external"
             yield context, source
         finally:
-            if RESIDENT is not None and context is not None:
-                RESIDENT.take_back(context)
+            if resident is not None and context is not None:
+                resident.take_back(context)
                 forget_session(context, root)
             elif getattr(context, "event_map_service", None) is not None:
                 context.event_map_service.close()   # the index is a mapped file; do not hold it past this call
@@ -716,7 +776,10 @@ def compose_row(context, args, params, row):
     if args.command == "random":   # generate gets this from the prompt run
         from core.headless_generation_service import HeadlessGenerationService
         negative = HeadlessGenerationService(context).merge_conditional_negative(negative, result.prompt_run_id)
+    metadata = getattr(context.current_prompt_context, "metadata", None) or {}
+    boost = metadata.get("_e621_appended_tags") if args.scene is not None else None
     return {"prompt": result.prompt, "negative_prompt": negative, "prompt_run_id": result.prompt_run_id,
+            **({"preset_additions": {"e621": list(boost)}} if boost else {}),
             "source_id": str(row_id) if row_id is not None else None, **({"detected": size} if (size := result.detected_resolution) else {}),
             **ruled_characters(context, args)}
 
@@ -1053,9 +1116,9 @@ def new_output(args):
 
 
 # What decides which posts are drawn and what the prompt is made of them.
-_DRAWN_BY = ("mode", "preset", "scene", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
+_DRAWN_BY = ("mode", "preset", "scene", "depth", "character", "character_negative", "query", "exclude", "include", "pins", "persons", "parquet", "ratings",
              "no_permanent_exclude", "phrases", "count", "model", "reference", "rows", "sized_posts", "prompt",
-             "no_post", "picked_people", "picked_post", "picked_tags", "picked_artists")
+             "no_post", "people", "picked_people", "picked_post", "picked_tags", "picked_artists")
 PREVIEW_HOURS = 6
 
 
@@ -1069,12 +1132,15 @@ def draw_seed(session, args):
     rest = {**asked, "scene": None, "character": [re.sub(r"\s@.*$", "", text, flags=re.DOTALL) for text in args.character or []]}
     args.draw_rest = hashlib.sha256(json.dumps(rest, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
     shown = (session.data.get("shown") or {}) if session is not None else {}
+    if session is not None and args.scene is not None:
+        args.draft_recent = session.data.get("draft_recent", [])
     if args.command == "generate" and 0 <= time.time() - shown.get("time", 0) < PREVIEW_HOURS * 3600:
         same = shown.get("key") == key
         before, now = ({term.strip().lower() for term in (text or "").split(",") if term.strip()} for text in (shown.get("scene"), args.scene))
         touched_up = not same and shown.get("rest") == args.draw_rest and len(before & now) * 2 >= max(1, len(before))
         if touched_up or same and (not args.dry_run or args.leave_out):   # the very same preview again asks for another post
             args.shown_posts = shown.get("posts")
+            args.draft_recent = shown.get("draft_recent", [])
             return shown["seed"], key, same
     return random.SystemRandom().randrange(2**32), key, False
 
@@ -1144,12 +1210,7 @@ def execute(context, source, args, secrets=(), session=None):
     from core.prompt_engineering_settings import get_prompt_engineering_store
     if args.command == "characters":
         from core import agent_characters
-        result = agent_characters.find(context, source, args, session)
-        if session is not None:   # so that "number 3" means something to the next command
-            rows = [{key: row[key] for key in ("number", "name", "work")} for row in result["characters"]]
-            session.update(lambda data: data.__setitem__("listed", rows if not args.offset else [
-                row for row in data.get("listed") or [] if row["number"] <= args.offset] + rows))
-        return result
+        return agent_characters.find(context, source, args, session)
     if args.command == "remote":
         from core import agent_remote
         return agent_remote.answer(context, source, args)
@@ -1157,10 +1218,20 @@ def execute(context, source, args, secrets=(), session=None):
         return remember(session, args, "archive", agent_explore.search(source, args), "total")
     if args.command == "explore":
         from core import agent_scenes
-        result = agent_scenes.explore(context, source, args, session)
+        from core.agent_setup import SetupRequired
+        try:
+            result = agent_scenes.explore(context, source, args, session)
+        except (SetupRequired, agent_explore.ExploreError) as exc:
+            if args.research and args.query:
+                exc.details.update(agent_scenes.evidence(context, source, args, []))
+            raise
         name = result["result"]
-        return {**result, "next": {"narrow further": f"explore \"more words\" --from {name}",
-                                   "draw": f"generate --scene \"\" --from {name} --character NAME (a scene of the list: --from {name}.2)",
+        if result.get("intent", {}).get("unresolved"):
+            return {**result, "next": {"resolve": ["draft", "--from", name, "--resolve", "[{\"ko\":\"original span\",\"en\":\"English meaning\"}]"],
+                                        "note": "Ask about invented or ambiguous terms before interpreting. No full count or generation yet."},
+                    "to_user": TO_USER}
+        return {**result, "next": {"narrow further": f"draft \"more words\" --from {name}",
+                                   "draw": f"generate --scene \"\" --from {name} --character NAME",
                                    "only the prompt": f"random --scene \"\" --from {name}"}, "to_user": TO_USER}
     if args.command == "event-map":
         result = agent_explore.event_map(context, source, args)
@@ -1210,6 +1281,14 @@ def execute(context, source, args, secrets=(), session=None):
                 row.update(near_tags(context, row["query"]))
         return {"queries": rows} if len(words) > 1 else rows[0]
     from core import agent_size
+    chosen_model = None
+    if session is not None and not getattr(args, "like", None):
+        from core import agent_connections
+        chosen_preset, chosen_model = agent_connections.picked(session, args.mode)
+        if not args.preset:
+            use_chosen_preset(args, store, chosen_preset)
+        elif args.preset != chosen_preset:
+            chosen_model = None
     drawn = None
     agent_size.settle(source, args)
     if args.random_seed is None and (args.command == "random" or args.random or args.scene is not None or args.size_way == "random"):
@@ -1219,11 +1298,6 @@ def execute(context, source, args, secrets=(), session=None):
         import numpy as np
         random.seed(args.random_seed)
         np.random.seed(args.random_seed % (2**32))
-    chosen_model = None
-    if session is not None and not args.preset and not getattr(args, "like", None):
-        from core import agent_connections
-        chosen_preset, chosen_model = agent_connections.picked(session, args.mode)
-        use_chosen_preset(args, store, chosen_preset)
     selected, saved, settings = app_or_preset_settings(context, source, args, store)
     if picked := getattr(args, "picked_as", None):
         from core import agent_remote
@@ -1256,6 +1330,7 @@ def execute(context, source, args, secrets=(), session=None):
         references = agent_references.attach(context, source, pictures, args.model)
     from core import agent_compose
     chosen_options = agent_compose.options(session)
+    agent_compose.read_people(args, "scene")
     people = agent_compose.cast(context, source, args, session) if args.character or args.scene is not None else []
     model = args.model or context.remote_params.get("model")
     apart = args.mode == "NAI" and chosen_options["characters_in"] == "auto" and str(model or "") != "NAID3"
@@ -1304,7 +1379,7 @@ def execute(context, source, args, secrets=(), session=None):
     if picked:
         base["picked"] = picked
     if people:
-        base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "same_as", "changed", "at", "prompt") if row.get(key)},
+        base["cast"] = [{**{key: row[key] for key in ("name", "work", "asset", "from", "taken_for", "same_as", "changed", "at", "grid", "prompt") if row.get(key)},
                          "in": "its own character prompt, sent beside `prompt`" if apart else "the main prompt"} for row in people]
     if pictures:
         args.references = agent_references.record(references)
@@ -1324,14 +1399,21 @@ def execute(context, source, args, secrets=(), session=None):
     for index, row in enumerate(rows):
         try:
             if JOB is not None:
-                JOB.progress = (index, len(rows))
+                if not getattr(args, "preflight", False):
+                    JOB.progress = (getattr(args, "case_offset", 0) + index, getattr(args, "case_total", len(rows)))
                 if JOB.stop.is_set():
                     raise CliError("cancelled", "Cancelled as requested")
             if samples:
                 row = samples.turn(index, row)
+            depths = row.get("_depths") if isinstance(row, dict) else None
+            if depths is not None:
+                row = {key: value for key, value in row.items() if key != "_depths"}
             result = compose_row(context, args, params, row) if composed else {
                 "prompt": args.prompt, "negative_prompt": (
                     args.negative if args.negative is not None else context.negative_prompt_text)}
+            if depths is not None:
+                tags = {agent_compose._plain(tag) for tag in agent_compose._split(result["prompt"])}
+                result["depths"] = [{**step, "in_prompt": agent_compose._plain(step["chosen"]) in tags} for step in depths]
             detected = result.pop("detected", None)
             if service is not None:
                 size, told = agent_size.pick(context, args, 0 if samples else index, detected)
@@ -1350,13 +1432,30 @@ def execute(context, source, args, secrets=(), session=None):
                            {**base, **info, "items": items, "failed_item": index + 1, "error": str(exc),
                             "error_code": getattr(exc, "code", type(exc).__name__), **failure}) from exc
         items.append(result)
+    if not samples and len(items) > 1 and any("depths" in item for item in items):
+        first_prompt = {}
+        for number, item in enumerate(items, 1):
+            if prompt := item.get("prompt"):
+                first = first_prompt.setdefault(prompt, number)
+                if first != number:
+                    item["same_prompt_as"] = first
     if warnings:
         base["warnings"] = warnings
     if drawn and session is not None:
         made = args.command == "generate" and not args.dry_run
-        session.update(lambda data: data.pop("shown", None) if made else data.__setitem__(
-            "shown", {"key": drawn[0], "seed": args.random_seed, "time": time.time(), "scene": said_scene, "rest": args.draw_rest,
-                      **({"posts": posts} if (posts := getattr(args, "drawn_posts", None)) and args.count <= 10 else {})}))
+        def remember_draw(data):
+            # Only the leading optional choice rotates. Explicit seeds and multi-case plans
+            # never consult this history. A preview reuses its original shortlist.
+            if first_steps := items[0].get("depths"):
+                lead = first_steps[0]["chosen"]
+                data["draft_recent"] = list(dict.fromkeys([lead, *data.get("draft_recent", [])]))[:4]
+            if made:
+                data.pop("shown", None)
+            else:
+                data["shown"] = {"key": drawn[0], "seed": args.random_seed, "time": time.time(), "scene": said_scene,
+                                 "rest": args.draw_rest, "draft_recent": getattr(args, "draft_recent", []),
+                                 **({"posts": posts} if (posts := getattr(args, "drawn_posts", None)) and args.count <= 10 else {})}
+        session.update(remember_draw)
         if made and drawn[1]:
             base["prompt_as_shown"] = True
         elif args.command == "generate" and not made:
@@ -1481,7 +1580,7 @@ def keep_image(session, args, result, group):
 
 
 def generate_one(context, service, args, result, params, pipeline, index, info, secrets):
-    seed = pick_seed(context, args, 0 if getattr(args, "artists", None) else index)
+    seed = args.image_seeds[index] if getattr(args, "image_seeds", None) else pick_seed(context, args, 0 if getattr(args, "artists", None) else index)
     rows = result.get("characters", getattr(args, "characters", None))
     if "characters" in result:
         params = {**params, **character_values(rows)}
@@ -1507,6 +1606,10 @@ def generate_one(context, service, args, result, params, pipeline, index, info, 
            "negative_prompt": request.params.get("negative_prompt", "")}
     if rows:
         out["characters"] = rows
+    if getattr(args, "checked", None):
+        from core.agent_cases import signature
+        if args.checked[index] != signature({**out, "prompt": result["prompt"]}, result["preset"]):
+            raise CliError("preview_changed", "The case changed after validation. Check its preview before retrying")
     if args.dry_run:
         return {**out, "cost": generation_cost(context, request.params, args.mode)}
     target = output_paths(args)[index]
@@ -1593,7 +1696,11 @@ def uses_profile(args):
 def session_command(session, args):
     from core.agent_compose import options
     if args.action == "clear":
-        session.update(lambda data: [data.pop(key, None) for key in ("engine", "models", "presets", "options", "listed", "listed_references", "shown")] and data.update(results=[], images=[]))
+        def clear(data):
+            for key in ("engine", "models", "presets", "options", "listed", "listed_references", "shown", "case_preview", "draft_recent", "drawn"):
+                data.pop(key, None)
+            data.update(results=[], images=[])
+        session.update(clear)
     return {"session": session.name, "engine": session.data.get("engine"), "models": session.data.get("models") or {},
             "presets": session.data.get("presets") or {}, "options": options(session), "results": session.data["results"], "images": session.data["images"]}
 
@@ -1625,7 +1732,7 @@ def setup_command(source, args, session):
     resumed = lately and found["ready"]
     return {"summary": ("이전 설정을 이어서 사용합니다: " if resumed else "") + using, **({"resumed": session.data["saved"]} if resumed else {}), **found,
             "engine_from": args.engine_from, "settings": settings, "workflow": pipeline, "options": options(session),
-            "to_generate": "generate --scene \"what the user wants to see\" --character \"name\"; do not write a prompt from memory",
+            "to_generate": "generate --scene \"what the user wants to see\" --character \"name\". Use --cases for different scenes. Use draft to look up tags first",
             **({"workflow_guide": rules} if rules else {}), "presets": agent_setup.recent_presets(source, args.mode, chosen)}
 
 
@@ -1699,6 +1806,12 @@ def dispatch(args, secrets, record):
     from core.agent_session import Session, apply_result, name_of
     source, _ = agent_profile.resolve(args)
     session = Session(source, name_of(args))
+    if getattr(args, "plan", None):
+        from core.agent_cases import restore
+        restore(args, session)
+    if getattr(args, "series", None):
+        from core.agent_cases import run
+        return run(args, source, session, secrets, record)
     if args.command == "session":
         return session_command(session, args)
     if args.command == "look":
@@ -1772,8 +1885,14 @@ def dispatch(args, secrets, record):
         args.pictures = agent_references.prepare(source, session, args)
     if getattr(args, "from_result", ""):
         apply_result(session, args)
+    remember = getattr(args, "remember_preset", False) and session is not None and not getattr(args, "moves", None)
+    if remember:
+        before = agent_connections.picked(session, args.mode)
     with isolated_session(args, secrets) as (context, source):
-        return execute(context, source, args, secrets, session)
+        result = execute(context, source, args, secrets, session)
+    if remember:
+        agent_connections.remember_preset(session, args.mode, result, before)
+    return result
 
 
 def stopped_command(argv, args):

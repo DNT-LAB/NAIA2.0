@@ -99,12 +99,18 @@ def _idiom(match: re.Match) -> tuple[str, ...]:
     return ()
 
 
+# Worn things: the noun says it all. "편지 쓴" and "상처 입은" mean something else, "모자 안 쓴" the opposite.
+_WORN = (r"(?P<worn>[가-힣]*(?:모자|안경|선글라스|고글|마스크|가면|헬멧|투구|왕관|티아라|베레모|비니|두건|복면|베일|면사포|후드|헤드폰|가발|갓)"
+         r"(?=(?:을|를)?\s*쓴|(?:을|를)?\s*쓰고)"
+         r"|(?!(?:상처|부상|화상|피해|손상|안|못)(?:을|를)?\s)[가-힣]+?(?<!에)(?=(?:을|를)?\s+(?:입은|입고|신은|신고|멘|메고)(?:\s|$)))"
+         r"(?:을|를)?\s*(?:쓴|쓰고|입은|입고|신은|신고|멘|메고)(?:\s+있는|\s+채로?)?(?=\s|$)")
 _SCENE_PART = re.compile(
     r"(?<!\S)(?P<flight>(?:배구공|비치볼|공)(?:이|은)?\s+(?:사이(?:에|에서|로)?\s+)?"
     r"(?:공중|하늘|네트\s*위)(?:에|에서)?\s*(?:떠\s*(?:있(?:는|음|고|다)?|오른|있는)|뜬|날아가는))(?=\s|$)"
     r"|(?<!\S)(?P<ball>공놀이(?:를)?(?:\s*하(?:는|고|며|기))?)"
     r"(?!\S)|(?<!\S)(?P<pass_ball>공(?:을)?\s*주고\s*받(?:는|고|으며|기))(?=\s|$)"
-    r"|(?<!\S)(?P<umbrella>우산(?:을)?\s*쓰(?:고|며|는))(?=\s|$)"
+    r"|(?<!\S)(?P<umbrella>우산(?:을)?\s*(?:쓰(?:고|며|는)|쓴(?:\s+채로?)?))(?=\s|$)"
+    r"|(?<!\S)" + _WORN +
     r"|(?<!\S)(?P<between>사이(?:에|에서|로)?)(?=\s|$)"
     r"|(?<!\S)(?:빗속(?:에서)?|독서하[는고])(?!\S)")
 
@@ -114,6 +120,10 @@ def _scene_words(text: str):
     for match in _SCENE_PART.finditer(text):
         if match.lastgroup == "between" and text == "사이":
             continue  # a standalone dictionary query can also mean the weapon
+        if match.lastgroup == "worn":   # with the words before it: "빨간 모자 쓴 소녀" is a red hat
+            yield text[start:match.end("worn")].strip(), ()
+            start = match.end()
+            continue
         if before := text[start:match.start()].strip():
             yield before, _SCENES.get(before, ())
         name = match[0]

@@ -64,6 +64,16 @@ class Korean(unittest.TestCase):
             self.assertNotIn("씹", ko.hints("껌을 씹는", "e"))
             self.assertNotIn("들고 박", ko.hints("들고 박자를", "e"))
 
+    def test_worn_things_leave_no_verb_behind(self):
+        for text, said in {"안경 쓴 여자": ["안경", "여자"], "빨간 모자를 쓰고 있는 소녀": ["빨간 모자", "소녀"], "교복 입은 소녀": ["교복", "소녀"],
+                           "흰 부츠 신은 소녀": ["흰 부츠", "소녀"], "모자 쓴 채로 앉은": ["모자", "앉은"]}.items():
+            self.assertEqual(list(ko.segments(text)), [(word, ()) for word in said], text)
+        umbrella = ("umbrella", "holding umbrella")
+        self.assertEqual(list(ko.segments("교복 입고 우산 쓴 소녀")), [("교복", ()), ("우산 쓴", umbrella), ("소녀", ())])
+        self.assertEqual(list(ko.segments("우산을 쓴 채 걷는")), [("우산을 쓴 채", umbrella), ("걷는", ())])
+        for text in ("편지 쓴 소녀", "상처를 입은 소녀", "모자 안 쓴 소녀", "교복 안 입은 소녀", "경찰에 신고 하는"):
+            self.assertEqual(list(ko.segments(text)), [(text, ())], text)
+
     def test_typo_fallback(self):
         with patch.object(ko, "_kiwi", return_value=None):
             self.assertEqual(list(ko.segments("개애애같이 엎드려")), [("개애애같이 엎드려", ())])

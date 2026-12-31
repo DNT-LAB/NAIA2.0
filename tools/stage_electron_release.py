@@ -15,7 +15,7 @@ that Electron can consume:
       utils/...
   user-data/
   README_RELEASE.txt
-  AGENTS.md, CLAUDE.md
+  AGENTS.md, CLAUDE.md, .mcp.json
 ```
 """
 
@@ -110,7 +110,8 @@ AGENT_CLI_README = [
     "     NAIA_cli.py characters \"blonde hair, small breasts\"      (every question about characters: looks, work or name)",
     "        its answer has `picture`: a file with numbered thumbnails. Show it in the chat when the user would like to see them",
     "     NAIA_cli.py characters \"blue archive\" --page               (all of them in the browser; characters --picked = the choice)",
-    "     NAIA_cli.py mcp --config                                  (these commands as permanent tools for an agent)",
+    "     NAIA_cli.py mcp --config                                  (agent tools. Claude Code: .mcp.json is included, approve it once.",
+    "                                                               Other agents: register what this prints for this folder)",
     "     NAIA_cli.py e621 search tail / e621 show \"fluffy tail\"   (meaning, related tags, test prompt)",
     "     NAIA_cli.py viewpoint --view rear --height above          (camera and gaze as prompt tags; no options = the choices)",
     "     NAIA_cli.py combos \"1girl, library\"                      (tags that go with these)",
@@ -147,51 +148,43 @@ AGENT_CLI_README = [
 # 매 대화에 실리므로 짧게 둔다. "도움말을 보라" 로는 부족했다 - 자주 하는 부탁은 명령을 그대로 적는다.
 AGENT_GUIDE = """# NAIA: guide for AI agents
 
-This is the folder of the NAIA image app (`NAIA.exe`). When the user asks for something from NAIA (setup, a character, a scene,
-tags, an image), prefer the NAIA MCP tools if present. Otherwise use its command-line tool from here. Do not search the files for how it works: they are many gigabytes.
+This is the folder of the NAIA image app (`NAIA.exe`). For anything from NAIA use the NAIA MCP tools if you have them, otherwise
+the command line below. Do not search the files: they are many gigabytes.
 
 | The user asks | Run |
 |---|---|
 | "NAIA 셋업해 줘", is it ready | `resources/python/python.exe resources/naia-backend/NAIA_cli.py setup` |
 | how a character looks, who looks like this | `... NAIA_cli.py characters "하츠네 미쿠"` |
-| scenes, poses, tags | `... NAIA_cli.py draft "비, 우산"` (the user's own words, any language) |
+| scenes, poses, tags | `... NAIA_cli.py draft "비, 우산"` (the user's own words) |
+| a prompt without an image | `... NAIA_cli.py random --scene "rain, umbrella" --people 2` (MCP `random_prompt`) |
 | an image | `... NAIA_cli.py generate --scene "library, reading" --character "NAME"` |
-| an image the user has described in detail (who does what, where, clothes, light) | the same with `--no-post`: nothing from a random post. Without it drop what does not fit the wish: `--leave-out "TAGS"` |
-| an image with two or more people | the same with a place for each, 10 cells apart on a 25x25 grid: `--character "NAME @ grid H13" --character "NAME @ grid R13"`. Touching 5, facing off 15 to 20 (`guide places`) |
-| "리모컨 띄워줘" (a small window beside the chat; only when asked) | `... NAIA_cli.py remote` |
-| "고른 걸로 그려줘" (what they picked in the remote, not in the app) | `... NAIA_cli.py generate --picked`; what they say besides goes into `--scene "night"` |
-| "지금 켜 둔 NAIA 봐줘", "화면의 프롬프트 고쳐줘", "NAIA에서 지금 선택한 캐릭터로" (the open app) | `... NAIA_cli.py capabilities overview --server http://127.0.0.1:7243`, then `capabilities search WORD` and `call ID` with the same `--server` |
+| an image described in detail | the same with `--no-post`: nothing from a random post |
+| two or more people | the same, each with a place: `--character "NAME @ grid H13" --character "NAME @ grid R13"` (`guide places`) |
+| "리모컨 띄워줘" | `... NAIA_cli.py remote` |
+| "고른 걸로 그려줘" (picked in the remote) | `... NAIA_cli.py generate --picked` |
+| "지금 켜 둔 NAIA 봐줘", "화면의 프롬프트 고쳐줘" (the open app) | `... NAIA_cli.py capabilities overview --server http://127.0.0.1:7243`, then `capabilities search WORD` and `call ID` with the same `--server` |
 | "NAIA 서버 꺼 줘" | `... NAIA_cli.py server stop` (never kill a process) |
 
-`...` is the same beginning as in the first row. Anything else: `... NAIA_cli.py --help`, then `README_RELEASE.txt`.
+`...` is the same beginning as in the first row. More: `... NAIA_cli.py --help`, then `README_RELEASE.txt`.
 
-- First split the request into people per image, separate scenes, actions, objects and exclusions. Look up named characters separately.
-  For a scene or a prompt question use Draft (MCP `explore`) with the user's words. Check intent, dictionary and E621 before answering.
-  If `intent.unresolved` has terms, resolve them before drawing. Use `from` and `resolve` with an array of {ko, en} pairs.
-  Use the original span as ko and one short English tag as en. Ask about invented or ambiguous words before guessing.
-  An unverified translation stays unresolved. Use literal:true only for a user-confirmed free phrase. It cannot establish a count.
-- Use short English tags and phrases for random prompts and generation. Verify every action, object and person count in the results.
-  Draft suggests one tag per depth (1 to 5). Show each chosen tag, remaining posts and lift when asked. Use `exact_posts` for all conditions.
-  Null means not fully countable. `posts` may count a broader pool. Continue from the base result, or a depth only if wanted.
-  Quote the chosen tags. A book alone does not establish holding it. Check `in_prompt`, `preset_additions` and `same_prompt_as`.
-- For frequent companions or weapons use `characters "NAME" --deep` (MCP `character` with `deep: true`). One name at a time.
-  Use the full matching archive. Read totals even if some rows are omitted. Use `posts_with_any_weapon` for the union.
-  Co-occurrence alone cannot establish who owns an item. Ordinary character lookups stay light.
-  For different scenes or casts use `--cases` in one call. `--people` is people per picture, `--count` is images or prompts.
-  A named scene preset stays selected in this session unless you pass `--preset-once`.
-- Each command prints one JSON object. `setup`: if `needs` is empty, tell the user `summary` in one line; otherwise ask them the
-  questions in `needs`.
-- The error `runtime_env_missing` means: ask the user to start `NAIA.exe` once.
-- The error `limited_permissions` means: your own program holds back your commands. Run it outside the sandbox if the user allows it.
-- Generate only when the user asks for an image, with their current settings. If it would cost Anlas, ask first (`--dry-run` shows it).
-- The user only chats: answer in their language, without commands, options or result ids. If an answer names a picture file, show it.
-- Control the open app only when the user means it or already works in it with you; that it is open is no reason. Read its state
-  first and change only what they asked. If it does not answer (its window shows the address), say so.
-- Start `NAIA.exe` only if the user asks for the app itself.
-- `user-data` holds the user's settings, tokens and images. Do not read through it, change it by hand or print a token.
+- MCP: Claude Code offers the tools from `.mcp.json` in this folder; the user approves them once. Another program: show what
+  `... NAIA_cli.py mcp --config` prints and, after a yes, register it for this folder only, never globally. New tools need a new conversation.
+- Never make up a prompt or tags. `draft` only looks up; the prompt itself comes from `random` or `generate`. Show it as returned.
+- `intent.unresolved` lists words that were not understood: continue with `--from` and `--resolve`, ask if the meaning is unclear.
+- Several scenes or casts: one call with `--cases`. `--people` is per picture, `--count` is pictures.
+- `setup`: if `needs` is empty, say `summary` in one line, otherwise ask its questions.
+- `runtime_env_missing`: ask the user to start `NAIA.exe` once. `limited_permissions`: run outside your sandbox if the user allows it.
+- Generate only when asked for an image. If it would cost Anlas, ask first (`--dry-run` shows it).
+- Answer in the user's language, without commands, options or result ids. If an answer names a picture file, show it.
+- Control the open app only when the user means it, and change only what they asked. Start `NAIA.exe` only if they ask for the app.
+- `user-data` holds settings, tokens and images: do not read through it, edit it or print a token.
 - LoRA training: follow `resources/naia-backend/lora_training/GUIDE.txt`.
 """
-AGENT_GUIDE_FILES = {"AGENTS.md": AGENT_GUIDE, "CLAUDE.md": "@AGENTS.md\n"}
+# Claude Code 는 폴더의 .mcp.json 을 스스로 읽고 사용자에게 한 번 승인을 받는다. 폴더를 옮겨도 되게 절대 경로를 쓰지 않는다.
+AGENT_MCP = {"mcpServers": {"naia": {
+    "command": "${CLAUDE_PROJECT_DIR:-.}/resources/python/python.exe",
+    "args": ["-X", "utf8", "${CLAUDE_PROJECT_DIR:-.}/resources/naia-backend/NAIA_cli.py", "mcp"]}}}
+AGENT_GUIDE_FILES = {"AGENTS.md": AGENT_GUIDE, "CLAUDE.md": "@AGENTS.md\n", ".mcp.json": json.dumps(AGENT_MCP, indent=2) + "\n"}
 
 
 def _write_agent_guide(target: Path) -> None:

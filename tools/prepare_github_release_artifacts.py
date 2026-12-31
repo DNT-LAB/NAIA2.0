@@ -112,6 +112,7 @@ def _validate_package_root(package_root: Path) -> list[dict[str, str]]:
         "README_RELEASE.txt",
         "AGENTS.md",
         "CLAUDE.md",
+        ".mcp.json",
         "RELEASE_MANIFEST.json",
         "CHECKSUMS.sha256",
         "resources/naia-backend",

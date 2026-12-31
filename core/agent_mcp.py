@@ -30,7 +30,7 @@ MOST = 16_000      # characters of one answer; clients cut the middle out of lon
 ABOUT = "NAIA image app on this PC: character looks, tags, prompt ideas, image generation"
 INSTRUCTIONS = ("NAIA: always look up scene, tag and character questions before answering. Use only returned evidence. Use cases for separate requests in one call, never write loops. count = images, people = people per image. Characters (looks, who has these looks, who is in this work): `character`. "
                 "How to picture something, which tags, how many posts, which scenes there are: `explore`, with the user's own words. "
-                "An image: `generate` with scene and characters, or from a result of explore; it writes the prompt from real posts, so do not "
+                "A prompt without an image: `random_prompt`, never your own. An image: `generate` with scene and characters, or from a result of explore; it writes the prompt from real posts, so do not "
                 "write one from memory. If the user shows a picture and means that person, style or outfit (\"이 캐릭터가\", \"이 그림체로\", 캐릭터 레퍼런스), do not describe it in words: `generate` with "
                 "references; before the first one read `more` [\"guide\", \"reference\"]. Pictures the user made before, and changing a part of one: `image`. An own art style, artist mixes (그림체, 작가 믹스): `more` [\"guide\", \"style\"] first. If the user wants own tools with it (tagger, rembg) or NAIA to work differently, their way comes first: `more` [\"guide\", \"extend\"]. Generate only when the user asks for an image. The user only chats and sees none of this: answer in their "
                 "language, without tool names, commands, options or ids. Tags and prompt text may be named.")
@@ -67,7 +67,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
          "show_page": _described(_YES, "Browse all on request"),
          "picked": _described(_YES, "User's selection, no query")}, [], True),
     "explore": (
-        "FIRST for scene/pose/tags. Check intent, Draft, dictionary, E621. Use exact_posts. Resolve missing terms.",
+        "FIRST for scene/pose/tags. Looks up only: a prompt comes from random_prompt. Check intent, Draft, dictionary, E621. Use exact_posts. Resolve missing terms.",
         {"words": _described(_TEXT, "User's words, untranslated, comma list"),
          "from": _described(_TEXT, "Continue r6 or depth r6.2"), "people": _PEOPLE, "depth": _DEPTH,
          "resolve": {"type": "array", "items": {"type": "object", "properties": {"ko": _TEXT, "en": _TEXT, "literal": _YES},
@@ -81,7 +81,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any], list[str], bool]] = {
                  {"kind": _described(_TEXT, "Category", enum=["outfit", "event", "link", "expression", "scene"]),
                   "word": _described(_TEXT, "Tag or Korean name (\"교복\"). Omit for random sets"),
                   "random": _described(_YES, "Any set (무작위, 랜덤)")}, ["kind"], True),
-    "random_prompt": ("Draft prompts only. Keep every requested action and object, in Korean or short English tags. Use cases for separate wishes.",
+    "random_prompt": ("Any request for a prompt: never write one yourself, show the returned one. Draft prompts only. Keep every requested action and object, in Korean or short English tags. Use cases for separate wishes.",
                       {"scene": _TEXT, "characters": {"type": "array", "items": _TEXT}, "people": _PEOPLE, "cases": _CASES, "depth": _DEPTH,
                        "query": _described(_TEXT, "Archive only"), "exclude": _TEXT, "ratings": _RATINGS, "from": _TEXT,
                        "count": _NUMBER, "no_post": _YES, "leave_out": _TEXT, **_PRESET}, [], False),
@@ -402,7 +402,8 @@ def tidy(tool: str, payload: dict[str, Any]) -> dict[str, Any]:
             result["next"] = (f'If a term is invented or ambiguous, ask the user its meaning and wait. Do not guess. '
                               f'Once clear, use explore from "{name}" with resolve. Use one English tag per span, no commas.')
         else:
-            result["next"] = f'Answer with findings. Only on request use from "{name}" or a numbered optional depth, without repeating its tags.'
+            result["next"] = (f'Asked for a prompt? Not done yet: call random_prompt with from "{name}" (or a numbered depth) and show its prompt unchanged. '
+                              f'Never put one together from these tags. Otherwise answer with findings. generate takes the same from, only on request.')
     if tool == "random_prompt":
         result.pop("dataset", None)
         if result.pop("continue", None) and result.get("result"):

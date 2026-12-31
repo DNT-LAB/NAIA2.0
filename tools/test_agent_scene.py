@@ -589,6 +589,14 @@ class Tool(unittest.TestCase):
         self.assertEqual(len(json.loads(text)["cases"]), 10)
         self.assertEqual(json.loads(text)["plan"], "abc")
 
+    def test_explore_sends_a_prompt_request_on_to_random_prompt(self):
+        """Haiku read the tags of explore and put its own prompt together (2026-12-30)."""
+        after = agent_mcp.tidy("explore", {"ok": True, "result": {"result": "r1", "intent": {"unresolved": []}}})["next"]
+        self.assertIn('call random_prompt with from "r1"', after)
+        self.assertIn("Never put one together", after)
+        unclear = agent_mcp.tidy("explore", {"ok": True, "result": {"result": "r1", "intent": {"unresolved": ["x"]}}})["next"]
+        self.assertNotIn("random_prompt", unclear)
+
     def test_the_description_asks_for_wishes_not_for_a_prompt(self):
         about, takes = agent_mcp.TOOLS["generate"][:2]
         self.assertNotIn("prompt", takes)

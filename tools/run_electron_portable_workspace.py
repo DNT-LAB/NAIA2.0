@@ -187,6 +187,7 @@ def _workspace_builder_config(
         {"from": str((release_root / "README_RELEASE.txt").resolve()), "to": "README_RELEASE.txt"},
         {"from": str((release_root / "AGENTS.md").resolve()), "to": "AGENTS.md"},
         {"from": str((release_root / "CLAUDE.md").resolve()), "to": "CLAUDE.md"},
+        {"from": str((release_root / ".mcp.json").resolve()), "to": ".mcp.json"},
         {"from": str((release_root / "RELEASE_MANIFEST.json").resolve()), "to": "RELEASE_MANIFEST.json"},
         {"from": str((release_root / "CHECKSUMS.sha256").resolve()), "to": "CHECKSUMS.sha256"},
     ]

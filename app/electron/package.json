@@ -134,6 +134,10 @@
         "to": "CLAUDE.md"
       },
       {
+        "from": "dist/NAIA-Web/.mcp.json",
+        "to": ".mcp.json"
+      },
+      {
         "from": "dist/NAIA-Web/RELEASE_MANIFEST.json",
         "to": "RELEASE_MANIFEST.json"
       },

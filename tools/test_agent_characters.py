@@ -845,7 +845,9 @@ agent_mcp.serve(SimpleNamespace(user_data=str(home), mode=None, session=None))
         output = io.StringIO()
         with patch.object(agent_link, "print", lambda text: output.write(text), create=True):
             self.assertEqual(agent_link.main(["--user-data", "some-folder", "mcp", "--config"]), 0)
-        entry = json.loads(output.getvalue())["result"]["config"]["mcpServers"]["naia"]
+        result = json.loads(output.getvalue())["result"]
+        entry = result["config"]["mcpServers"]["naia"]
+        self.assertIn(".pi/mcp.json", result["note"], "Pi does not read mcp.json beside it")
         self.assertEqual((entry["command"], entry["exposure"], entry["args"][-1]), (sys.executable, "direct", "mcp"))
         self.assertTrue(Path(entry["args"][2]).is_file())
         self.assertEqual(entry["args"][3:5], ["--user-data", str(Path("some-folder").absolute())], "the agent runs in another folder")

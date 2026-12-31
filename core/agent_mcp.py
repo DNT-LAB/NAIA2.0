@@ -860,7 +860,8 @@ def config(args: Any) -> dict[str, Any]:
     words = [*(["--user-data", os.path.abspath(args.user_data)] if args.user_data else []), *(["--session", args.session] if args.session else [])]
     entry = {"command": sys.executable, "args": ["-X", "utf8", str(agent_link.ROOT / "NAIA_cli.py"), *words, "mcp"], "timeout": 120}
     return {"config": {"mcpServers": {"naia": {**entry, "exposure": "direct", "description": ABOUT}}},
-            "tools": list(TOOLS), "note": "Add this entry to the agent's MCP configuration (Pi: mcp.json; other agents do not need `exposure` and "
+            "tools": list(TOOLS), "note": "Add this entry to the agent's MCP configuration (Pi: .pi/mcp.json in the folder it works in, "
+            "not mcp.json beside it, and Pi must trust that folder; other agents do not need `exposure` and "
             "`description`). It changes the user's agent, so show it and ask before you write it anywhere."}
 
 
